@@ -1,13 +1,12 @@
 mod std
 use std::libc::*
 
-pub const stdin := { fd: 0 }
-pub const stdout := { fd: 1 }
-pub const stderr := { fd: 2 }
-pub const default_buffer_size := 8192 as usize
+pub const stdin: File := { fd: 0 }
+pub const stdout: File := { fd: 1 }
+pub const stderr: File := { fd: 2 }
+pub const default_buffer_size: usize := 8192 as usize
 
-func stdOpen(ctx: *Context, path: String, mode: OpenMode) -> s32 | IoError {
-      @ctx := ctx.*
+func StdOpen(@ctx, path: String, mode: OpenMode) -> s32 | IoError {
       flags := match mode {
             :read => 0
             :write => 577
@@ -18,111 +17,107 @@ func stdOpen(ctx: *Context, path: String, mode: OpenMode) -> s32 | IoError {
             :read => 0
             else => 420
       }
-      c_path := match nulTerminate(path) using res {
+      c_path := match NulTerminate(path) using res {
             :error => return (:error, :out_of_memory)
             else => res
       }
-      defer heapDealloc(c_path as *opaque)
-      fd := open(c_path as *u8, flags, perm)
-      return switch fd < 0 {
-            :true => errnoToError()
+      defer HeapDealloc(c_path as opaque.&)
+      fd := Open(c_path as u8.&, flags, perm)
+      return if {
+            fd < 0 => ErrnoToError()
             else => fd
       }
 }
 
-func stdClose(ctx: *Context, fd: s32) -> :none | IoError {
-      @ctx := ctx.*
-      ret := close(fd)
-      return switch ret {
-            0 => :none
-            else => errnoToError()
+func StdClose(@ctx, fd: s32) -> :none | IoError {
+      ret := Close(fd)
+      return if {
+            ret = 0 => :none
+            else => ErrnoToError()
       }
 }
 
-func stdRead(ctx: *Context, fd: s32, buf: *mut u8, count: usize) -> usize | IoError {
-      @ctx := ctx.*
-      n := read(fd, buf as *u8, count)
-      return switch n < 0 {
-            :true => errnoToError()
+func StdRead(@ctx, fd: s32, buf: u8.&mut, count: usize) -> usize | IoError {
+      n := Read(fd, buf as u8.&, count)
+      return if {
+            n < 0 => ErrnoToError()
             else => n as usize
       }
 }
 
-func stdWrite(ctx: *Context, fd: s32, buf: *u8, count: usize) -> usize | IoError {
-      @ctx := ctx.*
-      n := write(fd, buf, count)
-      return switch n < 0 {
-            :true => errnoToError()
+func StdWrite(@ctx, fd: s32, buf: u8.&, count: usize) -> usize | IoError {
+      n := Write(fd, buf, count)
+      return if {
+            n < 0 => ErrnoToError()
             else => n as usize
       }
 }
 
-func stdSeek(ctx: *Context, fd: s32, offset: s64, whence: SeekWhence) -> u64 | IoError {
-      @ctx := ctx.*
+func StdSeek(@ctx, fd: s32, offset: s64, whence: SeekWhence) -> u64 | IoError {
       w := match whence {
             :start => 0
             :current => 1
             :end => 2
       }
-      pos := lseek(fd, offset, w)
-      return switch pos < 0 {
-            :true => errnoToError()
+      pos := Lseek(fd, offset, w)
+      return if {
+            pos < 0 => ErrnoToError()
             else => pos as u64
       }
 }
 
-pub def openFile(path, mode) {
-      return match @ctx.open(@ctx.&, path, mode) using res {
+pub func OpenFile(@ctx, path: _, mode: _) -> File | IoError {
+      return match @ctx.open(path, mode) using res {
             IoError => res
             else => { fd: res }
       }
 }
 
-pub def closeFile(file) { @ctx.close(@ctx.&, file.fd) }
+pub func CloseFile(@ctx, file: _) -> :none | IoError { @ctx.close(file.fd) }
 
-pub def readBytes(file, buf, count) { @ctx.read(@ctx.&, file.fd, buf, count) }
+pub func ReadBytes(@ctx, file: _, buf: _, count: _) -> usize | IoError { @ctx.read(file.fd, buf, count) }
 
-pub def writeBytes(file, buf, count) { @ctx.write(@ctx.&, file.fd, buf, count) }
+pub func WriteBytes(@ctx, file: _, buf: _, count: _) -> usize | IoError { @ctx.write(file.fd, buf, count) }
 
-pub def seekFile(file, offset, whence) { @ctx.seek(@ctx.&, file.fd, offset, whence) }
+pub func SeekFile(@ctx, file: _, offset: _, whence: _) -> u64 | IoError { @ctx.seek(file.fd, offset, whence) }
 
-pub def writeAll(file, data) {
+pub func WriteAll(@ctx, file: _, data: _) -> :none | IoError {
       mut remaining := data.len
       mut curr_ptr := data.ptr
-      repeat while remaining > 0 {
-            written := match writeBytes(file, curr_ptr, remaining) using res {
+      while remaining > 0 {
+            written := match WriteBytes(file, curr_ptr, remaining) using res {
                   IoError => return res
                   else => res
             }
             if {
                   written = 0 => return (:error, :io_error)
             }
-            curr_ptr := ptrAdd(curr_ptr, written)
+            curr_ptr := PtrAdd(curr_ptr, written)
             remaining -= written
       }
       return :none
 }
 
-pub def readAll(file) {
-      size := match seekFile(file, 0 as s64, :end) using res {
+pub func ReadAll(@ctx, file: _) -> String | IoError | :error {
+      size := match SeekFile(file, 0 as s64, :end) using res {
             IoError => return res
             else => res
       }
-      match seekFile(file, 0 as s64, :start) using res {
+      match SeekFile(file, 0 as s64, :start) using res {
             IoError => return res
             else => :none
       }
       u_size := size as usize
-      buf := match heapAlloc(u_size) using res {
+      buf := match HeapAlloc(u_size) using res {
             :error => return res
             else => res
       }
       mut total_read: usize := 0
-      mut curr_ptr := buf as *mut u8
-      repeat while total_read < u_size {
-            n := match readBytes(file, curr_ptr, u_size - total_read) using res {
+      mut curr_ptr := buf as u8.&mut
+      while total_read < u_size {
+            n := match ReadBytes(file, curr_ptr, u_size - total_read) using res {
                   IoError => {
-                        heapDealloc(buf)
+                        HeapDealloc(buf)
                         return res
                   }
                   else => res
@@ -130,19 +125,19 @@ pub def readAll(file) {
             if {
                   n = 0 => break
             }
-            curr_ptr := ptrAdd(curr_ptr, n)
+            curr_ptr := PtrAdd(curr_ptr, n)
             total_read += n
       }
-      return { ptr: buf as *u8, len: total_read }
+      return { ptr: buf as u8.&, len: total_read }
 }
 
-pub def readFile(path) {
-      file := match openFile(path, :read) using res {
+pub func ReadFile(@ctx, path: _) -> String | IoError | :error {
+      file := match OpenFile(path, :read) using res {
             IoError => return res
             else => res
       }
-      read_res := readAll(file)
-      close_res := closeFile(file)
+      read_res := ReadAll(file)
+      close_res := CloseFile(file)
       match read_res {
             IoError => return read_res
             else => match close_res {
@@ -152,47 +147,47 @@ pub def readFile(path) {
       }
 }
 
-pub def writeFile(path, data) {
-      file := match openFile(path, :write) using res {
+pub func WriteFile(@ctx, path: _, data: _) -> :none | IoError {
+      file := match OpenFile(path, :write) using res {
             IoError => return res
             else => res
       }
-      write_res := writeAll(file, data)
-      close_res := closeFile(file)
+      write_res := WriteAll(file, data)
+      close_res := CloseFile(file)
       match write_res {
             IoError => return write_res
             else => return close_res
       }
 }
 
-pub def appendToFile(path, data) {
-      file := match openFile(path, :append) using res {
+pub func AppendToFile(@ctx, path: _, data: _) -> :none | IoError {
+      file := match OpenFile(path, :append) using res {
             IoError => return res
             else => res
       }
-      write_res := writeAll(file, data)
-      close_res := closeFile(file)
+      write_res := WriteAll(file, data)
+      close_res := CloseFile(file)
       match write_res {
             IoError => return write_res
             else => return close_res
       }
 }
 
-pub def copyStream(src, dst, chunk_size) {
-      buf := match heapAlloc(chunk_size) using res {
+pub func CopyStream(@ctx, src: _, dst: _, chunk_size: _) -> :none | IoError | :error {
+      buf := match HeapAlloc(chunk_size) using res {
             :error => return res
             else => res
       }
-      defer heapDealloc(buf)
-      repeat while :true {
-            n := match readBytes(src, buf as *mut u8, chunk_size) using res {
+      defer HeapDealloc(buf)
+      while :true {
+            n := match ReadBytes(src, buf as u8.&mut, chunk_size) using res {
                   IoError => return res
                   else => res
             }
             if {
                   n = 0 => break
             }
-            match writeAll(dst, { ptr: buf as *u8, len: n }) using res {
+            match WriteAll(dst, { ptr: buf as u8.&, len: n }) using res {
                   IoError => return res
                   else => :none
             }
@@ -200,21 +195,20 @@ pub def copyStream(src, dst, chunk_size) {
       return :none
 }
 
-pub def streamFile(file, chunk_size, callback) {
-      buf := match heapAlloc(chunk_size) using res {
+pub func StreamFile(@ctx, file: _, chunk_size: _, callback: _) -> :none | IoError | :error {
+      buf := match HeapAlloc(chunk_size) using res {
             :error => return res
             else => res
       }
-      defer heapDealloc(buf)
-      repeat while :true {
-            n := match readBytes(file, buf as *mut u8, chunk_size) using res {
+      defer HeapDealloc(buf)
+      while :true {
+            n := match ReadBytes(file, buf as u8.&mut, chunk_size) using res {
                   IoError => return res
                   else => res
             }
             if {
                   n = 0 => break
             }
-            callback({ ptr: buf as *u8, len: n })
+            callback({ ptr: buf as u8.&, len: n })
       }
-      return :none
 }

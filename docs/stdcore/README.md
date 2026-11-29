@@ -40,7 +40,7 @@
 
 ## Printing & Pretty-Printing (`std/core/print`, `std/core/pretty`)
 
-- `Printable`: `String | Integer | :nl | :t | (:softTab, UnsignedInteger) | Bool | Slice<Printable>`
+- `Printable`: `String | Integer | :nl | :t | (:soft_tab, UnsignedInteger) | Bool | Slice<Printable>`
 - `print(x: Printable)` (`def` -> `:none | IoError`): Formats and prints `x` to stdout.
 - `println(x: Printable)` (`def` -> `:none | IoError`): Prints `x` followed by `:nl`.
 - `pprint(item)` (`def`): Calls `@ctx.printer(@ctx.&, item)`.
@@ -106,4 +106,4 @@
 ## Tests
 
 - [ok_stdcore](tests/ok_stdcore/main.hart) — End-to-end test of `default_context`, `print`/`println` (`s8`..`u64`), `pprint` (`stdPrinter` & `debugPrinter` on `Record`, `Slice`, `Voidance`, `*Generic`), `log`/`logWarn`/`logError`/`logWithLineAndFile`, `math` (`abs`, `min`, `max`, `add`, `sub`, `mul`, `div`, `clamp`), `heapAlloc`/`heapRealloc`/`heapNew`/`heapDealloc`, `vecInit(:none)`/`vecInit([...])`, `fill`, all boolean gates (`not`, `and`, `or`, `xor`, `nand`, `nor`, `xnor`, `implies`, `all`, `any`), `must`, file I/O (`openFile`, `readFile`, `writeFile`, `appendToFile`, `seekFile`, `readBytes`, `closeFile`), `stdin`/`stdout`/`stderr`, and `default_buffer_size`.
-- **Known compiler limitations in `std/core`**: `(:softTab, UnsignedInteger)` in `Printable` (tuple-with-union promotion across modules) currently fails compilation when called.
+- **Known compiler limitations in `std/core`**: `(:soft_tab, UnsignedInteger)` in `Printable` (tuple-with-union promotion across modules) currently fails compilation when called.

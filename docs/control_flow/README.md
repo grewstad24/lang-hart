@@ -20,18 +20,6 @@ result := if {
 - Each arm condition must evaluate to `Bool` (`:true | :false` from `std/core`). Non-`Bool` conditions are a compile error (`condition must evaluate to Bool`).
 - If no `else => ...` arm is provided, an implicit `else => :none` arm is appended.
 
-## `switch` Expressions
-
-`switch` desugars to `if` and matches a value against constant/equality patterns (`=`). Like `if`, if no `else => ...` arm is provided, an implicit `else => :none` arm is appended:
-
-```hart
-label := switch code {
-    0 => "zero"
-    1 => "one"
-    else => "other"
-}
-```
-
 ## `match` Expressions
 
 `match` performs **exhaustive** type-based discrimination on union values:
@@ -45,13 +33,13 @@ val := match result using res {
 - `using binder` is optional; when present, `binder` is bound in each arm with the narrowed type for that arm.
 - Every variant of the target union must be covered by an explicit type arm or an `else => ...` arm, otherwise compilation fails (`non-exhaustive match expression`).
 
-## Loops: `repeat`
+## Loops
 
-Hart provides four `repeat` loop forms, all evaluating to `:none`:
+Hart provides four loop forms, all evaluating to `:none`:
 - **Counted loop**: `repeat count { ... }` or `repeat count using i { ... }` (where `i` is `usize` from `0` to `count - 1`).
-- **Collection loop**: `repeat for iterable { ... }` or `repeat for iterable using item { ... }` iterates over a fixed-size array `[N]T` or a `Slice<T>`.
-- **Pre-condition loop**: `repeat while cond { ... }` (`cond` must be `Bool`).
-- **Inverted-condition loop**: `repeat until cond { ... }` (`cond` must be `Bool`; continues while `cond` is `:false`).
+- **Collection loop**: `for item in iterable { ... }` (or `for iterable { ... }`) iterates over a fixed-size array `[N]T` or a `Slice<T>`.
+- **Pre-condition loop**: `while cond [using i] { ... }` (`cond` must be `Bool`; optional `i: usize` counts iterations from `0`).
+- **Post-condition loop**: `until cond [using i] { ... }` (`cond` must be `Bool`; continues while `cond` is `:false`; optional `i: usize` counts iterations from `0`).
 
 Inside any loop:
 - `break` exits the innermost loop.

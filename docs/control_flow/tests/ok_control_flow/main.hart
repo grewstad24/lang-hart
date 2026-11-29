@@ -1,42 +1,41 @@
 use std::*
 
-extern func malloc(size: usize) -> *mut opaque
-extern func free(ptr: *opaque) -> :none
+func Malloc(size: usize) -> opaque.&mut from "malloc"
+func Free(ptr: opaque.&) -> :none from "free"
 
-def max(a: s32, b: s32) -> s32 {
+func Max(a: s32, b: s32) -> s32 {
     return if {
         a > b => a
         else => b
     }
 }
 
-def fallible() -> s32 | :error {
+func Fallible() -> s32 | :error {
     return 42
 }
 
-def unwrapOrZero() -> s32 {
-    return match fallible() using v {
+func UnwrapOrZero() -> s32 {
+    return match Fallible() using v {
         :error => 0
         else => v
     }
 }
 
-def classify(n: s32) -> s32 {
-    return switch n {
-        0 => 100
-        1 => 200
+func Classify(n: s32) -> s32 {
+    return if {
+        n = 0 => 100
+        n = 1 => 200
         else => 300
     }
 }
 
-func main() -> s32 {
-    @ctx := default_context
-    buf := malloc(16 as usize)
-    defer free(buf)
+func Main() -> s32 {
+    buf := Malloc(16 as usize)
+    defer Free(buf)
 
-    m := max(3, 7)
-    u := unwrapOrZero()
-    c := classify(1)
+    m := Max(3, 7)
+    u := UnwrapOrZero()
+    c := Classify(1)
 
     mut count := 0
     repeat 10 using i {
@@ -48,13 +47,17 @@ func main() -> s32 {
     }
 
     mut w := 0
-    repeat while w < 5 {
+    mut w_idx_sum: usize := 0
+    while w < 5 using i {
         w := w + 1
+        w_idx_sum := w_idx_sum + i
     }
 
     mut un := 0
-    repeat until un >= 3 {
+    mut un_idx_sum: usize := 0
+    until un >= 3 using j {
         un := un + 1
+        un_idx_sum := un_idx_sum + j
     }
 
     val := {
@@ -64,7 +67,7 @@ func main() -> s32 {
 
     total := m + u + c + count + w + un + val
     return if {
-        total = 279 => 0
+        And(total = 279, And(w_idx_sum = (10 as usize), un_idx_sum = (3 as usize))) => 0
         else => 1
     }
 }

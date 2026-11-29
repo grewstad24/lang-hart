@@ -150,6 +150,7 @@ pub fn substitute_type(ty: &Type, substitutions: &HashMap<String, Type>) -> Type
             parameters,
             return_type,
             is_variadic,
+            uses_ctx,
         } => {
             let new_params = parameters
                 .iter()
@@ -160,6 +161,7 @@ pub fn substitute_type(ty: &Type, substitutions: &HashMap<String, Type>) -> Type
                 parameters: new_params,
                 return_type: Box::new(new_ret),
                 is_variadic: *is_variadic,
+                uses_ctx: *uses_ctx,
             }
         }
         other => other.clone(),
@@ -248,11 +250,11 @@ pub fn substitute_expression(expr: &mut Expression, substitutions: &HashMap<Stri
             substitute_expression(count, substitutions);
             substitute_expression(body, substitutions);
         }
-        Expression::RepeatWhile { condition, body } => {
+        Expression::RepeatWhile { condition, body, .. } => {
             substitute_expression(condition, substitutions);
             substitute_expression(body, substitutions);
         }
-        Expression::RepeatUntil { condition, body } => {
+        Expression::RepeatUntil { condition, body, .. } => {
             substitute_expression(condition, substitutions);
             substitute_expression(body, substitutions);
         }
@@ -302,10 +304,8 @@ pub fn substitute_expression(expr: &mut Expression, substitutions: &HashMap<Stri
         | Expression::Break
         | Expression::Continue
         | Expression::Context
-        | Expression::CallerLineNumber
-        | Expression::CallerFileName
-        | Expression::ThisLineNumber(_)
-        | Expression::ThisFileName(_) => {}
+        | Expression::CallerSourceLocation
+        | Expression::Src { .. } => {}
     }
 }
 
@@ -510,11 +510,11 @@ fn scan_and_rewrite_expression(
             scan_and_rewrite_expression(count, scope, generated, changed)?;
             scan_and_rewrite_expression(body, scope, generated, changed)?;
         }
-        Expression::RepeatWhile { condition, body } => {
+        Expression::RepeatWhile { condition, body, .. } => {
             scan_and_rewrite_expression(condition, scope, generated, changed)?;
             scan_and_rewrite_expression(body, scope, generated, changed)?;
         }
-        Expression::RepeatUntil { condition, body } => {
+        Expression::RepeatUntil { condition, body, .. } => {
             scan_and_rewrite_expression(condition, scope, generated, changed)?;
             scan_and_rewrite_expression(body, scope, generated, changed)?;
         }
@@ -568,10 +568,8 @@ fn scan_and_rewrite_expression(
         | Expression::Break
         | Expression::Continue
         | Expression::Context
-        | Expression::CallerLineNumber
-        | Expression::CallerFileName
-        | Expression::ThisLineNumber(_)
-        | Expression::ThisFileName(_) => {}
+        | Expression::CallerSourceLocation
+        | Expression::Src { .. } => {}
     }
     Ok(())
 }
@@ -598,7 +596,7 @@ pub fn monomorphize_modules(
         for (module, scope) in modules.iter_mut().zip(module_scopes.iter()) {
             for file in &mut module.source_files {
                 for def in &mut file.definitions {
-                    if def.is_def {
+                    if def.is_polymorphic {
                         continue;
                     }
                     scan_and_rewrite_expression(
@@ -855,11 +853,11 @@ fn concretize_expression(
             concretize_expression(count, templates, generated, changed)?;
             concretize_expression(body, templates, generated, changed)?;
         }
-        Expression::RepeatWhile { condition, body } => {
+        Expression::RepeatWhile { condition, body, .. } => {
             concretize_expression(condition, templates, generated, changed)?;
             concretize_expression(body, templates, generated, changed)?;
         }
-        Expression::RepeatUntil { condition, body } => {
+        Expression::RepeatUntil { condition, body, .. } => {
             concretize_expression(condition, templates, generated, changed)?;
             concretize_expression(body, templates, generated, changed)?;
         }
@@ -892,10 +890,8 @@ fn concretize_expression(
         | Expression::Break
         | Expression::Continue
         | Expression::Context
-        | Expression::CallerLineNumber
-        | Expression::CallerFileName
-        | Expression::ThisLineNumber(_)
-        | Expression::ThisFileName(_) => {}
+        | Expression::CallerSourceLocation
+        | Expression::Src { .. } => {}
     }
     Ok(())
 }
@@ -1293,11 +1289,19 @@ fn collect_returns(
             }
             collect_returns(body, &loop_locals, scope, generated, returns, visiting, depth + 1);
         }
-        Expression::RepeatWhile { condition: _, body } => {
-            collect_returns(body, local_types, scope, generated, returns, visiting, depth + 1);
+        Expression::RepeatWhile { condition: _, binder, body } => {
+            let mut loop_locals = local_types.clone();
+            if let Some(b) = binder {
+                loop_locals.insert(b.clone(), Type::USize);
+            }
+            collect_returns(body, &loop_locals, scope, generated, returns, visiting, depth + 1);
         }
-        Expression::RepeatUntil { condition: _, body } => {
-            collect_returns(body, local_types, scope, generated, returns, visiting, depth + 1);
+        Expression::RepeatUntil { condition: _, binder, body } => {
+            let mut loop_locals = local_types.clone();
+            if let Some(b) = binder {
+                loop_locals.insert(b.clone(), Type::USize);
+            }
+            collect_returns(body, &loop_locals, scope, generated, returns, visiting, depth + 1);
         }
         Expression::For { iterable, binder, body } => {
             let mut loop_locals = local_types.clone();
@@ -1469,6 +1473,7 @@ fn infer_expr_type_internal(
                         parameters: sig.parameters.iter().map(|p| p.ty.clone()).collect(),
                         return_type: sig.return_type.clone(),
                         is_variadic: sig.is_variadic,
+                        uses_ctx: sig.uses_ctx,
                     });
                 } else if !visiting.contains(name) {
                     visiting.insert(name.clone());
@@ -1482,6 +1487,7 @@ fn infer_expr_type_internal(
                     parameters: ext.signature.parameters.iter().map(|p| p.ty.clone()).collect(),
                     return_type: ext.signature.return_type.clone(),
                     is_variadic: ext.signature.is_variadic,
+                    uses_ctx: false,
                 });
             }
             if let Some(ext) = scope.extern_functions.get(name) {
@@ -1489,6 +1495,7 @@ fn infer_expr_type_internal(
                     parameters: ext.item.signature.parameters.iter().map(|p| p.ty.clone()).collect(),
                     return_type: ext.item.signature.return_type.clone(),
                     is_variadic: ext.item.signature.is_variadic,
+                    uses_ctx: false,
                 });
             }
             if let Some(alias) = scope.lookup_type_alias(name) {
@@ -1871,10 +1878,8 @@ fn infer_expr_type_internal(
         Expression::Defer(_) => Some(Type::Symbol("none".to_string())),
         Expression::Break | Expression::Continue => Some(Type::Never),
         Expression::Context => Some(crate::sema::context_type()),
-        Expression::CallerLineNumber => Some(Type::U64),
-        Expression::CallerFileName => Some(Type::Alias("String".to_string())),
-        Expression::ThisLineNumber(_) => Some(Type::U64),
-        Expression::ThisFileName(_) => Some(Type::Alias("String".to_string())),
+        Expression::CallerSourceLocation => Some(Type::Alias("SourceLocation".to_string())),
+        Expression::Src { .. } => Some(Type::Alias("SourceLocation".to_string())),
         Expression::Discard(inner) => {
             let mut unspanned = crate::syntax::unspanned_expression(inner);
             while let Expression::Discard(d) = unspanned {
@@ -2259,7 +2264,7 @@ fn scan_and_monomorphize_def(
 
             if let Some(fn_name) = unwrap_identifier_name(target) {
                 let template_opt = if let Some(prov) = scope.definitions.get(&fn_name) {
-                    if prov.item.is_def {
+                    if prov.item.is_polymorphic {
                         Some((prov.originating_file.clone(), prov.item.clone()))
                     } else {
                         None
@@ -2271,11 +2276,11 @@ fn scan_and_monomorphize_def(
                     let sig = template
                         .signature
                         .as_ref()
-                        .ok_or_else(|| format!("def function '{}' has no signature", fn_name))?;
+                        .ok_or_else(|| format!("polymorphic function '{}' has no signature", fn_name))?;
 
                     if arguments.len() != sig.parameters.len() {
                         return Err(format!(
-                            "def function '{}' expects {} arguments, found {}",
+                            "polymorphic function '{}' expects {} arguments, found {}",
                             fn_name,
                             sig.parameters.len(),
                             arguments.len()
@@ -2309,8 +2314,7 @@ fn scan_and_monomorphize_def(
                     if !already_exists {
                         let mut specialized_def = template.clone();
                         specialized_def.name = mangled_name.clone();
-                        specialized_def.is_def = false;
-                        specialized_def.is_specialized_def = true;
+                        specialized_def.is_polymorphic = false;
 
                         let mut param_types_map = HashMap::new();
                         if let Some(spec_sig) = &mut specialized_def.signature {
@@ -2377,17 +2381,23 @@ fn scan_and_monomorphize_def(
             scan_and_monomorphize_def(body, scope, def_templates, local_types, generated, changed)?;
             *local_types = orig_locals;
         }
-        Expression::RepeatWhile { condition, body } => {
+        Expression::RepeatWhile { condition, binder, body } => {
             scan_and_monomorphize_def(condition, scope, def_templates, local_types, generated, changed)?;
             let orig_locals = local_types.clone();
+            if let Some(b) = binder {
+                local_types.insert(b.clone(), Type::USize);
+            }
             scan_and_monomorphize_def(body, scope, def_templates, local_types, generated, changed)?;
             *local_types = orig_locals;
         }
-        Expression::RepeatUntil { condition, body } => {
+        Expression::RepeatUntil { condition, binder, body } => {
             let orig_locals = local_types.clone();
+            if let Some(b) = binder {
+                local_types.insert(b.clone(), Type::USize);
+            }
             scan_and_monomorphize_def(body, scope, def_templates, local_types, generated, changed)?;
-            scan_and_monomorphize_def(condition, scope, def_templates, local_types, generated, changed)?;
             *local_types = orig_locals;
+            scan_and_monomorphize_def(condition, scope, def_templates, local_types, generated, changed)?;
         }
         Expression::If { arms } => {
             for arm in arms {
@@ -2634,10 +2644,8 @@ fn scan_and_monomorphize_def(
         | Expression::Break
         | Expression::Continue
         | Expression::Context
-        | Expression::CallerLineNumber
-        | Expression::CallerFileName
-        | Expression::ThisLineNumber(_)
-        | Expression::ThisFileName(_) => {}
+        | Expression::CallerSourceLocation
+        | Expression::Src { .. } => {}
     }
     Ok(())
 }
@@ -2662,7 +2670,7 @@ pub fn specialise_def_functions(
         let mut def_templates: HashMap<String, (String, Definition)> = HashMap::new();
         for scope in module_scopes.iter() {
             for (name, prov) in &scope.definitions {
-                if prov.item.is_def {
+                if prov.item.is_polymorphic {
                     def_templates.insert(name.clone(), (prov.originating_file.clone(), prov.item.clone()));
                 }
             }
@@ -2670,7 +2678,7 @@ pub fn specialise_def_functions(
         for module in modules.iter() {
             for file in &module.source_files {
                 for def in &file.definitions {
-                    if def.is_def {
+                    if def.is_polymorphic {
                         def_templates.insert(def.name.clone(), (file.file_path.clone(), def.clone()));
                     }
                 }
@@ -2686,7 +2694,7 @@ pub fn specialise_def_functions(
         for (module, scope) in modules.iter_mut().zip(module_scopes.iter()) {
             for file in &mut module.source_files {
                 for def in &mut file.definitions {
-                    if def.is_def {
+                    if def.is_polymorphic {
                         continue;
                     }
                     let mut local_types = HashMap::new();

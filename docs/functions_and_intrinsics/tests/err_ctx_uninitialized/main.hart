@@ -1,6 +1,6 @@
 use std::*
 
-func main() -> :none {
-    println("hi").must()
+func Main() -> :none {
+    Println("hi").Must()
 }
 

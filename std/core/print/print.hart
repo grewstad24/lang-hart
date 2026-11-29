@@ -6,40 +6,40 @@ pub type Printable :=
       | Integer
       | :nl
       | :t
-      | ( :softTab, UnsignedInteger )
+      | ( :soft_tab, UnsignedInteger )
       | Bool
       | Slice <Printable>
 
-def checkPrintfRet(ret: s32) -> :none | IoError {
-      return switch ret < 0 {
-            :true => errnoToError()
+func CheckPrintfRet(ret: s32) -> :none | IoError {
+      return if {
+            ret < 0 => ErrnoToError()
             else => :none
       }
 }
 
-def printString(s: String) -> :none | IoError {
-      return checkPrintfRet(printf("%.*s\0".ptr, s.len as s32, s.ptr))
+func PrintString(s: String) -> :none | IoError {
+      return CheckPrintfRet(Printf("%.*s\0".ptr, s.len as s32, s.ptr))
 }
 
-def prNl() -> :none | IoError {
-      return checkPrintfRet(printf("\n\0".ptr))
+func PrNl() -> :none | IoError {
+      return CheckPrintfRet(Printf("\n\0".ptr))
 }
 
-def prTab() -> :none | IoError {
-      return checkPrintfRet(printf("\t\0".ptr))
+func PrTab() -> :none | IoError {
+      return CheckPrintfRet(Printf("\t\0".ptr))
 }
 
-def printSint(num: SignedInteger) -> :none | IoError {
-      return checkPrintfRet(printf("%lld\0".ptr, num as s64))
+func PrintSint(num: SignedInteger) -> :none | IoError {
+      return CheckPrintfRet(Printf("%lld\0".ptr, num as s64))
 }
 
-def printUint(num: UnsignedInteger) -> :none | IoError {
-      return checkPrintfRet(printf("%llu\0".ptr, num as u64))
+func PrintUint(num: UnsignedInteger) -> :none | IoError {
+      return CheckPrintfRet(Printf("%llu\0".ptr, num as u64))
 }
 
-def printa(arr: Slice<Printable>) -> :none | IoError {
+func Printa(arr: Slice<Printable>) -> :none | IoError {
       repeat arr.len using i {
-            match print(arr[i]) using err {
+            match Print(arr[i]) using err {
                   IoError => return err
                   else => :none
             }
@@ -47,30 +47,30 @@ def printa(arr: Slice<Printable>) -> :none | IoError {
       return :none
 }
 
-pub def print(x: Printable) -> :none | IoError {
+pub func Print(x: Printable) -> :none | IoError {
       match x using z {
-            String => return printString(z)
-            SignedInteger => return printSint(z)
-            UnsignedInteger => return printUint(z)
-            :nl => return prNl()
-            :t => return prTab()
-            ( :softTab, UnsignedInteger ) => {
+            String => return PrintString(z)
+            SignedInteger => return PrintSint(z)
+            UnsignedInteger => return PrintUint(z)
+            :nl => return PrNl()
+            :t => return PrTab()
+            ( :soft_tab, UnsignedInteger ) => {
                   repeat (z.1 as usize) {
-                        match print(" ") using err {
+                        match Print(" ") using err {
                               IoError => return err
                               else => :none
                         }
                   }
                   return :none
             }
-            Slice <Printable> => return printa(z)
+            Slice <Printable> => return Printa(z)
             Bool => match z {
-                  :true => return print("true")
-                  :false => return print("false")
+                  :true => return Print("true")
+                  :false => return Print("false")
             }
       }
 }
 
-pub def println(x: Printable) -> :none | IoError {
-      return print([x, :nl])
+pub func Println(x: Printable) -> :none | IoError {
+      return Print([x, :nl])
 }

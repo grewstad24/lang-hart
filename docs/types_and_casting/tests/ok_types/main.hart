@@ -5,7 +5,7 @@ type Pair<A, B> := (A, B)
 type PointA := { x: s32, y: s32 }
 type PointB := { x: s32, y: s32 }
 
-def sumArray(arr: [4]s32) -> s32 {
+func SumArray(arr: [4]s32) -> s32 {
     mut total := 0
     repeat arr.len using i {
         total := total + arr[i]
@@ -13,16 +13,15 @@ def sumArray(arr: [4]s32) -> s32 {
     return total
 }
 
-def unbox(b: Box<s32>) -> s32 {
+func Unbox(b: Box<s32>) -> s32 {
     return b.val
 }
 
-def takeB(p: PointB) -> s32 {
+func TakeB(p: PointB) -> s32 {
     return p.x + p.y
 }
 
-func main() -> s32 {
-    @ctx := default_context
+func Main() -> s32 {
     a := 1 as u8
     b := 2 as u16
     c := 3 as u32
@@ -37,7 +36,7 @@ func main() -> s32 {
     arr := [10, 20, 30, 40]
     s := { ptr: arr.ptr, len: arr.len } as Slice<s32>
     first := s[0]
-    arr_sum := sumArray(arr)
+    arr_sum := SumArray(arr)
 
     t := (42, :ok, "hello")
     t0 := t.0
@@ -47,10 +46,10 @@ func main() -> s32 {
 
     mut bx: Box<s32> := { val: 99 }
     mut pr: Pair<s32, :ok | :err> := (10, :ok)
-    bv := unbox(bx)
+    bv := Unbox(bx)
 
     mut pa: PointA := { x: 1, y: 2 }
-    pb := takeB(pa)
+    pb := TakeB(pa)
 
     return if {
         sum + first + arr_sum + bv + pb + rec.x = 241 => 0

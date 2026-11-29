@@ -1,35 +1,35 @@
 mod std
 
-pub def vecEmpty() {
+pub func EmptyVec() -> _ {
       return {
             items: {
-                  ptr: (0 as usize) as *opaque
+                  ptr: (0 as usize) as opaque.&
                   len: 0 as usize
             }
             cap: 0 as usize
       }
 }
 
-pub def vecInit(s) {
+pub func VecInit(@ctx, s: _) -> _ {
       if {
             s.len = 0 => return {
                   items: {
-                        ptr: @asTypeOf((0 as usize) as *opaque, s.ptr)
+                        ptr: @asTypeOf((0 as usize) as opaque.&, s.ptr)
                         len: 0 as usize
                   }
                   cap: 0 as usize
             }
       }
       mut first := s[0]
-      mut raw := (0 as usize) as *mut opaque
-      alloc_res := heapAlloc(s.len * @sizeOf(first))
+      mut raw := (0 as usize) as opaque.&mut
+      alloc_res := HeapAlloc(s.len * @sizeOf(first))
       match alloc_res using res {
             :error => return res
             else => raw := res
       }
       base := @asTypeOf(raw, first.&mut)
       repeat s.len using i {
-            elem_ptr := ptrAdd(base, i)
+            elem_ptr := PtrAdd(base, i)
             elem_ptr.* := s[i]
       }
       return {

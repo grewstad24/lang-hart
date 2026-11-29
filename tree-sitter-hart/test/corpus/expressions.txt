@@ -2,7 +2,7 @@
 Expressions and Literals
 ==================
 
-func test() {
+func Test() -> :none {
     mut x := 1 + 2 * 3
     mut b := not(:false)
     mut r := {
@@ -30,6 +30,7 @@ func test() {
   (function_definition
     name: (function_identifier)
     parameters: (parameter_list)
+    return_type: (symbol_literal)
     body: (block
       (mut_declaration
         name: (identifier)
@@ -112,13 +113,14 @@ func test() {
           (integer_literal)
           (integer_literal))))))
 
-==================
-Context Expression
-==================
+=====================
+Intrinsic Expressions
+=====================
 
-func test() {
-    @ctx := { printer: println }
-    @ctx.printer("hello")
+func Log(@ctx, @caller_source_location, msg: _) -> :none {
+    src := @src()
+    loc := @caller_source_location
+    @ctx.printer(msg)
 }
 
 ---
@@ -126,50 +128,23 @@ func test() {
 (source_file
   (function_definition
     name: (function_identifier)
-    parameters: (parameter_list)
+    parameters: (parameter_list
+      (context_expression)
+      (caller_source_location_expression)
+      (parameter
+        name: (identifier)
+        type: (inferred_type)))
+    return_type: (symbol_literal)
     body: (block
       (assignment_expression
-        left: (context_expression)
-        right: (struct_literal
-          (struct_field_init
-            name: (identifier)
-            value: (identifier))))
+        left: (identifier)
+        right: (src_expression))
+      (assignment_expression
+        left: (identifier)
+        right: (caller_source_location_expression))
       (method_call_expression
         receiver: (context_expression)
         method: (function_identifier)
         arguments: (argument_list
-          (string_literal))))))
-
-=====================
-Intrinsic Expressions
-=====================
-
-def log(msg) {
-    line := @caller_line_number
-    file := @caller_file_name
-    this_line := @this_line_number
-    this_file := @this_file_name
-}
-
----
-
-(source_file
-  (def_definition
-    name: (function_identifier)
-    parameters: (def_parameter_list
-      (def_parameter
-        name: (identifier)))
-    body: (block
-      (assignment_expression
-        left: (identifier)
-        right: (caller_line_expression))
-      (assignment_expression
-        left: (identifier)
-        right: (caller_file_expression))
-      (assignment_expression
-        left: (identifier)
-        right: (this_line_expression))
-      (assignment_expression
-        left: (identifier)
-        right: (this_file_expression)))))
+          (identifier))))))
 

@@ -2,22 +2,22 @@
 Loops and Matches
 ==================
 
-func main() -> :none {
+func Main() -> :none {
     mut arr := [1, 2, 3]
 
-    repeat for arr using elem {
-        print(elem)
+    for elem in arr {
+        Print(elem)
     }
 
     repeat 10 using i {
-        print(i)
+        Print(i)
     }
 
-    repeat while x < 10 {
+    while x < 10 using i {
         continue
     }
 
-    repeat until x >= 10 {
+    until x >= 10 using j {
         break
     }
 
@@ -26,9 +26,9 @@ func main() -> :none {
         else => print("other")
     }
 
-    switch y {
-        1 => print("one")
-        else => print("other")
+    if {
+        y = 1 => Print("one")
+        else => Print("other")
     }
 }
 
@@ -46,9 +46,9 @@ func main() -> :none {
           (integer_literal)
           (integer_literal)
           (integer_literal)))
-      (repeat_expression
-        iterable: (identifier)
+      (for_expression
         binder: (identifier)
+        iterable: (identifier)
         body: (block
           (call_expression
             function: (function_identifier)
@@ -62,16 +62,18 @@ func main() -> :none {
             function: (function_identifier)
             arguments: (argument_list
               (identifier)))))
-      (repeat_expression
+      (while_expression
         condition: (binary_expression
           left: (identifier)
           right: (integer_literal))
+        binder: (identifier)
         body: (block
           (continue_expression)))
-      (repeat_expression
+      (until_expression
         condition: (binary_expression
           left: (identifier)
           right: (integer_literal))
+        binder: (identifier)
         body: (block
           (break_expression)))
       (match_expression
@@ -88,15 +90,16 @@ func main() -> :none {
             function: (function_identifier)
             arguments: (argument_list
               (string_literal)))))
-      (switch_expression
-        value: (identifier)
-        (switch_arm
-          value: (integer_literal)
+      (if_expression
+        (if_arm
+          condition: (binary_expression
+            left: (identifier)
+            right: (integer_literal))
           body: (call_expression
             function: (function_identifier)
             arguments: (argument_list
               (string_literal))))
-        (switch_arm
+        (if_arm
           body: (call_expression
             function: (function_identifier)
             arguments: (argument_list
@@ -106,8 +109,8 @@ func main() -> :none {
 Defer and Yield
 ==================
 
-func cleanup() -> :none {
-    defer close_file(f)
+func Cleanup() -> :none {
+    defer CloseFile(f)
     yield 10
 }
 

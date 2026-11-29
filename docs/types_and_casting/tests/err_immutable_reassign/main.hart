@@ -1,4 +1,4 @@
-func main() -> :none {
+func Main() -> :none {
     x := 10
     x := 20
 }

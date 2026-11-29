@@ -1,4 +1,4 @@
-func main() -> :none {
-    l := @caller_line_number
+func Main() -> s32 {
+    l := @caller_source_location
+    return 0
 }
-

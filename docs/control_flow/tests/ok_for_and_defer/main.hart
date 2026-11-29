@@ -1,18 +1,16 @@
 use std::*
 
-def testDeferReturn(out: *mut s32) -> s32 {
+func TestDeferReturn(out: s32.&mut) -> s32 {
     defer out.* := out.* * 2
     defer out.* := out.* + 10
     # LIFO: first +10, then *2
     return 1
 }
 
-func main() -> s32 {
-    @ctx := default_context
-
+func Main() -> s32 {
     arr := [1, 2, 3, 4, 5]
     mut sum := 0
-    repeat for arr using item {
+    for item in arr {
         if {
             item = 2 => continue
             item = 5 => break
@@ -23,13 +21,13 @@ func main() -> s32 {
 
     mut sl: Slice<s32> := arr
     mut count := 0
-    repeat for sl {
+    for sl {
         count += 1
     }
     # count = 5
 
     mut trace := 1
-    testDeferReturn(trace.&mut)
+    TestDeferReturn(trace.&mut)
     # (1 + 10) * 2 = 22
 
     yielded := {

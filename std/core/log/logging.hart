@@ -1,10 +1,10 @@
 mod std
 
-const log_red := "\u{1B}[91m"
-const log_yellow := "\u{1B}[33m"
-const log_reset := "\u{1B}[0m"
+const log_red: String := "\u{1B}[91m"
+const log_yellow: String := "\u{1B}[33m"
+const log_reset: String := "\u{1B}[0m"
 
-def isLogged(target, min_level) {
+func IsLogged(target: _, min_level: _) -> Bool {
       return match target {
             :info => min_level.info
             :warn => min_level.warn
@@ -13,26 +13,24 @@ def isLogged(target, min_level) {
       }
 }
 
-func stdLogger(ctx: *Context, level: :info | :warn | :error | :never, min_level: LogLevel, line: u64, file: String, item: Generic) -> :none {
-      @ctx := ctx.*
-
+func StdLogger(@ctx, level: :info | :warn | :error | :never, min_level: LogLevel, src: SourceLocation, item: Generic) -> :none {
       if {
-            isLogged(level, min_level) = :false => return :none
+            IsLogged(level, min_level) = :false => return :none
       }
       match level {
-            :error => match print([log_red, "‼ error ", file, ":", line, ": ", log_reset]) { else => :none }
-            :warn => match print([log_yellow, "⚠ warn ", file, ":", line, ": ", log_reset]) { else => :none }
-            :info => match print([file, ":", line, ": "]) { else => :none }
+            :error => match Print([log_red, "‼ error ", src.file, ":", src.line, ": ", log_reset]) { else => :none }
+            :warn => match Print([log_yellow, "⚠ warn ", src.file, ":", src.line, ": ", log_reset]) { else => :none }
+            :info => match Print([src.file, ":", src.line, ": "]) { else => :none }
             :never => return :none
       }
-      match pprint(item) { else => :none }
+      match Pprint(item) { else => :none }
       return :none
 }
 
-pub def log(item) { logWithLineAndFile(:info, @caller_line_number, @caller_file_name, item) }
+pub func Log(@ctx, @caller_source_location, item: _) -> :none { LogWithSrc(:info, @caller_source_location, item) }
 
-pub def logWarn(item) { logWithLineAndFile(:warn, @caller_line_number, @caller_file_name, item) }
+pub func LogWarn(@ctx, @caller_source_location, item: _) -> :none { LogWithSrc(:warn, @caller_source_location, item) }
 
-pub def logError(item) { logWithLineAndFile(:error, @caller_line_number, @caller_file_name, item) }
+pub func LogError(@ctx, @caller_source_location, item: _) -> :none { LogWithSrc(:error, @caller_source_location, item) }
 
-pub def logWithLineAndFile(level, line, file, item) { @ctx.logger(@ctx.&, level, @ctx.log_level, line, file, item) }
+pub func LogWithSrc(@ctx, level: _, src: SourceLocation, item: _) -> :none { @ctx.logger(level, @ctx.log_level, src, item) }

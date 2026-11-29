@@ -1,32 +1,32 @@
 mod std
 
-pub def add(a, b) { a + b }
+pub func Add(a: _, b: _) -> _ { a + b }
 
-pub def sub(a, b) { a - b }
+pub func Sub(a: _, b: _) -> _ { a - b }
 
-pub def mul(a, b) { a * b }
+pub func Mul(a: _, b: _) -> _ { a * b }
 
-pub def div(a, b) { a / b }
+pub func Div(a: _, b: _) -> _ { a / b }
 
-pub def min(a, b) {
+pub func Min(a: _, b: _) -> _ {
       return if {
             a < b => a
             else => b
       }
 }
 
-pub def max(a, b) {
+pub func Max(a: _, b: _) -> _ {
       return if {
             a > b => a
             else => b
       }
 }
 
-pub def abs(x) {
+pub func Abs(x: _) -> _ {
       return if {
             x < 0 => 0 - x
             else => x
       }
 }
 
-pub def clamp(x, lo, hi) { min(max(x, lo), hi) }
+pub func Clamp(x: _, lo: _, hi: _) -> _ { Min(Max(x, lo), hi) }

@@ -1,27 +1,27 @@
-extern func malloc(size: usize) -> *mut opaque
-extern func free(ptr: *opaque) -> :none
+func Malloc(size: usize) -> opaque.&mut from "malloc"
+func Free(ptr: opaque.&) -> :none from "free"
 
-func helper(x: s32) -> s32 { return x + 1 }
-func readVal(p: *s32) -> s32 { return p.* }
+func Helper(x: s32) -> s32 { return x + 1 }
+func ReadVal(p: s32.&) -> s32 { return p.* }
 
-func okCastToUsize() -> usize {
+func OkCastToUsize() -> usize {
     x := 42
     return x.& as usize
 }
 
-func okHeap() -> *mut s32 {
-    p := malloc(4 as usize) as *mut s32
+func OkHeap() -> s32.&mut {
+    p := Malloc(4 as usize) as s32.&mut
     p.* := 77
     return p.*.&mut
 }
 
-func okGlobalFn() -> func(s32) -> s32 {
-    return helper.&
+func OkGlobalFn() -> func(s32) -> s32 {
+    return Helper.&
 }
 
-func okConditional(flag: :true | :false) -> *s32 {
+func OkConditional(flag: :true | :false) -> s32.& {
     x := 42
-    h := malloc(4 as usize) as *mut s32
+    h := Malloc(4 as usize) as s32.&mut
     h.* := 10
     p := if {
         flag => x.&
@@ -30,44 +30,44 @@ func okConditional(flag: :true | :false) -> *s32 {
     return p
 }
 
-func okLocalMut() -> s32 {
+func OkLocalMut() -> s32 {
     mut x := 42
-    mut p := malloc(4 as usize) as *mut s32
+    mut p := Malloc(4 as usize) as s32.&mut
     orig := p
     q := p.&mut
     q.* := x.&mut
     res := p.*
-    free(orig)
+    Free(orig)
     return res
 }
 
-func okDownward() -> s32 {
+func OkDownward() -> s32 {
     x := 42
-    return readVal(x.&)
+    return ReadVal(x.&)
 }
 
-func okStructNonPtrField() -> s32 {
+func OkStructNonPtrField() -> s32 {
     x := 42
     r := { p: x.&, v: 10 }
     return r.v
 }
 
-func main() -> s32 {
-    addr := okCastToUsize()
-    hp := okHeap()
+func Main() -> s32 {
+    addr := OkCastToUsize()
+    hp := OkHeap()
     hv := hp.*
-    free(hp)
+    Free(hp)
 
-    fn_ptr := okGlobalFn()
+    fn_ptr := OkGlobalFn()
     fv := fn_ptr(9)
 
-    c_false := okConditional(:false)
+    c_false := OkConditional(:false)
     cv := c_false.*
-    free(c_false)
+    Free(c_false)
 
-    lm := okLocalMut()
-    dw := okDownward()
-    sf := okStructNonPtrField()
+    lm := OkLocalMut()
+    dw := OkDownward()
+    sf := OkStructNonPtrField()
 
     if {
         addr = (0 as usize) => return 1

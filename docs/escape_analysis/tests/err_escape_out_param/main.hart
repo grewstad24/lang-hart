@@ -1,7 +1,7 @@
-func badStore(out: *mut *s32) -> :none {
+func BadStore(out: s32.&.&mut) -> :none {
     x := 42
     out.* := x.&
 }
 
-func main() -> :none {}
+func Main() -> :none {}
 

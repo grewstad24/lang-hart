@@ -1,7 +1,7 @@
-func bad() -> *s32 | :error {
+func Bad() -> s32.& | :error {
     x := 42
     return x.&
 }
 
-func main() -> :none {}
+func Main() -> :none {}
 

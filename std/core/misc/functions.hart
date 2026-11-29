@@ -1,42 +1,42 @@
 mod std
 
-pub def not(b: Bool) -> Bool {
+pub func Not(b: Bool) -> Bool {
       return match b {
             :true => :false
             :false => :true
       }
 }
 
-pub def and(a: Bool, b: Bool) -> Bool {
+pub func And(a: Bool, b: Bool) -> Bool {
       return match a {
             :true => b
             :false => :false
       }
 }
 
-pub def or(a: Bool, b: Bool) -> Bool {
+pub func Or(a: Bool, b: Bool) -> Bool {
       return match a {
             :true => :true
             :false => b
       }
 }
 
-pub def xor(a: Bool, b: Bool) -> Bool {
+pub func Xor(a: Bool, b: Bool) -> Bool {
       return match a {
-            :true => not(b)
+            :true => Not(b)
             :false => b
       }
 }
 
-pub def nand(a: Bool, b: Bool) -> Bool { and(a, b).not() }
+pub func Nand(a: Bool, b: Bool) -> Bool { And(a, b).Not() }
 
-pub def nor(a: Bool, b: Bool) -> Bool { or(a, b).not() }
+pub func Nor(a: Bool, b: Bool) -> Bool { Or(a, b).Not() }
 
-pub def xnor(a: Bool, b: Bool) -> Bool { xor(a, b).not() }
+pub func Xnor(a: Bool, b: Bool) -> Bool { Xor(a, b).Not() }
 
-pub def implies(a: Bool, b: Bool) -> Bool { not(a).or(b) }
+pub func Implies(a: Bool, b: Bool) -> Bool { Not(a).Or(b) }
 
-pub def all(slice) {
+pub func All(slice: _) -> Bool {
       repeat slice.len using i {
             match slice[i] {
                   :false => return :false
@@ -46,7 +46,7 @@ pub def all(slice) {
       return :true
 }
 
-pub def any(slice) {
+pub func Any(slice: _) -> Bool {
       repeat slice.len using i {
             match slice[i] {
                   :true => return :true
@@ -56,50 +56,50 @@ pub def any(slice) {
       return :false
 }
 
-pub def ptrAddBytes(ptr, bytes) {
-      return @asTypeOf(((ptr as usize) + (bytes as usize)) as *mut opaque, ptr)
+pub func PtrAddBytes(ptr: _, bytes: _) -> _ {
+      return @asTypeOf(((ptr as usize) + (bytes as usize)) as opaque.&mut, ptr)
 }
 
-pub def ptrSubBytes(ptr, bytes) {
-      return @asTypeOf(((ptr as usize) - (bytes as usize)) as *mut opaque, ptr)
+pub func PtrSubBytes(ptr: _, bytes: _) -> _ {
+      return @asTypeOf(((ptr as usize) - (bytes as usize)) as opaque.&mut, ptr)
 }
 
-pub def ptrDiffBytes(a, b) -> usize {
+pub func PtrDiffBytes(a: _, b: _) -> usize {
       return (a as usize) - (b as usize)
 }
 
-pub def ptrAdd(ptr, count) {
+pub func PtrAdd(ptr: _, count: _) -> _ {
       elem := ptr.*
-      return @asTypeOf(((ptr as usize) + (count as usize) * @sizeOf(elem)) as *mut opaque, ptr)
+      return @asTypeOf(((ptr as usize) + (count as usize) * @sizeOf(elem)) as opaque.&mut, ptr)
 }
 
-pub def ptrSub(ptr, count) {
+pub func PtrSub(ptr: _, count: _) -> _ {
       elem := ptr.*
-      return @asTypeOf(((ptr as usize) - (count as usize) * @sizeOf(elem)) as *mut opaque, ptr)
+      return @asTypeOf(((ptr as usize) - (count as usize) * @sizeOf(elem)) as opaque.&mut, ptr)
 }
 
-pub def fill(slice, val) {
+pub func Fill(slice: _, val: _) -> :none {
       mut v := val
-      raw := (slice.ptr as usize) as *mut opaque
+      raw := (slice.ptr as usize) as opaque.&mut
       base := @asTypeOf(raw, v.&mut)
       repeat slice.len using i {
-            elem_ptr := ptrAdd(base, i)
+            elem_ptr := PtrAdd(base, i)
             elem_ptr.* := v
       }
       return :none
 }
 
-pub def nulTerminate(s: String) -> *mut u8 | :error {
-      raw := match heapAlloc(s.len + 1) using res {
+pub func NulTerminate(@ctx, s: String) -> u8.&mut | :error {
+      raw := match HeapAlloc(s.len + 1) using res {
             :error => return res
             else => res
       }
-      buf := raw as *mut u8
+      buf := raw as u8.&mut
       repeat s.len using i {
-            dst := ptrAdd(buf, i)
+            dst := PtrAdd(buf, i)
             dst.* := s[i]
       }
-      end_ptr := ptrAdd(buf, s.len)
+      end_ptr := PtrAdd(buf, s.len)
       end_ptr.* := 0
       return buf
 }

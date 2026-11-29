@@ -61,6 +61,7 @@ zed-grammar:
       tree-sitter-hart/src/scanner.c \
       -o editors/zed/grammars/hart.wasm
     cp tree-sitter-hart/queries/highlights.scm editors/zed/languages/hart/highlights.scm
+    cp tree-sitter-hart/queries/locals.scm editors/zed/languages/hart/locals.scm
     @echo "Zed grammar compiled successfully to editors/zed/grammars/hart.wasm"
 
 zed-ext:

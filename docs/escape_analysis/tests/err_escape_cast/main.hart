@@ -1,7 +1,7 @@
-func bad() -> *opaque {
+func Bad() -> opaque.& {
     x := 42
-    return x.& as *opaque
+    return x.& as opaque.&
 }
 
-func main() -> :none {}
+func Main() -> :none {}
 

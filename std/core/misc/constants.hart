@@ -1,20 +1,20 @@
 mod std
 
-pub const default_context := {
-      logger: stdLogger
+pub const default_context: Context := {
+      logger: StdLogger
       log_level: {
             info: :true
             warn: :true
             error: :true
       }
-      heap_alloc: stdHeapAlloc
-      heap_realloc: stdHeapRealloc
-      heap_dealloc: stdHeapDealloc
-      printer: stdPrinter
-      panic: stdPanic
-      open: stdOpen
-      close: stdClose
-      read: stdRead
-      write: stdWrite
-      seek: stdSeek
+      heap_alloc: StdHeapAlloc
+      heap_realloc: StdHeapRealloc
+      heap_dealloc: StdHeapDealloc
+      printer: StdPrinter
+      panic: StdPanic
+      open: StdOpen
+      close: StdClose
+      read: StdRead
+      write: StdWrite
+      seek: StdSeek
 }

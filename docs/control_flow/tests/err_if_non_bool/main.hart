@@ -1,4 +1,4 @@
-func main() -> :none {
+func Main() -> :none {
     x := if {
         42 => 1
         else => 2

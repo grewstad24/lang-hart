@@ -226,6 +226,8 @@ fn canonicalize_signature(sig: &Signature, checker: &Checker) -> Result<Signatur
         parameters: resolved_params,
         return_type: Box::new(resolved_ret),
         is_variadic: sig.is_variadic,
+        uses_ctx: sig.uses_ctx,
+        uses_caller_location: sig.uses_caller_location,
     })
 }
 
@@ -369,12 +371,22 @@ fn canonicalize_expression(expr: &Expression, checker: &Checker) -> Result<Expre
             binder: binder.clone(),
             body: Box::new(canonicalize_expression(body, checker)?),
         }),
-        Expression::RepeatWhile { condition, body } => Ok(Expression::RepeatWhile {
+        Expression::RepeatWhile {
+            condition,
+            binder,
+            body,
+        } => Ok(Expression::RepeatWhile {
             condition: Box::new(canonicalize_expression(condition, checker)?),
+            binder: binder.clone(),
             body: Box::new(canonicalize_expression(body, checker)?),
         }),
-        Expression::RepeatUntil { condition, body } => Ok(Expression::RepeatUntil {
+        Expression::RepeatUntil {
+            condition,
+            binder,
+            body,
+        } => Ok(Expression::RepeatUntil {
             condition: Box::new(canonicalize_expression(condition, checker)?),
+            binder: binder.clone(),
             body: Box::new(canonicalize_expression(body, checker)?),
         }),
         Expression::For {
@@ -435,10 +447,11 @@ fn canonicalize_expression(expr: &Expression, checker: &Checker) -> Result<Expre
         }),
         Expression::Slice(expr) => Ok(Expression::Slice(Box::new(canonicalize_expression(expr, checker)?))),
         Expression::Context => Ok(Expression::Context),
-        Expression::CallerLineNumber => Ok(Expression::CallerLineNumber),
-        Expression::CallerFileName => Ok(Expression::CallerFileName),
-        Expression::ThisLineNumber(line) => Ok(Expression::ThisLineNumber(*line)),
-        Expression::ThisFileName(file) => Ok(Expression::ThisFileName(file.clone())),
+        Expression::CallerSourceLocation => Ok(Expression::CallerSourceLocation),
+        Expression::Src { line, file } => Ok(Expression::Src {
+            line: *line,
+            file: file.clone(),
+        }),
     }
 }
 
@@ -476,7 +489,7 @@ pub fn check_project(project_dir: &Path) -> Result<(), String> {
             for file in &mut module.source_files {
                 checker.current_file_path = file.file_path.clone();
                 for def in &file.definitions {
-                    if !def.is_def && def.signature.is_none() && !global_resolved_definitions.contains_key(&def.name) {
+                    if !def.is_polymorphic && def.signature.is_none() && !global_resolved_definitions.contains_key(&def.name) {
                         if let Ok(ty) = checker.resolve_definition(&def.name) {
                             global_resolved_definitions.insert(def.name.clone(), ty);
                             progress = true;
@@ -604,7 +617,7 @@ pub fn compile_project_to(project_dir: &Path, output_dir: &Path) -> Result<PathB
             for file in &mut module.source_files {
                 checker.current_file_path = file.file_path.clone();
                 for def in &file.definitions {
-                    if !def.is_def && def.signature.is_none() && !global_resolved_definitions.contains_key(&def.name) {
+                    if !def.is_polymorphic && def.signature.is_none() && !global_resolved_definitions.contains_key(&def.name) {
                         if let Ok(ty) = checker.resolve_definition(&def.name) {
                             global_resolved_definitions.insert(def.name.clone(), ty);
                             progress = true;
@@ -683,7 +696,7 @@ pub fn compile_project_to(project_dir: &Path, output_dir: &Path) -> Result<PathB
                     .or_insert(resolved_alias);
             }
             for def in &file.definitions {
-                if def.is_def {
+                if def.is_polymorphic {
                     continue;
                 }
                 let mut def_sig = def.signature.clone();
@@ -700,17 +713,11 @@ pub fn compile_project_to(project_dir: &Path, output_dir: &Path) -> Result<PathB
                     .transpose()?;
                 let resolved_value = canonicalize_expression(&def.value, &checker)?;
 
-                if def.name == "main" {
-                    if def.is_def {
-                        return Err(format!(
-                            "{}: error: entry point 'main' must be a function ('func'), never a 'def'",
-                            file.file_path
-                        ));
-                    }
+                if def.name == "Main" {
                     if let Some(sig) = &resolved_sig {
                         if sig.parameters.len() > 1 {
                             return Err(format!(
-                                "{}: error: entry point 'main' accepts either no arguments or a single argument typed 'Slice<String>'",
+                                "{}: error: entry point 'Main' accepts either no arguments or a single argument typed 'Slice<String>'",
                                 file.file_path
                             ));
                         }
@@ -718,7 +725,7 @@ pub fn compile_project_to(project_dir: &Path, output_dir: &Path) -> Result<PathB
                             let param_str = format!("{}", param.ty);
                             if !param_str.contains("Slice") && !param_str.contains("String") {
                                 return Err(format!(
-                                    "{}: error: entry point 'main' parameter must be typed 'Slice<String>', found {}",
+                                    "{}: error: entry point 'Main' parameter must be typed 'Slice<String>', found {}",
                                     file.file_path, param.ty
                                 ));
                             }
@@ -728,21 +735,21 @@ pub fn compile_project_to(project_dir: &Path, output_dir: &Path) -> Result<PathB
                             && !matches!(**ret, Type::Symbol(ref name) if name == "none")
                         {
                             return Err(format!(
-                                "{}: error: entry point 'main' must return 's32' or ':none', found {}",
+                                "{}: error: entry point 'Main' must return 's32' or ':none', found {}",
                                 file.file_path, ret
                             ));
                         }
                     }
                     has_main = true;
-                    if !seen_def_names.insert("main".to_string()) {
+                    if !seen_def_names.insert("Main".to_string()) {
                         continue;
                     }
                     compiled_definitions.push(Definition {
-                        name: "main".to_string(),
+                        name: "Main".to_string(),
                         signature: resolved_sig,
+                        const_type: None,
                         value: resolved_value,
-                        is_def: false,
-                        is_specialized_def: false,
+                        is_polymorphic: false,
                         is_pub: def.is_pub,
                     });
                     continue;
@@ -752,12 +759,18 @@ pub fn compile_project_to(project_dir: &Path, output_dir: &Path) -> Result<PathB
                     continue;
                 }
 
+                let resolved_const_ty = def
+                    .const_type
+                    .as_ref()
+                    .map(|t| canonicalize_type(t, &checker))
+                    .transpose()?;
+
                 compiled_definitions.push(Definition {
                     name: def.name.clone(),
                     signature: resolved_sig,
+                    const_type: resolved_const_ty,
                     value: resolved_value,
-                    is_def: false,
-                    is_specialized_def: def.is_specialized_def,
+                    is_polymorphic: false,
                     is_pub: def.is_pub,
                 });
             }
@@ -772,6 +785,7 @@ pub fn compile_project_to(project_dir: &Path, output_dir: &Path) -> Result<PathB
 
                 compiled_externs.push(ExternalFunction {
                     name: ext.name.clone(),
+                    link_name: ext.link_name.clone(),
                     signature: resolved_sig,
                     span: ext.span.clone(),
                     is_pub: ext.is_pub,
@@ -861,7 +875,7 @@ pub fn compile_project_to(project_dir: &Path, output_dir: &Path) -> Result<PathB
     let main_span = compiled_modules
         .iter()
         .flat_map(|m| m.definitions.iter())
-        .find(|definition| definition.name == "main")
+        .find(|definition| definition.name == "Main")
         .and_then(|definition| match &definition.value {
             Expression::Spanned { span, .. } => Some(span),
             _ => None,

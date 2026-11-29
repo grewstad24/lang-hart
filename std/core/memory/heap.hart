@@ -1,33 +1,33 @@
 mod std
 use std::libc::*
 
-func stdHeapAlloc(ctx: *Context, size: usize) -> *mut opaque | :error {
-      raw := malloc(size)
-      return switch raw as usize {
-            0 as usize => :error
+func StdHeapAlloc(@ctx, size: usize) -> opaque.&mut | :error {
+      raw := Malloc(size)
+      return if {
+            (raw as usize) = (0 as usize) => :error
             else => raw
       }
 }
 
-func stdHeapRealloc(ctx: *Context, ptr: *opaque, new_size: usize) -> *mut opaque | :error {
-      raw := realloc(ptr, new_size)
-      return switch raw as usize {
-            0 as usize => :error
+func StdHeapRealloc(@ctx, ptr: opaque.&, new_size: usize) -> opaque.&mut | :error {
+      raw := Realloc(ptr, new_size)
+      return if {
+            (raw as usize) = (0 as usize) => :error
             else => raw
       }
 }
 
-func stdHeapDealloc(ctx: *Context, ptr: *opaque) -> :none { free(ptr) }
+func StdHeapDealloc(@ctx, ptr: opaque.&) -> :none { Free(ptr) }
 
-pub def heapAlloc(size) { @ctx.heap_alloc(@ctx.&mut, size as usize) }
+pub func HeapAlloc(@ctx, size: _) -> opaque.&mut | :error { @ctx.heap_alloc(size as usize) }
 
-pub def heapDealloc(ptr) { @ctx.heap_dealloc(@ctx.&mut, ptr) }
+pub func HeapDealloc(@ctx, ptr: _) -> :none { @ctx.heap_dealloc(ptr) }
 
-pub def heapRealloc(ptr, new_size) { @ctx.heap_realloc(@ctx.&mut, ptr, new_size as usize) }
+pub func HeapRealloc(@ctx, ptr: _, new_size: _) -> opaque.&mut | :error { @ctx.heap_realloc(ptr, new_size as usize) }
 
-pub def heapNew(x) {
+pub func HeapNew(@ctx, x: _) -> _ {
       mut val := x
-      alloc_res := heapAlloc(@sizeOf(val))
+      alloc_res := HeapAlloc(@sizeOf(val))
       match alloc_res using ptr {
             :error => return ptr
             else => {

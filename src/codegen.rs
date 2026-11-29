@@ -112,13 +112,19 @@ pub struct Codegen<'ctx> {
     scope_stack_ptrs: Vec<PointerValue<'ctx>>,
     global_vars: HashMap<String, GlobalVar<'ctx>>,
     pending_global_records: Vec<(String, Expression)>,
-    pending_global_record_ptrs: Vec<(PointerValue<'ctx>, Expression)>,
-    extern_functions: HashMap<String, Signature>,
+    pending_global_record_ptrs: Vec<(
+        PointerValue<'ctx>,
+        Expression,
+        HashMap<String, FunctionValue<'ctx>>,
+        HashMap<String, Signature>,
+        HashMap<String, Type>,
+        HashMap<String, (Option<String>, String)>,
+    )>,
+    extern_functions: HashMap<String, (String, Signature)>,
     functions: HashMap<String, FunctionValue<'ctx>>,
     function_signatures: HashMap<String, Signature>,
-    exported_functions: HashMap<String, HashMap<String, (FunctionValue<'ctx>, Signature, bool)>>,
+    exported_functions: HashMap<String, HashMap<String, (FunctionValue<'ctx>, Signature)>>,
     exported_globals: HashMap<String, HashMap<String, GlobalVar<'ctx>>>,
-    all_specialized_defs: HashMap<(Option<String>, String), (FunctionValue<'ctx>, Signature)>,
     current_symbol_origins: HashMap<String, (Option<String>, String)>,
     type_aliases: HashMap<String, Type>,
     current_function_return_type: Option<Type>,
@@ -128,10 +134,8 @@ pub struct Codegen<'ctx> {
 
     current_context_ptr: Option<PointerValue<'ctx>>,
     context_is_local: bool,
-    specialized_def_names: HashSet<String>,
+    current_caller_source_location: Option<BasicValueEnum<'ctx>>,
     current_span: Option<Span>,
-    current_caller_line: Option<IntValue<'ctx>>,
-    current_caller_file: Option<BasicValueEnum<'ctx>>,
 
     string_counter: usize,
     branch_counter: usize,
@@ -159,7 +163,6 @@ impl<'ctx> Codegen<'ctx> {
             function_signatures: HashMap::new(),
             exported_functions: HashMap::new(),
             exported_globals: HashMap::new(),
-            all_specialized_defs: HashMap::new(),
             current_symbol_origins: HashMap::new(),
             type_aliases: HashMap::new(),
             current_function_return_type: None,
@@ -168,10 +171,8 @@ impl<'ctx> Codegen<'ctx> {
             defer_stack: Vec::new(),
             current_context_ptr: None,
             context_is_local: false,
-            specialized_def_names: HashSet::new(),
+            current_caller_source_location: None,
             current_span: None,
-            current_caller_line: None,
-            current_caller_file: None,
             string_counter: 0,
             branch_counter: 0,
         }
@@ -597,9 +598,8 @@ impl<'ctx> Codegen<'ctx> {
         struct ModuleState<'ctx> {
             functions: HashMap<String, FunctionValue<'ctx>>,
             function_signatures: HashMap<String, Signature>,
-            specialized_def_names: HashSet<String>,
             global_vars: HashMap<String, GlobalVar<'ctx>>,
-            extern_functions: HashMap<String, Signature>,
+            extern_functions: HashMap<String, (String, Signature)>,
             type_aliases: HashMap<String, Type>,
         }
 
@@ -616,12 +616,15 @@ impl<'ctx> Codegen<'ctx> {
 
             let mut extern_sigs = HashMap::new();
             for external in &m.extern_functions {
-                extern_sigs.insert(external.name.clone(), external.signature.clone());
-                let func = if let Some(existing) = self.module.get_function(&external.name) {
+                extern_sigs.insert(
+                    external.name.clone(),
+                    (external.link_name.clone(), external.signature.clone()),
+                );
+                let func = if let Some(existing) = self.module.get_function(&external.link_name) {
                     existing
                 } else {
                     let fn_type = self.signature_to_function_type(Some(&external.signature))?;
-                    let func = self.module.add_function(&external.name, fn_type, None);
+                    let func = self.module.add_function(&external.link_name, fn_type, None);
                     if *external.signature.return_type == Type::Never {
                         let attr_id =
                             inkwell::attributes::Attribute::get_named_enum_kind_id("noreturn");
@@ -637,7 +640,7 @@ impl<'ctx> Codegen<'ctx> {
                             .or_default()
                             .insert(
                                 external.name.clone(),
-                                (func, external.signature.clone(), false),
+                                (func, external.signature.clone()),
                             );
                     }
                 }
@@ -645,20 +648,14 @@ impl<'ctx> Codegen<'ctx> {
 
             let mut mod_funcs = HashMap::new();
             let mut mod_sigs = HashMap::new();
-            let mut mod_specs = HashSet::new();
 
             for def in &m.definitions {
-                if def.name == "main" {
+                if def.name == "Main" {
                     continue;
                 }
                 if let Some(sig) = &def.signature {
                     mod_sigs.insert(def.name.clone(), sig.clone());
-                    if def.is_specialized_def {
-                        mod_specs.insert(def.name.clone());
-                    }
-                    let fn_type = match self
-                        .signature_to_function_type_with_def(Some(sig), def.is_specialized_def)
-                    {
+                    let fn_type = match self.signature_to_function_type(Some(sig)) {
                         Ok(ty) => ty,
                         Err(e) => return Err(format!("in definition '{}': {}", def.name, e)),
                     };
@@ -674,10 +671,6 @@ impl<'ctx> Codegen<'ctx> {
                         f.add_attribute(inkwell::attributes::AttributeLoc::Function, attr);
                     }
                     mod_funcs.insert(def.name.clone(), f);
-                    if def.is_specialized_def {
-                        self.all_specialized_defs
-                            .insert((m.name.clone(), def.name.clone()), (f, sig.clone()));
-                    }
                     if def.is_pub {
                         if let Some(mod_name) = &m.name {
                             self.exported_functions
@@ -685,7 +678,7 @@ impl<'ctx> Codegen<'ctx> {
                                 .or_default()
                                 .insert(
                                     def.name.clone(),
-                                    (f, sig.clone(), def.is_specialized_def),
+                                    (f, sig.clone()),
                                 );
                         }
                     }
@@ -695,7 +688,6 @@ impl<'ctx> Codegen<'ctx> {
             mod_states.push(ModuleState {
                 functions: mod_funcs,
                 function_signatures: mod_sigs,
-                specialized_def_names: mod_specs,
                 global_vars: HashMap::new(),
                 extern_functions: extern_sigs,
                 type_aliases,
@@ -708,24 +700,38 @@ impl<'ctx> Codegen<'ctx> {
             self.type_aliases = state.type_aliases.clone();
             self.functions = state.functions.clone();
             self.function_signatures = state.function_signatures.clone();
-            self.specialized_def_names = state.specialized_def_names.clone();
             self.extern_functions = state.extern_functions.clone();
             self.current_symbol_origins = m.symbol_origins.clone();
             self.global_vars.clear();
 
             let mut mod_pending_records = HashSet::new();
             for def in &m.definitions {
-                if def.name == "main" || def.signature.is_some() {
+                if def.name == "Main" || def.signature.is_some() {
                     continue;
                 }
                 let is_record = match unspanned_expression(&def.value) {
                     Expression::Cast { ty, .. } => self.is_record_type(ty).unwrap_or(false),
                     _ => false,
                 };
-                if is_record {
-                    let ty = self.resolve_alias_root(&Checker::record_type())?.clone();
+                let is_typed_struct_const = !is_record
+                    && def.const_type.is_some()
+                    && matches!(
+                        unspanned_expression(&def.value),
+                        Expression::Cast { .. } | Expression::Struct(_)
+                    );
+                if is_record || is_typed_struct_const {
+                    let raw_ty = if is_record {
+                        Checker::record_type()
+                    } else {
+                        def.const_type.clone().unwrap()
+                    };
+                    let ty = self.resolve_alias_root(&raw_ty)?.clone();
                     let llvm_type = self.llvm_type(&ty)?;
-                    let global_name = format!("hart.record.{}", def.name);
+                    let global_name = if is_record {
+                        format!("hart.record.{}", def.name)
+                    } else {
+                        format!("hart.const.{}", def.name)
+                    };
                     let global =
                         self.module
                             .add_global(llvm_type, Some(AddressSpace::default()), &global_name);
@@ -744,21 +750,36 @@ impl<'ctx> Codegen<'ctx> {
                                 .insert(def.name.clone(), gv);
                         }
                     }
-                    self.pending_global_record_ptrs
-                        .push((global.as_pointer_value(), def.value.clone()));
+                    self.pending_global_record_ptrs.push((
+                        global.as_pointer_value(),
+                        def.value.clone(),
+                        state.functions.clone(),
+                        state.function_signatures.clone(),
+                        state.type_aliases.clone(),
+                        m.symbol_origins.clone(),
+                    ));
                     mod_pending_records.insert(def.name.clone());
                 }
             }
 
             for def in &m.definitions {
-                if def.name == "main"
+                if def.name == "Main"
                     || def.signature.is_some()
                     || mod_pending_records.contains(&def.name)
                 {
                     continue;
                 }
                 let binding = self.codegen_expression(&def.value)?;
-                let ty = self.binding_type(&binding)?;
+                let ty = if let Some(const_ty) = &def.const_type {
+                    let resolved = self.resolve_alias_root(const_ty)?.clone();
+                    if resolved != Type::Inferred {
+                        const_ty.clone()
+                    } else {
+                        self.binding_type(&binding)?
+                    }
+                } else {
+                    self.binding_type(&binding)?
+                };
                 let llvm_ty = self.llvm_type(&ty)?;
                 let global_name = format!("hart.const.{}", def.name);
                 let global =
@@ -798,13 +819,12 @@ impl<'ctx> Codegen<'ctx> {
             self.type_aliases = state.type_aliases.clone();
             self.functions = state.functions.clone();
             self.function_signatures = state.function_signatures.clone();
-            self.specialized_def_names = state.specialized_def_names.clone();
             self.extern_functions = state.extern_functions.clone();
             self.global_vars = state.global_vars.clone();
             self.current_symbol_origins = m.symbol_origins.clone();
 
             for def in &m.definitions {
-                if def.name == "main" {
+                if def.name == "Main" {
                     main_idx_and_def = Some((idx, def));
                     continue;
                 }
@@ -820,7 +840,6 @@ impl<'ctx> Codegen<'ctx> {
             self.type_aliases = state.type_aliases.clone();
             self.functions = state.functions.clone();
             self.function_signatures = state.function_signatures.clone();
-            self.specialized_def_names = state.specialized_def_names.clone();
             self.extern_functions = state.extern_functions.clone();
             self.global_vars = state.global_vars.clone();
             self.current_symbol_origins = compiled_modules[idx].symbol_origins.clone();
@@ -833,52 +852,33 @@ impl<'ctx> Codegen<'ctx> {
     fn resolve_function(
         &self,
         name: &str,
-    ) -> Option<(FunctionValue<'ctx>, Option<Signature>, bool)> {
+    ) -> Option<(FunctionValue<'ctx>, Option<Signature>)> {
         if let Some(&f) = self.functions.get(name) {
             let sig = self.function_signatures.get(name).cloned();
-            let is_spec = self.specialized_def_names.contains(name);
-            return Some((f, sig, is_spec));
+            return Some((f, sig));
         }
         if let Some((target_mod, orig_name)) = self.current_symbol_origins.get(name) {
             if let Some(mod_name) = target_mod {
                 if let Some(exports) = self.exported_functions.get(mod_name) {
-                    if let Some((f, sig, is_spec)) = exports.get(orig_name) {
-                        return Some((*f, Some(sig.clone()), *is_spec));
+                    if let Some((f, sig)) = exports.get(orig_name) {
+                        return Some((*f, Some(sig.clone())));
                     }
                 }
             }
-            if let Some(sig) = self.extern_functions.get(orig_name) {
-                if let Some(f) = self.module.get_function(orig_name) {
-                    return Some((f, Some(sig.clone()), false));
+            if let Some((link_name, sig)) = self.extern_functions.get(orig_name) {
+                if let Some(f) = self.module.get_function(link_name) {
+                    return Some((f, Some(sig.clone())));
                 }
             }
         }
-        if let Some((base_name, suffix)) = name.split_once("__") {
-            if let Some((target_mod, orig_base)) = self.current_symbol_origins.get(base_name) {
-                let mangled_orig = format!("{}__{}", orig_base, suffix);
-                if let Some((f, sig)) = self
-                    .all_specialized_defs
-                    .get(&(target_mod.clone(), mangled_orig))
-                {
-                    return Some((*f, Some(sig.clone()), true));
-                }
+        if let Some((link_name, sig)) = self.extern_functions.get(name) {
+            if let Some(f) = self.module.get_function(link_name) {
+                return Some((f, Some(sig.clone())));
             }
-        }
-        if let Some(((_, _), (f, sig))) = self
-            .all_specialized_defs
-            .iter()
-            .find(|((_, def_name), _)| def_name == name)
-        {
-            return Some((*f, Some(sig.clone()), true));
         }
         if let Some(f) = self.module.get_function(name) {
-            let sig = self
-                .extern_functions
-                .get(name)
-                .or_else(|| self.function_signatures.get(name))
-                .cloned();
-            let is_spec = self.specialized_def_names.contains(name);
-            return Some((f, sig, is_spec));
+            let sig = self.function_signatures.get(name).cloned();
+            return Some((f, sig));
         }
         None
     }
@@ -901,8 +901,10 @@ impl<'ctx> Codegen<'ctx> {
 
     fn collect_declarations(&mut self, program: &Program) -> Result<(), String> {
         for external in &program.extern_functions {
-            self.extern_functions
-                .insert(external.name.clone(), external.signature.clone());
+            self.extern_functions.insert(
+                external.name.clone(),
+                (external.link_name.clone(), external.signature.clone()),
+            );
         }
         Ok(())
     }
@@ -1005,7 +1007,7 @@ impl<'ctx> Codegen<'ctx> {
     fn codegen_externals(&mut self, extern_functions: &[ExternalFunction]) -> Result<(), String> {
         for external in extern_functions {
             let fn_type = self.signature_to_function_type(Some(&external.signature))?;
-            let func = self.module.add_function(&external.name, fn_type, None);
+            let func = self.module.add_function(&external.link_name, fn_type, None);
             if *external.signature.return_type == Type::Never {
                 let attr_id = inkwell::attributes::Attribute::get_named_enum_kind_id("noreturn");
                 let attr = self.context.create_enum_attribute(attr_id, 0);
@@ -1018,16 +1020,13 @@ impl<'ctx> Codegen<'ctx> {
 
     fn codegen_definitions(&mut self, definitions: &[Definition]) -> Result<(), String> {
         for def in definitions {
-            if def.name == "main" {
+            if def.name == "Main" {
                 continue;
             }
             if let Some(sig) = &def.signature {
                 self.function_signatures
                     .insert(def.name.clone(), sig.clone());
-                if def.is_specialized_def {
-                    self.specialized_def_names.insert(def.name.clone());
-                }
-                let fn_type = match self.signature_to_function_type_with_def(Some(sig), def.is_specialized_def) {
+                let fn_type = match self.signature_to_function_type(Some(sig)) {
                     Ok(ty) => ty,
                     Err(e) => return Err(format!("in definition '{}': {}", def.name, e)),
                 };
@@ -1042,7 +1041,7 @@ impl<'ctx> Codegen<'ctx> {
         }
 
         for def in definitions {
-            if def.name == "main" {
+            if def.name == "Main" {
                 continue;
             }
             if def.signature.is_none() {
@@ -1050,10 +1049,25 @@ impl<'ctx> Codegen<'ctx> {
                     Expression::Cast { ty, .. } => self.is_record_type(ty).unwrap_or(false),
                     _ => false,
                 };
-                if is_record {
-                    let ty = self.resolve_alias_root(&Checker::record_type())?.clone();
+                let is_typed_struct_const = !is_record
+                    && def.const_type.is_some()
+                    && matches!(
+                        unspanned_expression(&def.value),
+                        Expression::Cast { .. } | Expression::Struct(_)
+                    );
+                if is_record || is_typed_struct_const {
+                    let raw_ty = if is_record {
+                        Checker::record_type()
+                    } else {
+                        def.const_type.clone().unwrap()
+                    };
+                    let ty = self.resolve_alias_root(&raw_ty)?.clone();
                     let llvm_type = self.llvm_type(&ty)?;
-                    let global_name = format!("hart.record.{}", def.name);
+                    let global_name = if is_record {
+                        format!("hart.record.{}", def.name)
+                    } else {
+                        format!("hart.const.{}", def.name)
+                    };
                     let global =
                         self.module
                             .add_global(llvm_type, Some(AddressSpace::default()), &global_name);
@@ -1073,7 +1087,7 @@ impl<'ctx> Codegen<'ctx> {
         }
 
         for def in definitions {
-            if def.name == "main" {
+            if def.name == "Main" {
                 continue;
             }
             if self.pending_global_records.iter().any(|(name, _)| name == &def.name) {
@@ -1082,7 +1096,16 @@ impl<'ctx> Codegen<'ctx> {
 
             if def.signature.is_none() {
                 let binding = self.codegen_expression(&def.value)?;
-                let ty = self.binding_type(&binding)?;
+                let ty = if let Some(const_ty) = &def.const_type {
+                    let resolved = self.resolve_alias_root(const_ty)?.clone();
+                    if resolved != Type::Inferred {
+                        const_ty.clone()
+                    } else {
+                        self.binding_type(&binding)?
+                    }
+                } else {
+                    self.binding_type(&binding)?
+                };
                 let llvm_ty = self.llvm_type(&ty)?;
                 let global_name = format!("hart.const.{}", def.name);
                 let global =
@@ -1108,7 +1131,7 @@ impl<'ctx> Codegen<'ctx> {
         }
 
         for def in definitions {
-            if def.name == "main" {
+            if def.name == "Main" {
                 continue;
             }
             if self.pending_global_records.iter().any(|(name, _)| name == &def.name) {
@@ -1120,7 +1143,7 @@ impl<'ctx> Codegen<'ctx> {
             }
         }
 
-        if let Some(main_def) = definitions.iter().find(|def| def.name == "main") {
+        if let Some(main_def) = definitions.iter().find(|def| def.name == "Main") {
             self.codegen_main(main_def)?;
         }
 
@@ -1131,28 +1154,17 @@ impl<'ctx> Codegen<'ctx> {
         &self,
         signature: Option<&Signature>,
     ) -> Result<FunctionType<'ctx>, String> {
-        self.signature_to_function_type_with_def(signature, false)
-    }
-
-    fn signature_to_function_type_with_def(
-        &self,
-        signature: Option<&Signature>,
-        is_specialized_def: bool,
-    ) -> Result<FunctionType<'ctx>, String> {
         if let Some(sig) = signature {
             let mut param_types = Vec::new();
-            if is_specialized_def {
+            if sig.uses_ctx {
                 param_types.push(BasicMetadataTypeEnum::from(
                     self.context.ptr_type(AddressSpace::default()),
                 ));
-                param_types.push(BasicMetadataTypeEnum::from(
-                    self.context.i64_type(),
-                ));
-                let string_alias = Type::Alias("String".to_string());
-                let str_ty = self.resolve_alias_root(&string_alias)?;
-                param_types.push(BasicMetadataTypeEnum::from(
-                    self.llvm_type(str_ty)?,
-                ));
+            }
+            if sig.uses_caller_location {
+                let loc_alias = Type::Alias("SourceLocation".to_string());
+                let loc_ty = self.resolve_alias_root(&loc_alias)?;
+                param_types.push(BasicMetadataTypeEnum::from(self.llvm_type(loc_ty)?));
             }
             for p in &sig.parameters {
                 let llvm_ty = match self.llvm_type(&p.ty) {
@@ -1209,33 +1221,25 @@ impl<'ctx> Codegen<'ctx> {
         self.defer_stack.push(Vec::new());
         let previous_context_ptr = self.current_context_ptr;
         let previous_context_is_local = self.context_is_local;
-        let previous_caller_line = self.current_caller_line;
-        let previous_caller_file = self.current_caller_file;
+        let previous_caller_source_location = self.current_caller_source_location;
         let previous_return_type = self.current_function_return_type.take();
         if let Some(sig) = signature {
             self.current_function_return_type = Some((*sig.return_type).clone());
         }
         let stack_ptr = self.enter_scope()?;
 
-        let is_specialized = self.specialized_def_names.contains(name);
-        if is_specialized {
+        let uses_ctx = signature.map(|s| s.uses_ctx).unwrap_or(false);
+        let uses_caller_location = signature.map(|s| s.uses_caller_location).unwrap_or(false);
+        let mut param_idx = 0u32;
+
+        if uses_ctx {
             let ctx_param = llvm_function
-                .get_nth_param(0)
-                .ok_or_else(|| format!("missing context parameter in '{}'", name))?
+                .get_nth_param(param_idx)
+                .ok_or_else(|| format!("missing '@ctx' parameter in '{}'", name))?
                 .into_pointer_value();
             self.current_context_ptr = Some(ctx_param);
             self.context_is_local = false;
-
-            let line_param = llvm_function
-                .get_nth_param(1)
-                .ok_or_else(|| format!("missing caller line parameter in '{}'", name))?
-                .into_int_value();
-            self.current_caller_line = Some(line_param);
-
-            let file_param = llvm_function
-                .get_nth_param(2)
-                .ok_or_else(|| format!("missing caller file parameter in '{}'", name))?;
-            self.current_caller_file = Some(file_param);
+            param_idx += 1;
         } else {
             let ctx_ty = crate::sema::context_type();
             let llvm_ctx_ty = self.llvm_type(&ctx_ty)?;
@@ -1245,18 +1249,26 @@ impl<'ctx> Codegen<'ctx> {
                 .map_err(|e| e.to_string())?;
             self.current_context_ptr = Some(ctx_alloca);
             self.context_is_local = true;
-            self.current_caller_line = None;
-            self.current_caller_file = None;
+        }
+
+        if uses_caller_location {
+            let loc_param = llvm_function
+                .get_nth_param(param_idx)
+                .ok_or_else(|| format!("missing '@caller_source_location' parameter in '{}'", name))?;
+            self.current_caller_source_location = Some(loc_param);
+            param_idx += 1;
+        } else {
+            self.current_caller_source_location = None;
         }
 
         if let Some(sig) = signature {
-            let param_offset = if is_specialized { 3 } else { 0 };
             for (index, parameter) in sig.parameters.iter().enumerate() {
                 let ty = &parameter.ty;
                 let llvm_ty = self.llvm_type(ty)?;
                 let param_val = llvm_function
-                    .get_nth_param((index + param_offset) as u32)
+                    .get_nth_param(param_idx)
                     .ok_or_else(|| format!("missing parameter {}", index))?;
+                param_idx += 1;
 
                 let alloca = self
                     .builder
@@ -1315,8 +1327,7 @@ impl<'ctx> Codegen<'ctx> {
         self.current_function_return_type = previous_return_type;
         self.current_context_ptr = previous_context_ptr;
         self.context_is_local = previous_context_is_local;
-        self.current_caller_line = previous_caller_line;
-        self.current_caller_file = previous_caller_file;
+        self.current_caller_source_location = previous_caller_source_location;
         Ok(())
     }
 
@@ -1335,10 +1346,8 @@ impl<'ctx> Codegen<'ctx> {
         self.defer_stack.push(Vec::new());
         let previous_context_ptr = self.current_context_ptr;
         let previous_context_is_local = self.context_is_local;
-        let previous_caller_line = self.current_caller_line;
-        let previous_caller_file = self.current_caller_file;
-        self.current_caller_line = None;
-        self.current_caller_file = None;
+        let previous_caller_source_location = self.current_caller_source_location;
+        self.current_caller_source_location = None;
         let ctx_ty = crate::sema::context_type();
         let llvm_ctx_ty = self.llvm_type(&ctx_ty)?;
         let ctx_alloca = self
@@ -1355,8 +1364,19 @@ impl<'ctx> Codegen<'ctx> {
         }
         let stack_ptr = self.enter_scope()?;
 
-        for (ptr, expr) in std::mem::take(&mut self.pending_global_record_ptrs) {
-            let record = self.codegen_expression(&expr)?;
+        for (ptr, expr, mod_funcs, mod_sigs, mod_aliases, mod_origins) in
+            std::mem::take(&mut self.pending_global_record_ptrs)
+        {
+            let saved_funcs = std::mem::replace(&mut self.functions, mod_funcs);
+            let saved_sigs = std::mem::replace(&mut self.function_signatures, mod_sigs);
+            let saved_aliases = std::mem::replace(&mut self.type_aliases, mod_aliases);
+            let saved_origins = std::mem::replace(&mut self.current_symbol_origins, mod_origins);
+            let record = self.codegen_expression(&expr);
+            self.functions = saved_funcs;
+            self.function_signatures = saved_sigs;
+            self.type_aliases = saved_aliases;
+            self.current_symbol_origins = saved_origins;
+            let record = record?;
             let value = self.binding_basic_value(&record)?;
             self.builder
                 .build_store(ptr, value)
@@ -1560,8 +1580,7 @@ impl<'ctx> Codegen<'ctx> {
         self.current_function_return_type = previous_return_type;
         self.current_context_ptr = previous_context_ptr;
         self.context_is_local = previous_context_is_local;
-        self.current_caller_line = previous_caller_line;
-        self.current_caller_file = previous_caller_file;
+        self.current_caller_source_location = previous_caller_source_location;
         Ok(())
     }
 
@@ -1630,33 +1649,35 @@ impl<'ctx> Codegen<'ctx> {
                     storage: Some(ptr),
                 })
             }
-            Expression::CallerLineNumber => {
-                let line_val = self
-                    .current_caller_line
-                    .ok_or_else(|| "@caller_line_number used outside of def function".to_string())?;
-                Ok(Binding::Integer {
-                    ty: Type::U64,
-                    value: line_val,
-                })
-            }
-            Expression::CallerFileName => {
-                let file_val = self
-                    .current_caller_file
-                    .ok_or_else(|| "@caller_file_name used outside of def function".to_string())?;
+            Expression::CallerSourceLocation => {
+                let loc_val = self
+                    .current_caller_source_location
+                    .ok_or_else(|| "@caller_source_location used in function without '@caller_source_location' in signature".to_string())?;
                 Ok(Binding::Struct {
-                    ty: Type::Alias("String".to_string()),
-                    value: file_val.into_struct_value(),
+                    ty: Type::Alias("SourceLocation".to_string()),
+                    value: loc_val.into_struct_value(),
                     storage: None,
                 })
             }
-            Expression::ThisLineNumber(line) => {
-                Ok(Binding::Integer {
-                    ty: Type::U64,
-                    value: self.context.i64_type().const_int(*line, false),
-                })
-            }
-            Expression::ThisFileName(file) => {
-                self.codegen_string_literal(file.as_bytes())
+            Expression::Src { line, file } => {
+                let fields = vec![
+                    crate::syntax::StructFieldInit {
+                        name: Some("line".to_string()),
+                        value: Expression::Cast {
+                            expression: Box::new(Expression::Integer(*line as i64)),
+                            ty: Type::U64,
+                        },
+                    },
+                    crate::syntax::StructFieldInit {
+                        name: Some("file".to_string()),
+                        value: Expression::String(file.as_bytes().to_vec()),
+                    },
+                ];
+                let mut binding = self.codegen_struct_literal(&fields)?;
+                if let Binding::Struct { ty, .. } = &mut binding {
+                    *ty = Type::Alias("SourceLocation".to_string());
+                }
+                Ok(binding)
             }
             Expression::Identifier(name) => {
                 if let Some(local) = self.lookup_local(name) {
@@ -1761,11 +1782,13 @@ impl<'ctx> Codegen<'ctx> {
                     return self.binding_from_basic_value(&global_var.ty, loaded);
                 }
 
-                if let Some((function, sig_opt, _)) = self.resolve_function(name) {
+                if let Some((function, sig_opt)) = self.resolve_function(name) {
                     let sig = sig_opt.unwrap_or(Signature {
                         parameters: vec![],
                         return_type: Box::new(Type::Symbol("none".to_string())),
                         is_variadic: false,
+                        uses_ctx: false,
+                        uses_caller_location: false,
                     });
                     return Ok(Binding::Function {
                         signature: sig,
@@ -2086,7 +2109,7 @@ impl<'ctx> Codegen<'ctx> {
                         };
                         if *element == Type::Opaque {
                             return Err(
-                                "cannot assign through untyped pointer '*opaque'".to_string()
+                                "cannot assign through untyped pointer 'opaque.&'".to_string()
                             );
                         }
                         let dest_ptr = match ptr_binding {
@@ -2485,11 +2508,15 @@ impl<'ctx> Codegen<'ctx> {
                 self.builder.position_at_end(merge_bb);
                 Ok(self.symbol_binding("none"))
             }
-            Expression::RepeatWhile { condition, body } => {
+            Expression::RepeatWhile {
+                condition,
+                binder,
+                body,
+            } => {
                 let current_block = self
                     .builder
                     .get_insert_block()
-                    .ok_or_else(|| "cannot generate repeat while outside basic block".to_string())?;
+                    .ok_or_else(|| "cannot generate while outside basic block".to_string())?;
                 let current_fn = current_block
                     .get_parent()
                     .ok_or_else(|| "current block has no parent function".to_string())?;
@@ -2497,12 +2524,34 @@ impl<'ctx> Codegen<'ctx> {
                 let id = self.branch_counter;
                 self.branch_counter += 1;
 
+                let counter_alloca = if let Some(name) = binder {
+                    let alloca = self.create_entry_block_alloca(
+                        current_fn,
+                        self.ptr_sized_int_type().into(),
+                        name,
+                    )?;
+                    self.builder
+                        .build_store(alloca, self.ptr_sized_int_type().const_int(0, false))
+                        .map_err(|e| e.to_string())?;
+                    Some((name.clone(), alloca))
+                } else {
+                    None
+                };
+
                 let cond_bb = self
                     .context
                     .append_basic_block(current_fn, &format!("while.cond.{}", id));
                 let body_bb = self
                     .context
                     .append_basic_block(current_fn, &format!("while.body.{}", id));
+                let step_bb = if counter_alloca.is_some() {
+                    Some(
+                        self.context
+                            .append_basic_block(current_fn, &format!("while.step.{}", id)),
+                    )
+                } else {
+                    None
+                };
                 let merge_bb = self
                     .context
                     .append_basic_block(current_fn, &format!("while.merge.{}", id));
@@ -2511,6 +2560,17 @@ impl<'ctx> Codegen<'ctx> {
                     .build_unconditional_branch(cond_bb)
                     .map_err(|e| e.to_string())?;
 
+                if let Some((ref name, alloca)) = counter_alloca {
+                    self.local_scopes.push(HashMap::new());
+                    self.local_scopes.last_mut().unwrap().insert(
+                        name.clone(),
+                        LocalVar {
+                            ty: Type::USize,
+                            alloca,
+                        },
+                    );
+                }
+
                 self.builder.position_at_end(cond_bb);
                 let cond_binding = self.codegen_expression(condition)?;
                 let cond_val = self.binding_to_bool_val(&cond_binding)?;
@@ -2518,32 +2578,64 @@ impl<'ctx> Codegen<'ctx> {
                     .build_conditional_branch(cond_val, body_bb, merge_bb)
                     .map_err(|e| e.to_string())?;
 
+                let next_bb = step_bb.unwrap_or(cond_bb);
                 self.builder.position_at_end(body_bb);
                 let loop_defer_depth = self.defer_stack.len();
                 self.loop_stack.push(LoopContext {
-                    continue_bb: cond_bb,
+                    continue_bb: next_bb,
                     break_bb: merge_bb,
                     defer_depth: loop_defer_depth,
                 });
                 self.codegen_expression(body)?;
                 self.loop_stack.pop();
 
+                if counter_alloca.is_some() {
+                    self.local_scopes.pop();
+                }
+
                 if let Some(bb) = self.builder.get_insert_block() {
                     if bb.get_terminator().is_none() {
                         self.builder
-                            .build_unconditional_branch(cond_bb)
+                            .build_unconditional_branch(next_bb)
                             .map_err(|e| e.to_string())?;
                     }
+                }
+
+                if let (Some(step_block), Some((_, alloca))) = (step_bb, counter_alloca) {
+                    self.builder.position_at_end(step_block);
+                    let cur = self
+                        .builder
+                        .build_load(self.ptr_sized_int_type(), alloca, "cur_i")
+                        .map_err(|e| e.to_string())?
+                        .into_int_value();
+                    let next = self
+                        .builder
+                        .build_int_add(
+                            cur,
+                            self.ptr_sized_int_type().const_int(1, false),
+                            "next_i",
+                        )
+                        .map_err(|e| e.to_string())?;
+                    self.builder
+                        .build_store(alloca, next)
+                        .map_err(|e| e.to_string())?;
+                    self.builder
+                        .build_unconditional_branch(cond_bb)
+                        .map_err(|e| e.to_string())?;
                 }
 
                 self.builder.position_at_end(merge_bb);
                 Ok(self.symbol_binding("none"))
             }
-            Expression::RepeatUntil { condition, body } => {
+            Expression::RepeatUntil {
+                condition,
+                binder,
+                body,
+            } => {
                 let current_block = self
                     .builder
                     .get_insert_block()
-                    .ok_or_else(|| "cannot generate repeat until outside basic block".to_string())?;
+                    .ok_or_else(|| "cannot generate until outside basic block".to_string())?;
                 let current_fn = current_block
                     .get_parent()
                     .ok_or_else(|| "current block has no parent function".to_string())?;
@@ -2551,9 +2643,31 @@ impl<'ctx> Codegen<'ctx> {
                 let id = self.branch_counter;
                 self.branch_counter += 1;
 
+                let counter_alloca = if let Some(name) = binder {
+                    let alloca = self.create_entry_block_alloca(
+                        current_fn,
+                        self.ptr_sized_int_type().into(),
+                        name,
+                    )?;
+                    self.builder
+                        .build_store(alloca, self.ptr_sized_int_type().const_int(0, false))
+                        .map_err(|e| e.to_string())?;
+                    Some((name.clone(), alloca))
+                } else {
+                    None
+                };
+
                 let body_bb = self
                     .context
                     .append_basic_block(current_fn, &format!("until.body.{}", id));
+                let step_bb = if counter_alloca.is_some() {
+                    Some(
+                        self.context
+                            .append_basic_block(current_fn, &format!("until.step.{}", id)),
+                    )
+                } else {
+                    None
+                };
                 let cond_bb = self
                     .context
                     .append_basic_block(current_fn, &format!("until.cond.{}", id));
@@ -2565,10 +2679,22 @@ impl<'ctx> Codegen<'ctx> {
                     .build_unconditional_branch(body_bb)
                     .map_err(|e| e.to_string())?;
 
+                if let Some((ref name, alloca)) = counter_alloca {
+                    self.local_scopes.push(HashMap::new());
+                    self.local_scopes.last_mut().unwrap().insert(
+                        name.clone(),
+                        LocalVar {
+                            ty: Type::USize,
+                            alloca,
+                        },
+                    );
+                }
+
+                let next_bb = step_bb.unwrap_or(cond_bb);
                 self.builder.position_at_end(body_bb);
                 let loop_defer_depth = self.defer_stack.len();
                 self.loop_stack.push(LoopContext {
-                    continue_bb: cond_bb,
+                    continue_bb: next_bb,
                     break_bb: merge_bb,
                     defer_depth: loop_defer_depth,
                 });
@@ -2578,7 +2704,7 @@ impl<'ctx> Codegen<'ctx> {
                 if let Some(bb) = self.builder.get_insert_block() {
                     if bb.get_terminator().is_none() {
                         self.builder
-                            .build_unconditional_branch(cond_bb)
+                            .build_unconditional_branch(next_bb)
                             .map_err(|e| e.to_string())?;
                     }
                 }
@@ -2589,6 +2715,33 @@ impl<'ctx> Codegen<'ctx> {
                 self.builder
                     .build_conditional_branch(cond_val, merge_bb, body_bb)
                     .map_err(|e| e.to_string())?;
+
+                if counter_alloca.is_some() {
+                    self.local_scopes.pop();
+                }
+
+                if let (Some(step_block), Some((_, alloca))) = (step_bb, counter_alloca) {
+                    self.builder.position_at_end(step_block);
+                    let cur = self
+                        .builder
+                        .build_load(self.ptr_sized_int_type(), alloca, "cur_i")
+                        .map_err(|e| e.to_string())?
+                        .into_int_value();
+                    let next = self
+                        .builder
+                        .build_int_add(
+                            cur,
+                            self.ptr_sized_int_type().const_int(1, false),
+                            "next_i",
+                        )
+                        .map_err(|e| e.to_string())?;
+                    self.builder
+                        .build_store(alloca, next)
+                        .map_err(|e| e.to_string())?;
+                    self.builder
+                        .build_unconditional_branch(cond_bb)
+                        .map_err(|e| e.to_string())?;
+                }
 
                 self.builder.position_at_end(merge_bb);
                 Ok(self.symbol_binding("none"))
@@ -2702,7 +2855,7 @@ impl<'ctx> Codegen<'ctx> {
             });
         }
         if *element == Type::Opaque {
-            return Err("cannot dereference untyped pointer '*opaque'".to_string());
+            return Err("cannot dereference untyped pointer 'opaque.&'".to_string());
         }
         let pointer_value = match pointer_binding {
             Binding::Pointer { value, .. } => value,
@@ -4372,25 +4525,27 @@ impl<'ctx> Codegen<'ctx> {
         target: &Expression,
         arguments: &[Expression],
     ) -> Result<Binding<'ctx>, String> {
-        let (function_ptr, ret_ty, fn_type, expected_param_types) = match target {
+        let (function_ptr, ret_ty, fn_type, expected_param_types, uses_ctx, uses_caller_location) = match target {
             Expression::Identifier(name) => {
-                if let Some((func, sig_opt, is_def)) = self.resolve_function(name) {
-                    let (return_type, fn_type, param_types) = if let Some(sig) = sig_opt {
-                        let fn_ty = self.signature_to_function_type_with_def(Some(&sig), is_def)?;
+                if let Some((func, sig_opt)) = self.resolve_function(name) {
+                    let (return_type, fn_type, param_types, u_ctx, u_loc) = if let Some(sig) = sig_opt {
+                        let fn_ty = self.signature_to_function_type(Some(&sig))?;
                         let pts = sig.parameters.iter().map(|p| p.ty.clone()).collect();
-                        ((*sig.return_type).clone(), fn_ty, pts)
+                        ((*sig.return_type).clone(), fn_ty, pts, sig.uses_ctx, sig.uses_caller_location)
                     } else {
                         let ret = match func.get_type().get_return_type() {
                             Some(_) => Type::S32,
                             None => Type::Never,
                         };
-                        (ret, func.get_type(), Vec::new())
+                        (ret, func.get_type(), Vec::new(), false, false)
                     };
                     Ok((
                         func.as_global_value().as_pointer_value(),
                         return_type,
                         fn_type,
                         param_types,
+                        u_ctx,
+                        u_loc,
                     ))
                 } else if let Some(local) = self.lookup_local(name) {
                     let loaded = self
@@ -4400,11 +4555,11 @@ impl<'ctx> Codegen<'ctx> {
                         .into_pointer_value();
 
                     let (ret_ty, fn_type) = self.function_type_info(&local.ty)?;
-                    let pts = match &local.ty {
-                        Type::Function { parameters, .. } => parameters.clone(),
-                        _ => Vec::new(),
+                    let (pts, u_ctx) = match &local.ty {
+                        Type::Function { parameters, uses_ctx, .. } => (parameters.clone(), *uses_ctx),
+                        _ => (Vec::new(), false),
                     };
-                    Ok((loaded, ret_ty, fn_type, pts))
+                    Ok((loaded, ret_ty, fn_type, pts, u_ctx, false))
                 } else if let Some(global_var) = self.resolve_global(name).cloned() {
                     let loaded = self
                         .builder
@@ -4417,11 +4572,11 @@ impl<'ctx> Codegen<'ctx> {
                         .into_pointer_value();
 
                     let (ret_ty, fn_type) = self.function_type_info(&global_var.ty)?;
-                    let pts = match &global_var.ty {
-                        Type::Function { parameters, .. } => parameters.clone(),
-                        _ => Vec::new(),
+                    let (pts, u_ctx) = match &global_var.ty {
+                        Type::Function { parameters, uses_ctx, .. } => (parameters.clone(), *uses_ctx),
+                        _ => (Vec::new(), false),
                     };
-                    Ok((loaded, ret_ty, fn_type, pts))
+                    Ok((loaded, ret_ty, fn_type, pts, u_ctx, false))
                 } else {
                     Err(format!("unknown function or callable variable '{}'", name))
                 }
@@ -4437,22 +4592,39 @@ impl<'ctx> Codegen<'ctx> {
                             *signature.return_type,
                             fn_type,
                             pts,
+                            signature.uses_ctx,
+                            signature.uses_caller_location,
                         ))
                     }
                     Binding::Pointer { value, ty } => {
                         let (ret_ty, fn_type) = self.function_type_info(&ty)?;
-                        let pts = match &ty {
-                            Type::Function { parameters, .. } => parameters.clone(),
-                            _ => Vec::new(),
+                        let (pts, u_ctx) = match &ty {
+                            Type::Function { parameters, uses_ctx, .. } => (parameters.clone(), *uses_ctx),
+                            _ => (Vec::new(), false),
                         };
-                        Ok((value, ret_ty, fn_type, pts))
+                        Ok((value, ret_ty, fn_type, pts, u_ctx, false))
                     }
                     _ => Err("called target is not callable".to_string()),
                 }
             }
         }?;
 
-        let mut argument_values = Vec::with_capacity(arguments.len());
+        let mut argument_values = Vec::with_capacity(arguments.len() + 2);
+        if uses_ctx {
+            let ctx_ptr = self
+                .current_context_ptr
+                .ok_or_else(|| "missing @ctx when calling function requiring '@ctx'".to_string())?;
+            argument_values.push(ctx_ptr.into());
+        }
+        if uses_caller_location {
+            let (line, file) = if let Some(span) = &self.current_span {
+                (span.line as u64, span.file.clone())
+            } else {
+                (0u64, String::new())
+            };
+            let loc_binding = self.codegen_expression(&Expression::Src { line, file })?;
+            argument_values.push(self.binding_basic_value(&loc_binding)?.into());
+        }
         for (i, argument) in arguments.iter().enumerate() {
             let binding = self.codegen_expression(argument)?;
             let coerced = if let Some(expected_ty) = expected_param_types.get(i) {
@@ -4461,33 +4633,6 @@ impl<'ctx> Codegen<'ctx> {
                 binding
             };
             argument_values.push(self.binding_basic_value(&coerced)?.into());
-        }
-
-        if let Expression::Identifier(name) = unspanned_expression(target) {
-            if self.specialized_def_names.contains(name)
-                || self
-                    .all_specialized_defs
-                    .keys()
-                    .any(|(_, def_name)| def_name == name)
-            {
-                let ctx_ptr = self
-                    .current_context_ptr
-                    .ok_or_else(|| format!("missing @ctx when calling '{}'", name))?;
-
-                let (line, file) = if let Some(span) = &self.current_span {
-                    (span.line as u64, span.file.clone())
-                } else {
-                    (0u64, String::new())
-                };
-
-                let line_val = self.context.i64_type().const_int(line, false);
-                let file_binding = self.codegen_string_literal(file.as_bytes())?;
-                let file_val = self.binding_basic_value(&file_binding)?;
-
-                argument_values.insert(0, ctx_ptr.into());
-                argument_values.insert(1, line_val.into());
-                argument_values.insert(2, file_val.into());
-            }
         }
 
         let call = self
@@ -4516,14 +4661,18 @@ impl<'ctx> Codegen<'ctx> {
                 parameters,
                 return_type,
                 is_variadic,
+                uses_ctx,
             } => {
-                let param_types = parameters
-                    .iter()
-                    .map(|p| {
-                        let llvm_ty = self.llvm_type(p)?;
-                        Ok(BasicMetadataTypeEnum::from(llvm_ty))
-                    })
-                    .collect::<Result<Vec<_>, String>>()?;
+                let mut param_types = Vec::with_capacity(parameters.len() + if *uses_ctx { 1 } else { 0 });
+                if *uses_ctx {
+                    param_types.push(BasicMetadataTypeEnum::from(
+                        self.context.ptr_type(inkwell::AddressSpace::default()),
+                    ));
+                }
+                for p in parameters {
+                    let llvm_ty = self.llvm_type(p)?;
+                    param_types.push(BasicMetadataTypeEnum::from(llvm_ty));
+                }
 
                 let fn_type = if **return_type == Type::Never {
                     self.context.void_type().fn_type(&param_types, *is_variadic)
@@ -4706,18 +4855,20 @@ impl<'ctx> Codegen<'ctx> {
                     });
                 }
 
-                if let Some((func, sig, _)) = self.resolve_function(name) {
+                if let Some((func, sig)) = self.resolve_function(name) {
                     let fn_ty = if let Some(sig) = &sig {
                         Type::Function {
                             parameters: sig.parameters.iter().map(|p| p.ty.clone()).collect(),
                             return_type: sig.return_type.clone(),
                             is_variadic: sig.is_variadic,
+                            uses_ctx: sig.uses_ctx,
                         }
                     } else {
                         Type::Function {
                             parameters: Vec::new(),
                             return_type: Box::new(Type::Never),
                             is_variadic: false,
+                            uses_ctx: false,
                         }
                     };
                     return Ok(Binding::Pointer {
@@ -5017,6 +5168,7 @@ impl<'ctx> Codegen<'ctx> {
                     parameters,
                     return_type: signature.return_type.clone(),
                     is_variadic: signature.is_variadic,
+                    uses_ctx: signature.uses_ctx,
                 })
             }
         }

@@ -6,11 +6,11 @@ mod mylib::io
 use std::*
 pub use mylib::raw as raw
 
-pub func add(a: s32, b: s32) -> s32 {
+pub func Add(a: s32, b: s32) -> s32 {
     a + b
 }
 
-pub extern func write(fd: s32, buf: *u8, len: u64) -> s64
+pub func Write(fd: s32, buf: u8.&, len: u64) -> s64 from "write"
 
 ---
 
@@ -54,7 +54,8 @@ pub extern func write(fd: s32, buf: *u8, len: u64) -> s64
       (parameter
         name: (identifier)
         type: (primitive_type)))
-    return_type: (primitive_type)))
+    return_type: (primitive_type)
+    link_name: (string_literal)))
 
 ==================
 Types
@@ -62,12 +63,12 @@ Types
 
 pub type String := Slice <u8>
 type Integer := s32 | s64 | u32 | u64
-type Node := *{
+type Node := {
     val: s32,
-    next: *Node
-}
+    next: Node.&
+}.&
 type ResizeableArray<T> := {
-    arr: *T,
+    arr: T.&,
     len: usize
 }
 
@@ -114,14 +115,15 @@ type ResizeableArray<T> := {
         type: (primitive_type)))))
 
 ==================
-Const declarations, generic defs, and mutable pointers
+pub const declarations, generic defs, and mutable pointers
 ==================
 
-pub const MAX_SIZE := 1024
-pub def resize(vec, len) {
-    realloc(vec, len)
+pub const max_size: usize := 1024
+const default_limit := 10
+pub func Resize(vec: _, len: _) -> _ {
+    Realloc(vec, len)
 }
-func identity(x: *mut u8) -> *u8 {
+func Identity(x: u8.&mut) -> u8.& {
     x
 }
 
@@ -130,14 +132,21 @@ func identity(x: *mut u8) -> *u8 {
 (source_file
   (const_declaration
     name: (identifier)
+    type: (primitive_type)
     value: (integer_literal))
-  (def_definition
+  (const_declaration
+    name: (identifier)
+    value: (integer_literal))
+  (function_definition
     name: (function_identifier)
-    parameters: (def_parameter_list
-      (def_parameter
-        name: (identifier))
-      (def_parameter
-        name: (identifier)))
+    parameters: (parameter_list
+      (parameter
+        name: (identifier)
+        type: (inferred_type))
+      (parameter
+        name: (identifier)
+        type: (inferred_type)))
+    return_type: (inferred_type)
     body: (block
       (call_expression
         function: (function_identifier)

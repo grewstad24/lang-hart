@@ -1,11 +1,11 @@
-extern func malloc(size: usize) -> *mut opaque
+func Malloc(size: usize) -> opaque.&mut from "malloc"
 
-func bad() -> *mut s32 {
+func Bad() -> s32.&mut {
     mut x := 42
-    mut p := malloc(4 as usize) as *mut s32
+    mut p := Malloc(4 as usize) as s32.&mut
     p := x.&mut
     return p
 }
 
-func main() -> :none {}
+func Main() -> :none {}
 

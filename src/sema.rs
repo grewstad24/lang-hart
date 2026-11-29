@@ -90,10 +90,6 @@ pub fn context_type() -> Type {
         vars.push(ok_ty);
         sorted_union(vars)
     };
-    let ctx_ptr = Type::Pointer {
-        element: Box::new(Type::Alias("Context".to_string())),
-        is_mut: false,
-    };
     let log_level_variants = sorted_union(vec![
         Type::Symbol("info".to_string()),
         Type::Symbol("warn".to_string()),
@@ -130,15 +126,14 @@ pub fn context_type() -> Type {
             name: "logger".to_string(),
             ty: Type::Function {
                 parameters: vec![
-                    ctx_ptr.clone(),
                     log_level_variants,
                     log_level_struct.clone(),
-                    Type::U64,
-                    Type::Alias("String".to_string()),
+                    Type::Alias("SourceLocation".to_string()),
                     Type::Alias("Generic".to_string()),
                 ],
                 return_type: Box::new(Type::Symbol("none".to_string())),
                 is_variadic: false,
+                uses_ctx: true,
             },
         },
         StructFieldType {
@@ -148,7 +143,7 @@ pub fn context_type() -> Type {
         StructFieldType {
             name: "heap_alloc".to_string(),
             ty: Type::Function {
-                parameters: vec![ctx_ptr.clone(), Type::USize],
+                parameters: vec![Type::USize],
                 return_type: Box::new(sorted_union(vec![
                     mem_error.clone(),
                     Type::Pointer {
@@ -157,13 +152,13 @@ pub fn context_type() -> Type {
                     },
                 ])),
                 is_variadic: false,
+                uses_ctx: true,
             },
         },
         StructFieldType {
             name: "heap_realloc".to_string(),
             ty: Type::Function {
                 parameters: vec![
-                    ctx_ptr.clone(),
                     Type::Pointer {
                         element: Box::new(Type::Opaque),
                         is_mut: false,
@@ -178,63 +173,61 @@ pub fn context_type() -> Type {
                     },
                 ])),
                 is_variadic: false,
+                uses_ctx: true,
             },
         },
         StructFieldType {
             name: "heap_dealloc".to_string(),
             ty: Type::Function {
-                parameters: vec![
-                    ctx_ptr.clone(),
-                    Type::Pointer {
-                        element: Box::new(Type::Opaque),
-                        is_mut: false,
-                    },
-                ],
+                parameters: vec![Type::Pointer {
+                    element: Box::new(Type::Opaque),
+                    is_mut: false,
+                }],
                 return_type: Box::new(Type::Symbol("none".to_string())),
                 is_variadic: false,
+                uses_ctx: true,
             },
         },
         StructFieldType {
             name: "printer".to_string(),
             ty: Type::Function {
-                parameters: vec![ctx_ptr.clone(), Type::Alias("Generic".to_string())],
+                parameters: vec![Type::Alias("Generic".to_string())],
                 return_type: Box::new(with_io_err(Type::Symbol("none".to_string()))),
                 is_variadic: false,
+                uses_ctx: true,
             },
         },
         StructFieldType {
             name: "panic".to_string(),
             ty: Type::Function {
-                parameters: vec![ctx_ptr.clone(), Type::Alias("Generic".to_string())],
+                parameters: vec![Type::Alias("Generic".to_string())],
                 return_type: Box::new(Type::Never),
                 is_variadic: false,
+                uses_ctx: true,
             },
         },
         StructFieldType {
             name: "open".to_string(),
             ty: Type::Function {
-                parameters: vec![
-                    ctx_ptr.clone(),
-                    Type::Alias("String".to_string()),
-                    open_mode_variants,
-                ],
+                parameters: vec![Type::Alias("String".to_string()), open_mode_variants],
                 return_type: Box::new(with_io_err(Type::S32)),
                 is_variadic: false,
+                uses_ctx: true,
             },
         },
         StructFieldType {
             name: "close".to_string(),
             ty: Type::Function {
-                parameters: vec![ctx_ptr.clone(), Type::S32],
+                parameters: vec![Type::S32],
                 return_type: Box::new(with_io_err(Type::Symbol("none".to_string()))),
                 is_variadic: false,
+                uses_ctx: true,
             },
         },
         StructFieldType {
             name: "read".to_string(),
             ty: Type::Function {
                 parameters: vec![
-                    ctx_ptr.clone(),
                     Type::S32,
                     Type::Pointer {
                         element: Box::new(Type::U8),
@@ -244,13 +237,13 @@ pub fn context_type() -> Type {
                 ],
                 return_type: Box::new(with_io_err(Type::USize)),
                 is_variadic: false,
+                uses_ctx: true,
             },
         },
         StructFieldType {
             name: "write".to_string(),
             ty: Type::Function {
                 parameters: vec![
-                    ctx_ptr.clone(),
                     Type::S32,
                     Type::Pointer {
                         element: Box::new(Type::U8),
@@ -260,14 +253,16 @@ pub fn context_type() -> Type {
                 ],
                 return_type: Box::new(with_io_err(Type::USize)),
                 is_variadic: false,
+                uses_ctx: true,
             },
         },
         StructFieldType {
             name: "seek".to_string(),
             ty: Type::Function {
-                parameters: vec![ctx_ptr, Type::S32, Type::S64, seek_whence_variants],
+                parameters: vec![Type::S32, Type::S64, seek_whence_variants],
                 return_type: Box::new(with_io_err(Type::U64)),
                 is_variadic: false,
+                uses_ctx: true,
             },
         },
     ])
@@ -304,7 +299,11 @@ pub fn expand_type_aliases_with_map(ty: &Type, aliases: &HashMap<String, TypeAli
                     return t.clone();
                 }
                 let res = if let Some(alias) = aliases.get(name) {
-                    expand(&alias.target, aliases, visited, indirect)
+                    if alias.is_pub {
+                        t.clone()
+                    } else {
+                        expand(&alias.target, aliases, visited, indirect)
+                    }
                 } else {
                     t.clone()
                 };
@@ -363,6 +362,7 @@ pub fn expand_type_aliases_with_map(ty: &Type, aliases: &HashMap<String, TypeAli
                 parameters,
                 return_type,
                 is_variadic,
+                uses_ctx,
             } => {
                 let params = parameters
                     .iter()
@@ -372,6 +372,7 @@ pub fn expand_type_aliases_with_map(ty: &Type, aliases: &HashMap<String, TypeAli
                     parameters: params,
                     return_type: Box::new(expand(return_type, aliases, visited, indirect)),
                     is_variadic: *is_variadic,
+                    uses_ctx: *uses_ctx,
                 }
             }
             Type::GenericInstance {
@@ -860,7 +861,7 @@ pub struct Checker<'a> {
     block_yield_stack: Vec<Vec<Type>>,
     counter: usize,
     pub current_definition_name: Option<String>,
-    pub current_definition_is_def: bool,
+    pub current_definition_uses_caller_location: bool,
 }
 
 impl<'a> Checker<'a> {
@@ -917,7 +918,7 @@ impl<'a> Checker<'a> {
             block_yield_stack: Vec::new(),
             counter: 0,
             current_definition_name: None,
-            current_definition_is_def: false,
+            current_definition_uses_caller_location: false,
         };
 
         checker.predeclare_scope_signatures();
@@ -1120,6 +1121,7 @@ impl<'a> Checker<'a> {
                 parameters,
                 return_type,
                 is_variadic,
+                uses_ctx,
             } => {
                 let params = parameters
                     .iter()
@@ -1127,10 +1129,11 @@ impl<'a> Checker<'a> {
                     .collect::<Vec<_>>()
                     .join(",");
                 format!(
-                    "15_fn_({})_{}_{}",
+                    "15_fn_({})_{}_{}_{}",
                     params,
                     Self::canonical_type_key_depth(return_type, depth + 1),
-                    is_variadic
+                    is_variadic,
+                    uses_ctx
                 )
             }
             Type::Union(variants) => {
@@ -1282,6 +1285,7 @@ impl<'a> Checker<'a> {
                 parameters,
                 return_type,
                 is_variadic,
+                uses_ctx,
             } => {
                 let params = parameters
                     .iter()
@@ -1292,6 +1296,7 @@ impl<'a> Checker<'a> {
                     parameters: params,
                     return_type: Box::new(ret),
                     is_variadic: *is_variadic,
+                    uses_ctx: *uses_ctx,
                 })
             }
             Type::Union(variants) => {
@@ -1330,6 +1335,215 @@ impl<'a> Checker<'a> {
                 }
             }
             concrete => Ok(concrete.clone()),
+        }
+    }
+
+    pub fn display_type(&self, ty: &Type) -> String {
+        self.display_type_inner(ty, 0)
+    }
+
+    fn format_alias_name(&self, name: &str) -> String {
+        if let Some((base, rest)) = name.split_once("__") {
+            if self
+                .scope
+                .lookup_type_alias(base)
+                .is_some_and(|a| a.is_meta)
+            {
+                let args = rest
+                    .split("__")
+                    .map(|part| self.format_alias_name(part))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return format!("{}<{}>", base, args);
+            }
+        }
+        name.to_string()
+    }
+
+    fn alias_candidates(&self) -> Vec<(String, bool, Type)> {
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        let iter = self
+            .scope
+            .type_aliases
+            .values()
+            .chain(self.scope.home_type_aliases.values());
+        for prov in iter {
+            let alias = &prov.item;
+            if alias.is_meta || !seen.insert(alias.name.clone()) {
+                continue;
+            }
+            if let Ok(resolved) = self.resolve_type(&alias.target) {
+                out.push((alias.name.clone(), alias.is_pub, resolved));
+            }
+        }
+        out.sort_by(|(na, pa, _), (nb, pb, _)| {
+            let score = |name: &str, is_pub: bool| -> (u8, u8, u8, usize) {
+                let is_handwritten = if !name.contains("__") { 0 } else { 1 };
+                let pub_rank = if is_pub { 0 } else { 1 };
+                let pref = match name {
+                    "String" | "Bool" | "IoError" | "Context" | "Record" | "SourceLocation" => 0,
+                    _ => 1,
+                };
+                (is_handwritten, pub_rank, pref, name.len())
+            };
+            score(na, *pa)
+                .cmp(&score(nb, *pb))
+                .then_with(|| na.cmp(nb))
+        });
+        out
+    }
+
+    fn match_composite_alias(&self, ty: &Type) -> Option<String> {
+        let resolved_ty = self.resolve_type(ty).unwrap_or_else(|_| ty.clone());
+        if !matches!(
+            resolved_ty,
+            Type::Struct(_)
+                | Type::Union(_)
+                | Type::Pointer { .. }
+                | Type::Tuple(_)
+                | Type::Array { .. }
+                | Type::Function { .. }
+        ) {
+            return None;
+        }
+        let empty_aliases = HashMap::new();
+        for (name, _, resolved) in self.alias_candidates() {
+            if Self::types_equivalent_with_aliases(&resolved_ty, &resolved, &empty_aliases) {
+                return Some(self.format_alias_name(&name));
+            }
+        }
+        None
+    }
+
+    fn display_type_inner(&self, ty: &Type, depth: usize) -> String {
+        if depth > 8 {
+            return format!("{}", ty);
+        }
+        match ty {
+            Type::Alias(name) => self.format_alias_name(name),
+            Type::GenericInstance {
+                name,
+                type_arguments,
+            } => {
+                let args = type_arguments
+                    .iter()
+                    .map(|a| self.display_type_inner(a, depth + 1))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("{}<{}>", name, args)
+            }
+            Type::Pointer { element, is_mut } => {
+                if let Some(name) = self.match_composite_alias(ty) {
+                    return name;
+                }
+                let inner = self.display_type_inner(element, depth + 1);
+                if *is_mut {
+                    format!("{}.&mut", inner)
+                } else {
+                    format!("{}.&", inner)
+                }
+            }
+            Type::Array { element, size } => {
+                if let Some(name) = self.match_composite_alias(ty) {
+                    return name;
+                }
+                format!("[{}]{}", size, self.display_type_inner(element, depth + 1))
+            }
+            Type::Tuple(elements) => {
+                if let Some(name) = self.match_composite_alias(ty) {
+                    return name;
+                }
+                let inner = elements
+                    .iter()
+                    .map(|e| self.display_type_inner(e, depth + 1))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("({})", inner)
+            }
+            Type::Struct(fields) => {
+                if let Some(name) = self.match_composite_alias(ty) {
+                    return name;
+                }
+                let inner = fields
+                    .iter()
+                    .map(|f| format!("{}: {}", f.name, self.display_type_inner(&f.ty, depth + 1)))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("{{ {} }}", inner)
+            }
+            Type::Function {
+                parameters,
+                return_type,
+                is_variadic,
+                uses_ctx,
+            } => {
+                if let Some(name) = self.match_composite_alias(ty) {
+                    return name;
+                }
+                let mut parts = Vec::new();
+                if *uses_ctx {
+                    parts.push("@ctx".to_string());
+                }
+                for p in parameters {
+                    parts.push(self.display_type_inner(p, depth + 1));
+                }
+                if *is_variadic {
+                    parts.push("...".to_string());
+                }
+                format!(
+                    "func({}) -> {}",
+                    parts.join(", "),
+                    self.display_type_inner(return_type, depth + 1)
+                )
+            }
+            Type::Union(variants) => {
+                if let Some(name) = self.match_composite_alias(ty) {
+                    return name;
+                }
+                let mut remaining = variants.clone();
+                let mut folded_names: Vec<String> = Vec::new();
+
+                let mut union_aliases: Vec<(String, Vec<Type>)> = self
+                    .alias_candidates()
+                    .into_iter()
+                    .filter_map(|(name, _, resolved)| match resolved {
+                        Type::Union(vars) if vars.len() >= 2 => Some((name, vars)),
+                        _ => None,
+                    })
+                    .collect();
+                union_aliases.sort_by(|(na, va), (nb, vb)| {
+                    vb.len()
+                        .cmp(&va.len())
+                        .then_with(|| na.contains("__").cmp(&nb.contains("__")))
+                });
+
+                let empty_aliases = HashMap::new();
+                for (alias_name, alias_vars) in union_aliases {
+                    if alias_vars.iter().all(|av| {
+                        remaining.iter().any(|rv| {
+                            let res_rv = self.resolve_type(rv).unwrap_or_else(|_| rv.clone());
+                            Self::types_equivalent_with_aliases(av, &res_rv, &empty_aliases)
+                        })
+                    }) {
+                        remaining.retain(|rv| {
+                            let res_rv = self.resolve_type(rv).unwrap_or_else(|_| rv.clone());
+                            !alias_vars.iter().any(|av| {
+                                Self::types_equivalent_with_aliases(av, &res_rv, &empty_aliases)
+                            })
+                        });
+                        folded_names.push(self.format_alias_name(&alias_name));
+                    }
+                }
+
+                let mut parts: Vec<String> = remaining
+                    .iter()
+                    .map(|v| self.display_type_inner(v, depth + 1))
+                    .collect();
+                parts.extend(folded_names);
+                parts.join(" | ")
+            }
+            _ => format!("{}", ty),
         }
     }
 
@@ -1515,6 +1729,23 @@ impl<'a> Checker<'a> {
 
         // 3. Types compatible with aliases
         if Self::types_compatible_with_aliases(&res_actual, &res_expected, &aliases) {
+            if let (Type::Struct(actual_fields), Type::Struct(expected_fields)) = (&res_actual, &res_expected) {
+                if let Expression::Struct(field_inits) = crate::syntax::unspanned_expression_mut(expr) {
+                    if !field_inits.iter().any(|fi| fi.name.is_none()) {
+                        for fi in field_inits.iter_mut() {
+                            if let Some(fname) = &fi.name {
+                                if let (Some(af), Some(ef)) = (
+                                    actual_fields.iter().find(|f| &f.name == fname),
+                                    expected_fields.iter().find(|f| &f.name == fname),
+                                ) {
+                                    self.try_coerce_unambiguous(&mut fi.value, &af.ty, &ef.ty)?;
+                                }
+                            }
+                        }
+                        return Ok(Some(res_expected));
+                    }
+                }
+            }
             let orig = std::mem::replace(expr, Expression::Symbol("false".to_string()));
             *expr = Expression::Cast {
                 expression: Box::new(orig),
@@ -1691,7 +1922,7 @@ impl<'a> Checker<'a> {
         }
 
         for (name, prov) in &self.scope.definitions {
-            if prov.item.is_def {
+            if prov.item.is_polymorphic {
                 continue;
             }
             if let Some(sig) = &prov.item.signature {
@@ -1707,6 +1938,7 @@ impl<'a> Checker<'a> {
                     parameters: param_types,
                     return_type: Box::new(expected_return),
                     is_variadic: sig.is_variadic,
+                    uses_ctx: sig.uses_ctx,
                 };
                 self.resolved_definitions.insert(name.clone(), fn_ty);
             }
@@ -1748,13 +1980,7 @@ impl<'a> Checker<'a> {
 
     fn check_definition_body(&mut self, def: &mut Definition) -> Result<(), String> {
         self.current_definition_name = Some(def.name.clone());
-        if def.name == "main" && def.is_def {
-            return Err(format!(
-                "{}: error: entry point 'main' must be a function ('func'), never a 'def'",
-                self.current_file_path
-            ));
-        }
-        if def.is_def {
+        if def.is_polymorphic {
             return Ok(());
         }
 
@@ -1800,13 +2026,12 @@ impl<'a> Checker<'a> {
                     },
                 );
             }
-            let is_ctx_initialized = def.is_def || def.is_specialized_def;
             self.local_scopes.last_mut().unwrap().insert(
                 "@ctx".to_string(),
                 BindingInfo {
                     ty: context_type(),
                     is_mutable: true,
-                    is_initialized: is_ctx_initialized,
+                    is_initialized: sig.uses_ctx,
                     may_point_to_stack: false,
                 },
             );
@@ -1819,14 +2044,14 @@ impl<'a> Checker<'a> {
                 .replace(expected_return.clone());
             let old_is_return_inferred = self.is_return_inferred;
             self.is_return_inferred = expected_return == Type::Inferred;
-            let old_is_def = self.current_definition_is_def;
-            self.current_definition_is_def = def.is_def || def.is_specialized_def;
+            let old_uses_caller_location = self.current_definition_uses_caller_location;
+            self.current_definition_uses_caller_location = sig.uses_caller_location;
 
             let body_ty_res = self.type_of_expression(&mut def.value);
             let captured_return = self.current_function_return_type.take();
             self.current_function_return_type = old_return_type;
             self.is_return_inferred = old_is_return_inferred;
-            self.current_definition_is_def = old_is_def;
+            self.current_definition_uses_caller_location = old_uses_caller_location;
 
             let mut body_ty = match body_ty_res {
                 Ok(ty) => ty,
@@ -1852,7 +2077,10 @@ impl<'a> Checker<'a> {
                 if !self.are_types_compatible(&body_ty, &expected_return)? {
                     return Err(format!(
                         "{}: error: function '{}' return type mismatch: expected {}, found {}",
-                        self.current_file_path, def.name, expected_return, body_ty
+                        self.current_file_path,
+                        def.name,
+                        self.display_type(&expected_return),
+                        self.display_type(&body_ty)
                     ));
                 }
             } else if expected_return == Type::Inferred {
@@ -1877,8 +2105,25 @@ impl<'a> Checker<'a> {
                         parameters: param_types,
                         return_type: Box::new(deduced),
                         is_variadic: sig.is_variadic,
+                        uses_ctx: sig.uses_ctx,
                     },
                 );
+            }
+        } else if let Some(const_ty) = &def.const_type {
+            self.validate_user_type(const_ty)?;
+            let target_ty = self.resolve_type(const_ty)?;
+            let mut val_ty = self.type_of_expression(&mut def.value)?;
+            if target_ty != Type::Inferred {
+                val_ty = self.coerce_expression_to_type(&mut def.value, &val_ty, &target_ty)?;
+                if !self.are_types_compatible(&val_ty, &target_ty)? {
+                    return Err(format!(
+                        "{}: error: type mismatch in constant '{}': expected {}, found {}",
+                        self.current_file_path, def.name, self.display_type(&target_ty), self.display_type(&val_ty)
+                    ));
+                }
+                self.resolved_definitions.insert(def.name.clone(), target_ty);
+            } else {
+                self.resolved_definitions.insert(def.name.clone(), val_ty);
             }
         } else {
             let ty = self.type_of_expression(&mut def.value)?;
@@ -1930,6 +2175,8 @@ impl<'a> Checker<'a> {
             parameters,
             return_type: Box::new(self.resolve_type(raw.signature.return_type.as_ref())?),
             is_variadic: raw.signature.is_variadic,
+            uses_ctx: false,
+            uses_caller_location: false,
         };
 
         self.resolving_extern_functions.remove(name);
@@ -1957,9 +2204,9 @@ impl<'a> Checker<'a> {
             )
         })?;
 
-        if def.is_def {
+        if def.is_polymorphic {
             return Err(format!(
-                "{}: error: 'def' function '{}' cannot be referenced as a runtime value",
+                "{}: error: polymorphic function '{}' cannot be referenced as a runtime value",
                 self.current_file_path,
                 name
             ));
@@ -1977,6 +2224,7 @@ impl<'a> Checker<'a> {
                     parameters: param_types,
                     return_type: Box::new(ret_ty),
                     is_variadic: sig.is_variadic,
+                    uses_ctx: sig.uses_ctx,
                 };
                 self.resolved_definitions
                     .insert(name.to_string(), fn_ty.clone());
@@ -2000,7 +2248,21 @@ impl<'a> Checker<'a> {
         let ty_result = self.type_of_expression(&mut expr_clone);
         self.resolving_definitions.remove(name);
 
-        let ty = self.resolve_type(&ty_result?)?;
+        let mut ty = self.resolve_type(&ty_result?)?;
+        if let Some(const_ty) = &def.const_type {
+            self.validate_user_type(const_ty)?;
+            let target_ty = self.resolve_type(const_ty)?;
+            if target_ty != Type::Inferred {
+                ty = self.coerce_expression_to_type(&mut expr_clone, &ty, &target_ty)?;
+                if !self.are_types_compatible(&ty, &target_ty)? {
+                    return Err(format!(
+                        "{}: error: type mismatch in constant '{}': expected {}, found {}",
+                        self.current_file_path, name, target_ty, ty
+                    ));
+                }
+                ty = target_ty;
+            }
+        }
         self.resolved_definitions
             .insert(name.to_string(), ty.clone());
         Ok(ty)
@@ -2188,7 +2450,7 @@ impl<'a> Checker<'a> {
                 }
                 if *element == Type::Opaque {
                     return Err(format!(
-                        "{}: error: cannot assign through untyped pointer '*opaque'",
+                        "{}: error: cannot assign through untyped pointer 'opaque.&'",
                         self.current_file_path
                     ));
                 }
@@ -2257,26 +2519,16 @@ impl<'a> Checker<'a> {
                 }
                 Ok(context_type())
             }
-            Expression::CallerLineNumber => {
-                if !self.current_definition_is_def {
+            Expression::CallerSourceLocation => {
+                if !self.current_definition_uses_caller_location {
                     return Err(format!(
-                        "{}: error: '@caller_line_number' can only be used inside a 'def' function",
+                        "{}: error: '@caller_source_location' can only be used in a function that declares '@caller_source_location' in its signature",
                         self.current_file_path
                     ));
                 }
-                Ok(Type::U64)
+                Ok(Type::Alias("SourceLocation".to_string()))
             }
-            Expression::CallerFileName => {
-                if !self.current_definition_is_def {
-                    return Err(format!(
-                        "{}: error: '@caller_file_name' can only be used inside a 'def' function",
-                        self.current_file_path
-                    ));
-                }
-                Ok(Type::Alias("String".to_string()))
-            }
-            Expression::ThisLineNumber(_) => Ok(Type::U64),
-            Expression::ThisFileName(_) => Ok(Type::Alias("String".to_string())),
+            Expression::Src { .. } => Ok(Type::Alias("SourceLocation".to_string())),
 
             Expression::Struct(fields) => {
                 let struct_fields = self.check_struct_fields(fields)?;
@@ -2368,6 +2620,7 @@ impl<'a> Checker<'a> {
                         parameters: param_types,
                         return_type: Box::new(ret_ty),
                         is_variadic: ext.signature.is_variadic,
+                        uses_ctx: false,
                     });
                 }
 
@@ -2417,7 +2670,7 @@ impl<'a> Checker<'a> {
                 if self.type_may_contain_error(&ty)? {
                     return Err(format!(
                         "{}: error: expression of type '{}' may be an error and cannot be discarded",
-                        self.current_file_path, ty
+                        self.current_file_path, self.display_type(&ty)
                     ));
                 }
                 if ty == Type::Never {
@@ -2457,7 +2710,9 @@ impl<'a> Checker<'a> {
                 if !self.are_types_compatible(&actual, &expected)? {
                     return Err(format!(
                         "{}: error: return type mismatch: expected {}, found {}",
-                        self.current_file_path, expected, actual
+                        self.current_file_path,
+                        self.display_type(&expected),
+                        self.display_type(&actual)
                     ));
                 }
                 Ok(Type::Never)
@@ -2549,7 +2804,7 @@ impl<'a> Checker<'a> {
                         if !self.are_types_compatible(&coerced, &res_annotated)? {
                             return Err(format!(
                                 "{}: error: type mismatch for variable '{}': expected {}, found {}",
-                                self.current_file_path, name, res_annotated, coerced
+                                self.current_file_path, name, self.display_type(&res_annotated), self.display_type(&coerced)
                             ));
                         }
                         res_annotated
@@ -2602,7 +2857,7 @@ impl<'a> Checker<'a> {
                     if !self.are_types_compatible(&val_ty, &expected_ty)? {
                         return Err(format!(
                             "{}: error: type mismatch assigning to '@ctx': expected {}, found {}",
-                            self.current_file_path, expected_ty, val_ty
+                            self.current_file_path, self.display_type(&expected_ty), self.display_type(&val_ty)
                         ));
                     }
                     if let Some(info_mut) = self.lookup_binding_mut("@ctx") {
@@ -2644,7 +2899,10 @@ impl<'a> Checker<'a> {
                         if !self.are_types_compatible(&val_ty, &info.ty)? {
                             return Err(format!(
                                 "{}: error: type mismatch assigning to '{}': expected {}, found {}",
-                                self.current_file_path, name, info.ty, val_ty
+                                self.current_file_path,
+                                name,
+                                self.display_type(&info.ty),
+                                self.display_type(&val_ty)
                             ));
                         }
 
@@ -2684,7 +2942,7 @@ impl<'a> Checker<'a> {
                     }
                     if *element == Type::Opaque {
                         return Err(format!(
-                            "{}: error: cannot assign through untyped pointer '*opaque'",
+                            "{}: error: cannot assign through untyped pointer 'opaque.&'",
                             self.current_file_path
                         ));
                     }
@@ -2813,18 +3071,35 @@ impl<'a> Checker<'a> {
                 Ok(Type::Symbol("none".to_string()))
             }
 
-            Expression::RepeatWhile { condition, body } => {
+            Expression::RepeatWhile {
+                condition,
+                binder,
+                body,
+            } => {
+                let scopes_before_loop = self.local_scopes.clone();
+                if let Some(binder_name) = binder {
+                    self.enter_scope();
+                    self.local_scopes.last_mut().unwrap().insert(
+                        binder_name.clone(),
+                        BindingInfo {
+                            ty: Type::USize,
+                            is_mutable: false,
+                            is_initialized: true,
+                            may_point_to_stack: false,
+                        },
+                    );
+                }
+
                 let raw_cond_ty = self.type_of_expression(condition)?;
                 let cond_ty = self.resolve_type(&raw_cond_ty)?;
 
                 if !self.is_bool_type(&cond_ty)? {
                     return Err(format!(
-                        "{}: error: repeat while condition must evaluate to Bool (:true | :false), found {}",
-                        self.current_file_path, cond_ty
+                        "{}: error: while condition must evaluate to Bool (:true | :false), found {}",
+                        self.current_file_path, self.display_type(&cond_ty)
                     ));
                 }
 
-                let scopes_before_loop = self.local_scopes.clone();
                 self.loop_depth += 1;
                 let body_result = self.type_of_expression(body);
                 self.loop_depth -= 1;
@@ -2833,8 +3108,25 @@ impl<'a> Checker<'a> {
                 Ok(Type::Symbol("none".to_string()))
             }
 
-            Expression::RepeatUntil { condition, body } => {
+            Expression::RepeatUntil {
+                condition,
+                binder,
+                body,
+            } => {
                 let scopes_before_loop = self.local_scopes.clone();
+                if let Some(binder_name) = binder {
+                    self.enter_scope();
+                    self.local_scopes.last_mut().unwrap().insert(
+                        binder_name.clone(),
+                        BindingInfo {
+                            ty: Type::USize,
+                            is_mutable: false,
+                            is_initialized: true,
+                            may_point_to_stack: false,
+                        },
+                    );
+                }
+
                 self.loop_depth += 1;
                 let body_result = self.type_of_expression(body);
                 self.loop_depth -= 1;
@@ -2843,8 +3135,8 @@ impl<'a> Checker<'a> {
 
                 if !self.is_bool_type(&cond_ty)? {
                     return Err(format!(
-                        "{}: error: repeat until condition must evaluate to Bool (:true | :false), found {}",
-                        self.current_file_path, cond_ty
+                        "{}: error: until condition must evaluate to Bool (:true | :false), found {}",
+                        self.current_file_path, self.display_type(&cond_ty)
                     ));
                 }
 
@@ -2922,7 +3214,7 @@ impl<'a> Checker<'a> {
                             if !self.is_bool_type(&cond_ty)? {
                                 return Err(format!(
                                     "{}: error: if condition must evaluate to Bool (:true | :false), found {}",
-                                    self.current_file_path, cond_ty
+                                    self.current_file_path, self.display_type(&cond_ty)
                                 ));
                             }
                         }
@@ -3109,11 +3401,12 @@ impl<'a> Checker<'a> {
                 }
 
                 if !unhandled.is_empty() {
-                    let missing = unhandled
-                        .iter()
-                        .map(|t| t.to_string())
-                        .collect::<Vec<_>>()
-                        .join(" | ");
+                    let missing_ty = if unhandled.len() == 1 {
+                        unhandled[0].clone()
+                    } else {
+                        Type::Union(unhandled.clone())
+                    };
+                    let missing = self.display_type(&missing_ty);
                     return Err(format!(
                         "{}: error: non-exhaustive match expression: missing cases for {}",
                         self.current_file_path, missing
@@ -3560,42 +3853,44 @@ impl<'a> Checker<'a> {
                     }
                 }
 
-                let is_calling_def = if let Expression::Identifier(fn_name) = crate::syntax::unspanned_expression(target) {
-                    if let Some(def) = self.scope.lookup_definition(fn_name) {
-                        def.is_def || def.is_specialized_def
+                let raw_target_ty = self.type_of_expression(target)?;
+                let target_type = self.resolve_type(&raw_target_ty)?;
+
+                let (param_types, return_type, is_variadic, target_uses_ctx) = match &target_type {
+                    Type::Function {
+                        parameters,
+                        return_type,
+                        is_variadic,
+                        uses_ctx,
+                    } => (parameters.clone(), *return_type.clone(), *is_variadic, *uses_ctx),
+                    _ => {
+                        return Err(format!(
+                            "{}: error: cannot call non-function type {}",
+                            self.current_file_path, self.display_type(&target_type)
+                        ));
+                    }
+                };
+
+                let callee_uses_ctx = target_uses_ctx
+                    || if let Expression::Identifier(fn_name) = crate::syntax::unspanned_expression(target) {
+                        self.scope
+                            .lookup_definition(fn_name)
+                            .and_then(|d| d.signature.as_ref())
+                            .map(|s| s.uses_ctx)
+                            .unwrap_or(false)
                     } else {
                         false
-                    }
-                } else {
-                    false
-                };
-                if is_calling_def {
+                    };
+                if callee_uses_ctx {
                     if let Some(info) = self.lookup_binding("@ctx") {
                         if !info.is_initialized {
                             return Err(format!(
-                                "{}: error: '@ctx' must be initialized before calling 'def' function",
+                                "{}: error: '@ctx' must be initialized before calling function requiring '@ctx'",
                                 self.current_file_path
                             ));
                         }
                     }
                 }
-
-                let raw_target_ty = self.type_of_expression(target)?;
-                let target_type = self.resolve_type(&raw_target_ty)?;
-
-                let (param_types, return_type, is_variadic) = match &target_type {
-                    Type::Function {
-                        parameters,
-                        return_type,
-                        is_variadic,
-                    } => (parameters.clone(), *return_type.clone(), *is_variadic),
-                    _ => {
-                        return Err(format!(
-                            "{}: error: cannot call non-function type {}",
-                            self.current_file_path, target_type
-                        ));
-                    }
-                };
 
                 if is_variadic {
                     if arguments.len() < param_types.len() {
@@ -3623,7 +3918,9 @@ impl<'a> Checker<'a> {
                     if !self.are_types_compatible(&arg_ty, &res_expected)? {
                         return Err(format!(
                             "{}: error: argument type mismatch: expected {}, found {}",
-                            self.current_file_path, res_expected, arg_ty
+                            self.current_file_path,
+                            self.display_type(expected_ty),
+                            self.display_type(&arg_ty)
                         ));
                     }
                 }
@@ -3657,7 +3954,8 @@ impl<'a> Checker<'a> {
                     }
                     other => Err(format!(
                         "{}: error: cannot index value of type {}",
-                        self.current_file_path, other
+                        self.current_file_path,
+                        self.display_type(&other)
                     )),
                 }
             }
@@ -3668,7 +3966,7 @@ impl<'a> Checker<'a> {
                     Type::Pointer { element, .. } => {
                         if *element == Type::Opaque {
                             return Err(format!(
-                                "{}: error: cannot dereference untyped pointer '*opaque'",
+                                "{}: error: cannot dereference untyped pointer 'opaque.&'",
                                 self.current_file_path
                             ));
                         }
@@ -3764,7 +4062,7 @@ impl<'a> Checker<'a> {
                         match self.resolve_type(&pointer_type)? {
                             Type::Pointer { element, .. } if *element == Type::Opaque => {
                                 return Err(format!(
-                                    "{}: error: cannot dereference untyped pointer '*opaque'",
+                                    "{}: error: cannot dereference untyped pointer 'opaque.&'",
                                     self.current_file_path
                                 ));
                             }
@@ -3797,6 +4095,7 @@ impl<'a> Checker<'a> {
                                 parameters: param_types,
                                 return_type: Box::new(ret_ty),
                                 is_variadic: ext.signature.is_variadic,
+                                uses_ctx: false,
                             });
                         } else {
                             return Err(format!(
@@ -3991,9 +4290,10 @@ impl<'a> Checker<'a> {
                     elems1.len() == elems2.len()
                         && elems1.iter().zip(elems2.iter()).all(|(a, b)| equivalent(a, b, aliases, visited))
                 }
-                (Type::Function { parameters: p1, return_type: r1, is_variadic: v1 },
-                 Type::Function { parameters: p2, return_type: r2, is_variadic: v2 }) => {
+                (Type::Function { parameters: p1, return_type: r1, is_variadic: v1, uses_ctx: c1 },
+                 Type::Function { parameters: p2, return_type: r2, is_variadic: v2, uses_ctx: c2 }) => {
                     v1 == v2
+                        && c1 == c2
                         && p1.len() == p2.len()
                         && p1.iter().zip(p2.iter()).all(|(a, b)| equivalent(a, b, aliases, visited))
                         && equivalent(r1, r2, aliases, visited)
@@ -4368,14 +4668,17 @@ impl<'a> Checker<'a> {
                         parameters: p1,
                         return_type: r1,
                         is_variadic: v1,
+                        uses_ctx: c1,
                     },
                     Type::Function {
                         parameters: p2,
                         return_type: r2,
                         is_variadic: v2,
+                        uses_ctx: c2,
                     },
                 ) => {
                     *v1 == *v2
+                        && *c1 == *c2
                         && p1.len() == p2.len()
                         && p1
                             .iter()
@@ -4600,14 +4903,17 @@ impl<'a> Checker<'a> {
                         parameters: p1,
                         return_type: r1,
                         is_variadic: v1,
+                        uses_ctx: c1,
                     },
                     Type::Function {
                         parameters: p2,
                         return_type: r2,
                         is_variadic: v2,
+                        uses_ctx: c2,
                     },
                 ) => {
                     return v1 == v2
+                        && c1 == c2
                         && p1.len() == p2.len()
                         && p1
                             .iter()

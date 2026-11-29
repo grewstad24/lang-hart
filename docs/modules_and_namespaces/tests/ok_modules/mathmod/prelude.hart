@@ -1,16 +1,16 @@
 mod mylib::prelude
 pub use mylib::math::*
 
-const secret := 200
+const secret: s32 := 200
 
-func helper() -> s32 {
+func Helper() -> s32 {
     return 20
 }
 
-pub def cube(n: s32) -> s32 {
-    return n * square(n)
+pub func Cube(n: s32) -> s32 {
+    return n * Square(n)
 }
 
-pub def preludeTagged() -> s32 {
-    return helper() + secret
+pub func PreludeTagged() -> s32 {
+    return Helper() + secret
 }

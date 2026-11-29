@@ -34,7 +34,6 @@ module.exports = grammar({
       $.mod_declaration,
       $.use_directive,
       $.function_definition,
-      $.def_definition,
       $.extern_function_declaration,
       $.type_definition,
       $.const_declaration,
@@ -44,6 +43,7 @@ module.exports = grammar({
       optional('pub'),
       'const',
       field('name', $.identifier),
+      optional(seq(':', field('type', $._type))),
       ':=',
       field('value', $._expression)
     )),
@@ -91,43 +91,25 @@ module.exports = grammar({
       'func',
       field('name', alias($.identifier, $.function_identifier)),
       field('parameters', $.parameter_list),
-      optional(seq('->', field('return_type', $._type))),
+      '->',
+      field('return_type', choice($._type, $.inferred_type)),
       field('body', $.block)
-    ),
-
-    def_definition: $ => seq(
-      optional('pub'),
-      'def',
-      field('name', alias($.identifier, $.function_identifier)),
-      field('parameters', $.def_parameter_list),
-      optional(seq('->', field('return_type', $._type))),
-      field('body', $.block)
-    ),
-
-    def_parameter: $ => seq(
-      field('name', $.identifier),
-      optional(seq(':', field('type', $._type)))
-    ),
-
-    def_parameter_list: $ => seq(
-      '(',
-      commaSep($.def_parameter),
-      optional(','),
-      ')'
     ),
 
     extern_function_declaration: $ => seq(
       optional('pub'),
-      'extern',
       'func',
       field('name', alias($.identifier, $.function_identifier)),
       field('parameters', $.parameter_list),
-      optional(seq('->', field('return_type', $._type)))
+      '->',
+      field('return_type', $._type),
+      'from',
+      field('link_name', $.string_literal)
     ),
 
     parameter_list: $ => seq(
       '(',
-      commaSep(choice($.parameter, $.variadic_parameter)),
+      commaSep(choice($.parameter, $.variadic_parameter, $.context_expression, $.caller_source_location_expression)),
       optional(','),
       ')'
     ),
@@ -135,8 +117,10 @@ module.exports = grammar({
     parameter: $ => seq(
       field('name', $.identifier),
       ':',
-      field('type', $._type)
+      field('type', choice($._type, $.inferred_type))
     ),
+
+    inferred_type: $ => '_',
 
     variadic_parameter: $ => '...',
 
@@ -162,6 +146,7 @@ module.exports = grammar({
       optional(seq(
         commaSep(choice(
           seq(optional(seq($.identifier, ':')), $._type),
+          $.context_expression,
           $.variadic_parameter
         )),
         optional(',')
@@ -196,7 +181,10 @@ module.exports = grammar({
 
     type_identifier: $ => token(/[a-zA-Z_][a-zA-Z0-9_]*/),
 
-    pointer_type: $ => prec(PREC.UNARY, seq('*', optional('mut'), $._type)),
+    pointer_type: $ => prec(PREC.POSTFIX, seq(
+      $._type,
+      choice(seq('.', '&mut'), seq('.', '&'))
+    )),
 
     array_type: $ => prec(PREC.UNARY, seq(
       '[',
@@ -261,9 +249,11 @@ module.exports = grammar({
       $.address_of_expression,
       $.index_expression,
       $.if_expression,
-      $.switch_expression,
       $.match_expression,
       $.repeat_expression,
+      $.while_expression,
+      $.until_expression,
+      $.for_expression,
       $.defer_expression,
       $.return_expression,
       $.yield_expression,
@@ -273,10 +263,8 @@ module.exports = grammar({
       $.sizeof_expression,
       $.astypeof_expression,
       $.context_expression,
-      $.caller_line_expression,
-      $.caller_file_expression,
-      $.this_line_expression,
-      $.this_file_expression,
+      $.caller_source_location_expression,
+      $.src_expression,
       $.parenthesized_expression,
       prec(1, $.struct_literal),
       $.tuple_literal,
@@ -388,21 +376,6 @@ module.exports = grammar({
       optional(choice(',', ';'))
     )),
 
-    switch_expression: $ => seq(
-      'switch',
-      field('value', $._expression),
-      '{',
-      repeat($.switch_arm),
-      '}'
-    ),
-
-    switch_arm: $ => prec.right(PREC.CALL + 2, seq(
-      field('value', choice($._expression, 'else')),
-      '=>',
-      field('body', $._expression),
-      optional(choice(',', ';', $._arm_terminator))
-    )),
-
     match_expression: $ => seq(
       'match',
       field('value', $._expression),
@@ -424,12 +397,32 @@ module.exports = grammar({
 
     repeat_expression: $ => prec.right(seq(
       'repeat',
+      field('count', $._expression),
+      optional(seq('using', field('binder', $.identifier))),
+      field('body', $.block),
+    )),
+
+    while_expression: $ => prec.right(seq(
+      'while',
+      field('condition', $._expression),
+      optional(seq('using', field('binder', $.identifier))),
+      field('body', $.block),
+    )),
+
+    until_expression: $ => prec.right(seq(
+      'until',
+      field('condition', $._expression),
+      optional(seq('using', field('binder', $.identifier))),
+      field('body', $.block),
+    )),
+
+    for_expression: $ => prec.right(seq(
+      'for',
       choice(
-        seq('while', field('condition', $._expression), field('body', $.block)),
-        seq('until', field('condition', $._expression), field('body', $.block)),
-        seq('for', field('iterable', $._expression), optional(seq('using', field('binder', $.identifier))), field('body', $.block)),
-        seq(field('count', $._expression), optional(seq('using', field('binder', $.identifier))), field('body', $.block)),
+        seq(field('binder', $.identifier), 'in', field('iterable', $._expression)),
+        field('iterable', $._expression),
       ),
+      field('body', $.block),
     )),
 
     defer_expression: $ => prec.right(seq(
@@ -472,13 +465,9 @@ module.exports = grammar({
 
     context_expression: $ => prec(PREC.PRIMARY, '@ctx'),
 
-    caller_line_expression: $ => prec(PREC.PRIMARY, '@caller_line_number'),
+    caller_source_location_expression: $ => prec(PREC.PRIMARY, '@caller_source_location'),
 
-    caller_file_expression: $ => prec(PREC.PRIMARY, '@caller_file_name'),
-
-    this_line_expression: $ => prec(PREC.PRIMARY, '@this_line_number'),
-
-    this_file_expression: $ => prec(PREC.PRIMARY, '@this_file_name'),
+    src_expression: $ => prec(PREC.PRIMARY, seq('@src', '(', ')')),
 
     parenthesized_expression: $ => prec(PREC.PRIMARY, seq(
       '(',

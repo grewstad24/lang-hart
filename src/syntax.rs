@@ -23,6 +23,46 @@ pub fn format_error(span: &Span, message: &str) -> String {
     )
 }
 
+fn is_pascal_case(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    first.is_ascii_uppercase() && chars.all(|c| c.is_ascii_alphanumeric())
+}
+
+fn is_snake_case(name: &str) -> bool {
+    if name.is_empty() || name.starts_with('_') || name.ends_with('_') || name.contains("__") {
+        return false;
+    }
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    first.is_ascii_lowercase()
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
+fn check_pascal_case(span: &Span, kind: &str, name: &str) -> Result<(), String> {
+    if !is_pascal_case(name) {
+        return Err(format_error(
+            span,
+            &format!("{} '{}' must be PascalCase", kind, name),
+        ));
+    }
+    Ok(())
+}
+
+fn check_snake_case(span: &Span, kind: &str, name: &str) -> Result<(), String> {
+    if !is_snake_case(name) {
+        return Err(format_error(
+            span,
+            &format!("{} '{}' must be snake_case", kind, name),
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct NamespacePath {
     pub segments: Vec<String>,
@@ -114,6 +154,7 @@ pub enum Type {
         parameters: Vec<Type>,
         return_type: Box<Type>,
         is_variadic: bool,
+        uses_ctx: bool,
     },
     Union(Vec<Type>),
 }
@@ -129,6 +170,8 @@ pub struct Signature {
     pub parameters: Vec<Parameter>,
     pub return_type: Box<Type>,
     pub is_variadic: bool,
+    pub uses_ctx: bool,
+    pub uses_caller_location: bool,
 }
 
 pub type FunctionSignature = Signature;
@@ -215,22 +258,28 @@ impl fmt::Display for Type {
             Type::Inferred => write!(f, "_"),
             Type::Pointer { element, is_mut } => {
                 if *is_mut {
-                    write!(f, "*mut {}", element)
+                    write!(f, "{}.&mut", element)
                 } else {
-                    write!(f, "*{}", element)
+                    write!(f, "{}.&", element)
                 }
             }
             Type::Array { element, size } => write!(f, "[{}]{}", size, element),
-            Type::Function { parameters, return_type, is_variadic } => {
+            Type::Function { parameters, return_type, is_variadic, uses_ctx } => {
                 write!(f, "func(")?;
-                for (i, param) in parameters.iter().enumerate() {
-                    if i > 0 {
+                let mut wrote_any = false;
+                if *uses_ctx {
+                    write!(f, "@ctx")?;
+                    wrote_any = true;
+                }
+                for param in parameters {
+                    if wrote_any {
                         write!(f, ", ")?;
                     }
                     write!(f, "{}", param)?;
+                    wrote_any = true;
                 }
                 if *is_variadic {
-                    if !parameters.is_empty() {
+                    if wrote_any {
                         write!(f, ", ")?;
                     }
                     write!(f, "...")?;
@@ -368,23 +417,33 @@ impl fmt::Display for Expression {
                     write!(f, "repeat {}", count)
                 }
             }
-            Expression::RepeatWhile { condition, .. } => write!(f, "repeat while {}", condition),
-            Expression::RepeatUntil { condition, .. } => write!(f, "repeat until {}", condition),
+            Expression::RepeatWhile { condition, binder, .. } => {
+                if let Some(b) = binder {
+                    write!(f, "while {} using {}", condition, b)
+                } else {
+                    write!(f, "while {}", condition)
+                }
+            }
+            Expression::RepeatUntil { condition, binder, .. } => {
+                if let Some(b) = binder {
+                    write!(f, "until {} using {}", condition, b)
+                } else {
+                    write!(f, "until {}", condition)
+                }
+            }
             Expression::For { iterable, binder, .. } => {
                 if let Some(b) = binder {
-                    write!(f, "repeat for {} using {}", iterable, b)
+                    write!(f, "for {} in {}", b, iterable)
                 } else {
-                    write!(f, "repeat for {}", iterable)
+                    write!(f, "for {}", iterable)
                 }
             }
             Expression::SizeOf(expr) => write!(f, "@sizeOf {}", expr),
             Expression::AsTypeOf { expression, target } => write!(f, "@asTypeOf({}, {})", expression, target),
             Expression::Slice(expr) => write!(f, "({} as Slice)", expr),
             Expression::Context => write!(f, "@ctx"),
-            Expression::CallerLineNumber => write!(f, "@caller_line_number"),
-            Expression::CallerFileName => write!(f, "@caller_file_name"),
-            Expression::ThisLineNumber(_) => write!(f, "@this_line_number"),
-            Expression::ThisFileName(_) => write!(f, "@this_file_name"),
+            Expression::CallerSourceLocation => write!(f, "@caller_source_location"),
+            Expression::Src { .. } => write!(f, "@src()"),
         }
     }
 }
@@ -528,10 +587,12 @@ pub enum Expression {
     },
     RepeatWhile {
         condition: Box<Expression>,
+        binder: Option<String>,
         body: Box<Expression>,
     },
     RepeatUntil {
         condition: Box<Expression>,
+        binder: Option<String>,
         body: Box<Expression>,
     },
     For {
@@ -546,10 +607,8 @@ pub enum Expression {
     SizeOf(Box<Expression>),
     Slice(Box<Expression>),
     Context,
-    CallerLineNumber,
-    CallerFileName,
-    ThisLineNumber(u64),
-    ThisFileName(String),
+    CallerSourceLocation,
+    Src { line: u64, file: String },
 }
 
 pub fn is_intrinsic_function(name: &str) -> bool {
@@ -557,10 +616,8 @@ pub fn is_intrinsic_function(name: &str) -> bool {
         name,
         "@asTypeOf"
             | "@sizeOf"
-            | "@caller_line_number"
-            | "@caller_file_name"
-            | "@this_line_number"
-            | "@this_file_name"
+            | "@caller_source_location"
+            | "@src"
     )
 }
 
@@ -609,18 +666,24 @@ pub fn block_contains_yield(expr: &Expression) -> bool {
 pub struct Definition {
     pub name: String,
     pub signature: Option<Signature>,
+    pub const_type: Option<Type>,
     pub value: Expression,
-    pub is_def: bool,
-    pub is_specialized_def: bool,
+    pub is_polymorphic: bool,
     pub is_pub: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExternalFunction {
     pub name: String,
+    pub link_name: String,
     pub signature: Signature,
     pub span: Span,
     pub is_pub: bool,
+}
+
+enum ParsedFn {
+    Definition(Definition),
+    External(ExternalFunction),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -722,22 +785,22 @@ pub enum Token {
     Percent,
     Ampersand,
     Caret,
-    Extern,
     Pipe,
     At,
     DotDot,
     DotDotDot,
     FatArrow,
     Arrow,
-    FnKeyword,
-    Def,
+    Pub,
+    Func,
     TypeKeyword,
     Const,
+    From,
     If,
     Else,
     Match,
-    Switch,
     Using,
+    In,
     Defer,
     Return,
     Yield,
@@ -749,7 +812,6 @@ pub enum Token {
     Until,
     For,
     Mut,
-    Pub,
     Mod,
     Use,
     TypeOpaque,
@@ -815,15 +877,16 @@ impl fmt::Display for Token {
             Token::Arrow => write!(f, "'->'"),
             Token::DotDot => write!(f, "'..'"),
             Token::DotDotDot => write!(f, "'...'"),
-            Token::FnKeyword => write!(f, "'func'"),
-            Token::Def => write!(f, "'def'"),
+            Token::Pub => write!(f, "'pub'"),
+            Token::Func => write!(f, "'func'"),
             Token::TypeKeyword => write!(f, "'type'"),
             Token::Const => write!(f, "'const'"),
+            Token::From => write!(f, "'from'"),
             Token::If => write!(f, "'if'"),
             Token::Else => write!(f, "'else'"),
             Token::Match => write!(f, "'match'"),
-            Token::Switch => write!(f, "'switch'"),
             Token::Using => write!(f, "'using'"),
+            Token::In => write!(f, "'in'"),
             Token::Defer => write!(f, "'defer'"),
             Token::Return => write!(f, "'return'"),
             Token::Yield => write!(f, "'yield'"),
@@ -835,10 +898,8 @@ impl fmt::Display for Token {
             Token::Until => write!(f, "'until'"),
             Token::For => write!(f, "'for'"),
             Token::Mut => write!(f, "'mut'"),
-            Token::Pub => write!(f, "'pub'"),
             Token::Mod => write!(f, "'mod'"),
             Token::Use => write!(f, "'use'"),
-            Token::Extern => write!(f, "'extern'"),
             Token::TypeOpaque => write!(f, "'opaque'"),
             Token::Never => write!(f, "'never'"),
             Token::TypeS8 => write!(f, "'s8'"),
@@ -1081,8 +1142,6 @@ impl Lexer {
                                     matches!(
                                         tok,
                                         Token::Identifier(_)
-                                            | Token::Const
-                                            | Token::TypeKeyword
                                             | Token::RParen
                                             | Token::RBracket
                                     )
@@ -1212,6 +1271,9 @@ impl Lexer {
         if name.is_empty() {
             return Err("symbol identifier cannot be empty".to_string());
         }
+        if !is_snake_case(&name) {
+            return Err(format!("atom name ':{}' must be snake_case", name));
+        }
 
         Ok(Token::Symbol(name))
     }
@@ -1231,16 +1293,17 @@ impl Lexer {
         let text: String = self.chars[start..self.position].iter().collect();
 
         match text.as_str() {
+            "pub" => Token::Pub,
             "const" => Token::Const,
             "type" => Token::TypeKeyword,
-            "extern" => Token::Extern,
-            "func" => Token::FnKeyword,
-            "def" => Token::Def,
+            "func" => Token::Func,
+            "use" => Token::Use,
+            "from" => Token::From,
             "if" => Token::If,
             "else" => Token::Else,
             "match" => Token::Match,
-            "switch" => Token::Switch,
             "using" => Token::Using,
+            "in" => Token::In,
             "defer" => Token::Defer,
             "return" => Token::Return,
             "yield" => Token::Yield,
@@ -1262,9 +1325,7 @@ impl Lexer {
             "until" => Token::Until,
             "for" => Token::For,
             "mut" => Token::Mut,
-            "pub" => Token::Pub,
             "mod" => Token::Mod,
-            "use" => Token::Use,
             "opaque" => Token::TypeOpaque,
             "never" => Token::Never,
             _ => Token::Identifier(text),
@@ -1387,7 +1448,6 @@ pub struct Parser {
     tokens: Vec<Token>,
     spans: Vec<Span>,
     cursor: usize,
-    switch_counter: usize,
 }
 
 impl Parser {
@@ -1404,7 +1464,6 @@ impl Parser {
             tokens,
             spans,
             cursor: 0,
-            switch_counter: 0,
         }
     }
 
@@ -1414,7 +1473,6 @@ impl Parser {
             tokens,
             spans,
             cursor: 0,
-            switch_counter: 0,
         }
     }
 
@@ -1469,10 +1527,6 @@ impl Parser {
                 self.advance();
                 Ok(name)
             }
-            Token::Const => {
-                self.advance();
-                Ok("const".to_string())
-            }
             Token::Mut => {
                 self.advance();
                 Ok("mut".to_string())
@@ -1487,10 +1541,6 @@ impl Parser {
             Token::Identifier(name) => {
                 self.advance();
                 Ok(name)
-            }
-            Token::Const => {
-                self.advance();
-                Ok("const".to_string())
             }
             Token::Mut => {
                 self.advance();
@@ -1507,10 +1557,6 @@ impl Parser {
             Token::Match => {
                 self.advance();
                 Ok("match".to_string())
-            }
-            Token::Switch => {
-                self.advance();
-                Ok("switch".to_string())
             }
             Token::Using => {
                 self.advance();
@@ -1596,25 +1642,13 @@ impl Parser {
                 self.advance();
                 Ok("for".to_string())
             }
-            Token::Pub => {
-                self.advance();
-                Ok("pub".to_string())
-            }
             Token::Mod => {
                 self.advance();
                 Ok("mod".to_string())
             }
-            Token::Use => {
-                self.advance();
-                Ok("use".to_string())
-            }
             Token::TypeOpaque => {
                 self.advance();
                 Ok("opaque".to_string())
-            }
-            Token::TypeKeyword => {
-                self.advance();
-                Ok("type".to_string())
             }
             token => Err(format!("expected field name identifier, found {}", token)),
         }
@@ -1694,7 +1728,7 @@ impl Parser {
 
     pub fn parse_use_directive(&mut self, is_pub: bool) -> Result<UseDirective, String> {
         let span = self.current_span().clone();
-        self.expect(Token::Use)?;
+        self.advance(); // consume 'Use' or '_use'
         self.skip_newlines();
 
         let mut path = vec![self.expect_field_name()?];
@@ -1709,6 +1743,17 @@ impl Parser {
                 break;
             }
             path.push(self.expect_field_name()?);
+        }
+
+        for (idx, seg) in path.iter().enumerate() {
+            if is_glob || idx + 1 < path.len() {
+                check_snake_case(&span, "module name", seg)?;
+            } else if !is_snake_case(seg) && !is_pascal_case(seg) {
+                return Err(format_error(
+                    &span,
+                    &format!("imported symbol '{}' must be snake_case or PascalCase", seg),
+                ));
+            }
         }
 
         self.consume_optional_newline();
@@ -1731,6 +1776,12 @@ impl Parser {
 
         while !self.is(Token::Eof) {
             let declaration_span = self.current_span().clone();
+
+            if self.is(Token::Newline) {
+                self.skip_newlines();
+                continue;
+            }
+
             let is_pub = if self.is(Token::Pub) {
                 self.advance();
                 self.skip_newlines();
@@ -1743,8 +1794,8 @@ impl Parser {
                 Token::Mod => {
                     if is_pub {
                         return Err(format_error(
-                            self.current_span(),
-                            &format!("{}: error: 'pub mod' is not supported; use 'mod <name>'", file_path),
+                            &declaration_span,
+                            "'pub' cannot be used on 'mod' declarations",
                         ));
                     }
                     if module_name.is_some() {
@@ -1755,11 +1806,15 @@ impl Parser {
                     }
                     self.advance(); // consume 'mod'
                     self.skip_newlines();
-                    let mut segments = vec![self.expect_field_name()?];
+                    let first_seg = self.expect_field_name()?;
+                    check_snake_case(&declaration_span, "module name", &first_seg)?;
+                    let mut segments = vec![first_seg];
                     while self.is(Token::ColonColon) {
                         self.advance();
                         self.skip_newlines();
-                        segments.push(self.expect_field_name()?);
+                        let seg = self.expect_field_name()?;
+                        check_snake_case(&declaration_span, "module name", &seg)?;
+                        segments.push(seg);
                     }
                     self.consume_optional_newline();
                     module_name = Some(segments.join("::"));
@@ -1768,27 +1823,26 @@ impl Parser {
                     let directive = self.parse_use_directive(is_pub)?;
                     uses.push(directive);
                 }
-                Token::FnKeyword => {
-                    let mut def = self.parse_fn_definition()?;
-                    def.is_pub = is_pub;
-                    definitions.push(def);
-                }
-                Token::Def => {
-                    let mut def = self.parse_def_definition()?;
-                    def.is_pub = is_pub;
-                    definitions.push(def);
+                Token::Func => {
+                    match self.parse_fn_or_extern(is_pub, declaration_span)? {
+                        ParsedFn::Definition(def) => definitions.push(def),
+                        ParsedFn::External(ext) => extern_functions.push(ext),
+                    }
                 }
                 Token::TypeKeyword => {
                     self.advance(); // consume 'type'
                     self.skip_newlines();
                     let name = self.expect_identifier()?;
+                    check_pascal_case(&declaration_span, "type name", &name)?;
                     self.skip_newlines();
                     let mut type_parameters = Vec::new();
                     if self.is(Token::Less) {
                         self.advance();
                         self.skip_newlines();
                         while !self.is(Token::Greater) && !self.is(Token::Eof) {
-                            type_parameters.push(self.expect_identifier()?);
+                            let tp = self.expect_identifier()?;
+                            check_pascal_case(&self.current_span(), "type parameter", &tp)?;
+                            type_parameters.push(tp);
                             self.skip_newlines();
                             if self.is(Token::Comma) {
                                 self.advance();
@@ -1816,7 +1870,17 @@ impl Parser {
                     self.advance(); // consume 'const'
                     self.skip_newlines();
                     let name = self.expect_identifier()?;
+                    check_snake_case(&declaration_span, "constant name", &name)?;
                     self.skip_newlines();
+                    let const_ty = if self.is(Token::Colon) {
+                        self.advance();
+                        self.skip_newlines();
+                        let ty = self.parse_type()?;
+                        self.skip_newlines();
+                        Some(ty)
+                    } else {
+                        None
+                    };
                     self.expect(Token::ColonEqual)?;
                     self.skip_newlines();
                     let value = self.parse_expression()?;
@@ -1824,90 +1888,17 @@ impl Parser {
                     definitions.push(Definition {
                         name,
                         signature: None,
+                        const_type: const_ty,
                         value,
-                        is_def: false,
-                        is_specialized_def: false,
+                        is_polymorphic: false,
                         is_pub,
                     });
-                }
-                Token::Extern => {
-                    self.advance(); // consume 'extern'
-                    self.expect(Token::FnKeyword)?;
-                    let name = self.expect_identifier()?;
-
-                    self.expect(Token::LParen)?;
-                    self.skip_newlines();
-                    let mut parameters = Vec::new();
-                    let mut is_variadic = false;
-
-                    while !self.is(Token::RParen) && !self.is(Token::Eof) {
-                        if self.is(Token::DotDotDot) {
-                            self.advance();
-                            is_variadic = true;
-                            self.skip_newlines();
-                            break;
-                        }
-
-                        let param_name = self.expect_field_name()?;
-                        if self.is(Token::Colon) {
-                            self.advance();
-                        } else {
-                            return Err(format!(
-                                "expected ':' after parameter name, found {}",
-                                self.peek()
-                            ));
-                        }
-                        self.skip_newlines();
-                        let ty = self.parse_type()?;
-                        parameters.push(Parameter {
-                            name: param_name,
-                            ty,
-                        });
-                        self.skip_newlines();
-
-                        if self.is(Token::Comma) {
-                            self.advance();
-                            self.skip_newlines();
-                        }
-                    }
-                    self.expect(Token::RParen)?;
-
-                    self.skip_newlines();
-                    if !self.is(Token::Arrow) {
-                        return Err("expected '->' followed by return type".to_string());
-                    }
-                    self.advance();
-                    self.skip_newlines();
-                    let return_type = self.parse_type()?;
-                    self.consume_optional_newline();
-
-                    let signature = Signature {
-                        parameters,
-                        return_type: Box::new(return_type),
-                        is_variadic,
-                    };
-
-                    extern_functions.push(ExternalFunction {
-                        name,
-                        signature,
-                        span: declaration_span,
-                        is_pub,
-                    });
-                }
-                Token::Newline => {
-                    if is_pub {
-                        return Err(format_error(
-                            self.current_span(),
-                            &format!("{}: error: expected declaration after 'pub'", file_path),
-                        ));
-                    }
-                    self.skip_newlines();
                 }
                 token => {
                     return Err(format_error(
                         self.current_span(),
                         &format!(
-                            "unexpected token at top level: {}. Declarations must start with 'pub', 'func', 'def', 'type', 'const', 'extern', 'mod', or 'use'",
+                            "unexpected token at top level: {}. Declarations must start with 'mod', 'use', 'func', 'type', or 'const' (optionally preceded by 'pub')",
                             token
                         ),
                     ));
@@ -1931,29 +1922,80 @@ impl Parser {
         })
     }
 
-    fn parse_fn_definition(&mut self) -> Result<Definition, String> {
-        self.advance(); // consume 'func'
+    fn parse_fn_or_extern(
+        &mut self,
+        is_pub: bool,
+        declaration_span: Span,
+    ) -> Result<ParsedFn, String> {
+        let fn_span = self.current_span().clone();
+        self.advance(); // consume 'func' or 'pubFunc'
         let name = self.expect_identifier()?;
+        check_pascal_case(&fn_span, "function name", &name)?;
 
         self.expect(Token::LParen)?;
         self.skip_newlines();
         let mut parameters = Vec::new();
+        let mut uses_ctx = false;
+        let mut uses_caller_location = false;
+        let mut is_variadic = false;
         while !self.is(Token::RParen) && !self.is(Token::Eof) {
-            let param_name = self.expect_field_name()?;
-            if self.is(Token::Colon) {
+            if self.is(Token::DotDotDot) {
                 self.advance();
-            } else {
-                return Err(format!(
-                    "expected ':' after parameter name, found {}",
-                    self.peek()
-                ));
+                is_variadic = true;
+                self.skip_newlines();
+                break;
             }
-            self.skip_newlines();
-            let ty = self.parse_type()?;
-            parameters.push(Parameter {
-                name: param_name,
-                ty,
-            });
+            if self.is(Token::At) {
+                self.advance();
+                let tag = self.expect_identifier()?;
+                if tag == "ctx" {
+                    if uses_ctx {
+                        return Err(format_error(
+                            self.current_span(),
+                            "duplicate '@ctx' in function signature",
+                        ));
+                    }
+                    uses_ctx = true;
+                } else if tag == "caller_source_location" {
+                    if uses_caller_location {
+                        return Err(format_error(
+                            self.current_span(),
+                            "duplicate '@caller_source_location' in function signature",
+                        ));
+                    }
+                    uses_caller_location = true;
+                } else {
+                    return Err(format_error(
+                        self.current_span(),
+                        &format!(
+                            "unexpected '@{}' in function signature, expected '@ctx' or '@caller_source_location'",
+                            tag
+                        ),
+                    ));
+                }
+            } else {
+                let param_name = self.expect_field_name()?;
+                check_snake_case(&self.current_span(), "parameter name", &param_name)?;
+                self.skip_newlines();
+                if self.is(Token::Colon) {
+                    self.advance();
+                } else {
+                    return Err(format_error(
+                        self.current_span(),
+                        &format!(
+                            "expected ':' after parameter name '{}', found {}",
+                            param_name,
+                            self.peek()
+                        ),
+                    ));
+                }
+                self.skip_newlines();
+                let ty = self.parse_type()?;
+                parameters.push(Parameter {
+                    name: param_name,
+                    ty,
+                });
+            }
             self.skip_newlines();
             while self.is(Token::Comma) {
                 self.advance();
@@ -1964,92 +2006,98 @@ impl Parser {
 
         self.skip_newlines();
         if !self.is(Token::Arrow) {
-            return Err("expected '->' followed by return type".to_string());
+            return Err(format_error(
+                self.current_span(),
+                "expected '->' followed by return type",
+            ));
         }
         self.advance();
         self.skip_newlines();
         let return_type = self.parse_type()?;
 
+        let is_polymorphic = parameters.iter().any(|p| p.ty == Type::Inferred)
+            || return_type == Type::Inferred;
+
         self.skip_newlines();
-        let body = self.parse_block()?;
+        if self.is(Token::From) {
+            self.advance();
+            self.skip_newlines();
+            let link_name = match self.peek().clone() {
+                Token::String(bytes) => {
+                    self.advance();
+                    let s = String::from_utf8(bytes).map_err(|_| {
+                        format_error(self.current_span(), "external linker symbol must be valid UTF-8")
+                    })?;
+                    if s.is_empty() {
+                        return Err(format_error(
+                            self.current_span(),
+                            "external linker symbol cannot be empty",
+                        ));
+                    }
+                    s
+                }
+                token => {
+                    return Err(format_error(
+                        self.current_span(),
+                        &format!("expected string literal linker symbol after 'from', found {}", token),
+                    ));
+                }
+            };
+            self.consume_optional_newline();
+            if is_polymorphic || uses_ctx || uses_caller_location {
+                return Err(format_error(
+                    &fn_span,
+                    "external 'from' functions cannot take '@ctx', '@caller_source_location', or inferred '_' types",
+                ));
+            }
+            let signature = Signature {
+                parameters,
+                return_type: Box::new(return_type),
+                is_variadic,
+                uses_ctx: false,
+                uses_caller_location: false,
+            };
+            return Ok(ParsedFn::External(ExternalFunction {
+                name,
+                link_name,
+                signature,
+                span: declaration_span,
+                is_pub,
+            }));
+        }
 
-        let signature = Signature {
-            parameters,
-            return_type: Box::new(return_type),
-            is_variadic: false,
-        };
-
-        Ok(Definition {
-            name,
-            signature: Some(signature),
-            value: body,
-            is_def: false,
-            is_specialized_def: false,
-            is_pub: false,
-        })
-    }
-
-    pub fn parse_def_definition(&mut self) -> Result<Definition, String> {
-        self.expect(Token::Def)?;
-        let name = self.expect_identifier()?;
-        if name == "main" {
+        if is_variadic {
             return Err(format_error(
-                self.current_span(),
-                "entry point 'main' must be a function ('func'), never a 'def'",
+                &fn_span,
+                "variadic parameters '...' are only supported on external 'from' functions",
             ));
         }
 
-        self.expect(Token::LParen)?;
-        self.skip_newlines();
-        let mut parameters = Vec::new();
-        while !self.is(Token::RParen) && !self.is(Token::Eof) {
-            let param_name = self.expect_field_name()?;
-            self.skip_newlines();
-            let ty = if self.is(Token::Colon) {
-                self.advance();
-                self.skip_newlines();
-                self.parse_type()?
-            } else {
-                Type::Inferred
-            };
-            parameters.push(Parameter {
-                name: param_name,
-                ty,
-            });
-            self.skip_newlines();
-            while self.is(Token::Comma) {
-                self.advance();
-                self.skip_newlines();
-            }
+        if name == "Main" && (is_polymorphic || uses_ctx || uses_caller_location) {
+            return Err(format_error(
+                self.current_span(),
+                "entry point 'Main' must have explicit parameter and return types and cannot take '@ctx' or '@caller_source_location'",
+            ));
         }
-        self.expect(Token::RParen)?;
 
-        self.skip_newlines();
-        let return_type = if self.is(Token::Arrow) {
-            self.advance();
-            self.skip_newlines();
-            self.parse_type()?
-        } else {
-            Type::Inferred
-        };
-
-        self.skip_newlines();
         let body = self.parse_block()?;
 
         let signature = Signature {
             parameters,
             return_type: Box::new(return_type),
             is_variadic: false,
+            uses_ctx,
+            uses_caller_location,
         };
 
-        Ok(Definition {
+        Ok(ParsedFn::Definition(Definition {
             name,
             signature: Some(signature),
+            const_type: None,
             value: body,
-            is_def: true,
-            is_specialized_def: false,
-            is_pub: false,
-        })
+            is_polymorphic,
+            is_pub,
+        }))
     }
 
     pub fn parse_expression(&mut self) -> Result<Expression, String> {
@@ -2065,8 +2113,12 @@ impl Parser {
         let expression = self.parse_comparison()?;
 
         if self.is(Token::ColonEqual) {
+            let assign_span = self.current_span().clone();
             self.advance();
             self.skip_newlines();
+            if let Expression::Identifier(name) = unspanned_expression(&expression) {
+                check_snake_case(&assign_span, "variable name", name)?;
+            }
             let value = self.parse_assignment()?;
             return Ok(Expression::Assign {
                 target: Box::new(expression),
@@ -2321,12 +2373,10 @@ impl Parser {
         matches!(
             &self.tokens[idx],
             Token::Identifier(_)
-                | Token::Const
                 | Token::Mut
                 | Token::If
                 | Token::Else
                 | Token::Match
-                | Token::Switch
                 | Token::Using
                 | Token::Defer
                 | Token::Return
@@ -2338,11 +2388,8 @@ impl Parser {
                 | Token::While
                 | Token::Until
                 | Token::For
-                | Token::Pub
                 | Token::Mod
-                | Token::Use
                 | Token::TypeOpaque
-                | Token::TypeKeyword
                 | Token::TypeS8
                 | Token::TypeS16
                 | Token::TypeS32
@@ -2368,12 +2415,10 @@ impl Parser {
         if idx < self.tokens.len() {
             match &self.tokens[idx] {
                 Token::Identifier(_)
-                | Token::Const
                 | Token::Mut
                 | Token::If
                 | Token::Else
                 | Token::Match
-                | Token::Switch
                 | Token::Using
                 | Token::Defer
                 | Token::Return
@@ -2385,11 +2430,8 @@ impl Parser {
                 | Token::While
                 | Token::Until
                 | Token::For
-                | Token::Pub
                 | Token::Mod
-                | Token::Use
                 | Token::TypeOpaque
-                | Token::TypeKeyword
                 | Token::TypeS8
                 | Token::TypeS16
                 | Token::TypeS32
@@ -2450,8 +2492,8 @@ impl Parser {
                 let span = self.current_span().clone();
                 self.advance();
                 let tag = self.expect_identifier()?;
-                self.skip_newlines();
                 if tag == "sizeOf" {
+                    self.skip_newlines();
                     self.expect(Token::LParen)?;
                     self.skip_newlines();
                     let operand = self.parse_expression()?;
@@ -2459,6 +2501,7 @@ impl Parser {
                     self.expect(Token::RParen)?;
                     return Ok(Expression::SizeOf(Box::new(operand)));
                 } else if tag == "asTypeOf" {
+                    self.skip_newlines();
                     self.expect(Token::LParen)?;
                     let expr = self.parse_expression()?;
                     self.expect(Token::Comma)?;
@@ -2470,17 +2513,20 @@ impl Parser {
                     });
                 } else if tag == "ctx" {
                     return Ok(Expression::Context);
-                } else if tag == "caller_line_number" {
-                    return Ok(Expression::CallerLineNumber);
-                } else if tag == "caller_file_name" {
-                    return Ok(Expression::CallerFileName);
-                } else if tag == "this_line_number" {
-                    return Ok(Expression::ThisLineNumber(span.line as u64));
-                } else if tag == "this_file_name" {
-                    return Ok(Expression::ThisFileName(span.file));
+                } else if tag == "caller_source_location" {
+                    return Ok(Expression::CallerSourceLocation);
+                } else if tag == "src" {
+                    self.skip_newlines();
+                    self.expect(Token::LParen)?;
+                    self.skip_newlines();
+                    self.expect(Token::RParen)?;
+                    return Ok(Expression::Src {
+                        line: span.line as u64,
+                        file: span.file,
+                    });
                 }
                 return Err(format!(
-                    "unknown tag '@{}', expected '@asTypeOf', '@sizeOf', '@ctx', '@caller_line_number', '@caller_file_name', '@this_line_number', or '@this_file_name'",
+                    "unknown tag '@{}', expected '@asTypeOf', '@sizeOf', '@ctx', '@caller_source_location', or '@src()'",
                     tag
                 ));
             }
@@ -2518,8 +2564,7 @@ impl Parser {
                 let elements = self.parse_argument_list(Token::RBracket)?;
                 Ok(Expression::Array(elements))
             }
-            Token::TypeKeyword
-            | Token::TypeS8
+            Token::TypeS8
             | Token::TypeS16
             | Token::TypeS32
             | Token::TypeS64
@@ -2548,11 +2593,12 @@ impl Parser {
                 }
             }
             Token::If => self.parse_if_expression(),
-            Token::Switch => self.parse_switch_expression(),
             Token::Match => self.parse_match_expression(),
             Token::Mut => {
+                let mut_span = self.current_span().clone();
                 self.advance();
                 let name = self.expect_identifier()?;
+                check_snake_case(&mut_span, "variable name", &name)?;
                 if self.is(Token::Colon) {
                     self.advance();
                     self.skip_newlines();
@@ -2622,47 +2668,70 @@ impl Parser {
             Token::Repeat => {
                 self.advance();
                 self.skip_newlines();
-                if self.is(Token::While) {
+                let count = self.parse_expression()?;
+                self.skip_newlines();
+                let binder = if self.is(Token::Using) {
                     self.advance();
                     self.skip_newlines();
-                    let condition = self.parse_expression()?;
-                    self.skip_newlines();
-                    let body = self.parse_block()?;
-                    Ok(Expression::RepeatWhile {
-                        condition: Box::new(condition),
-                        body: Box::new(body),
-                    })
-                } else if self.is(Token::Until) {
-                    self.advance();
-                    self.skip_newlines();
-                    let condition = self.parse_expression()?;
-                    self.skip_newlines();
-                    let body = self.parse_block()?;
-                    Ok(Expression::RepeatUntil {
-                        condition: Box::new(condition),
-                        body: Box::new(body),
-                    })
-                } else if self.is(Token::For) {
-                    self.parse_for_expression()
+                    let name = self.expect_identifier()?;
+                    check_snake_case(&self.current_span(), "binding name", &name)?;
+                    Some(name)
                 } else {
-                    let count = self.parse_expression()?;
-                    self.skip_newlines();
-                    let binder = if self.is(Token::Using) {
-                        self.advance();
-                        self.skip_newlines();
-                        Some(self.expect_identifier()?)
-                    } else {
-                        None
-                    };
-                    self.skip_newlines();
-                    let body = self.parse_block()?;
-                    Ok(Expression::Repeat {
-                        count: Box::new(count),
-                        binder,
-                        body: Box::new(body),
-                    })
-                }
+                    None
+                };
+                self.skip_newlines();
+                let body = self.parse_block()?;
+                Ok(Expression::Repeat {
+                    count: Box::new(count),
+                    binder,
+                    body: Box::new(body),
+                })
             }
+            Token::While => {
+                self.advance();
+                self.skip_newlines();
+                let condition = self.parse_expression()?;
+                self.skip_newlines();
+                let binder = if self.is(Token::Using) {
+                    self.advance();
+                    self.skip_newlines();
+                    let name = self.expect_identifier()?;
+                    check_snake_case(&self.current_span(), "binding name", &name)?;
+                    Some(name)
+                } else {
+                    None
+                };
+                self.skip_newlines();
+                let body = self.parse_block()?;
+                Ok(Expression::RepeatWhile {
+                    condition: Box::new(condition),
+                    binder,
+                    body: Box::new(body),
+                })
+            }
+            Token::Until => {
+                self.advance();
+                self.skip_newlines();
+                let condition = self.parse_expression()?;
+                self.skip_newlines();
+                let binder = if self.is(Token::Using) {
+                    self.advance();
+                    self.skip_newlines();
+                    let name = self.expect_identifier()?;
+                    check_snake_case(&self.current_span(), "binding name", &name)?;
+                    Some(name)
+                } else {
+                    None
+                };
+                self.skip_newlines();
+                let body = self.parse_block()?;
+                Ok(Expression::RepeatUntil {
+                    condition: Box::new(condition),
+                    binder,
+                    body: Box::new(body),
+                })
+            }
+            Token::For => self.parse_for_expression(),
             token => Err(format!("unexpected token in expression: {}", token)),
         }
     }
@@ -2686,6 +2755,7 @@ impl Parser {
                 fields.push(StructFieldInit { name: None, value });
             } else {
                 let name = self.expect_field_name()?;
+                check_snake_case(&self.current_span(), "field name", &name)?;
                 self.skip_newlines();
                 self.expect(Token::Colon)?;
                 self.skip_newlines();
@@ -2719,6 +2789,7 @@ impl Parser {
             self.advance();
             self.skip_newlines();
             let name = self.expect_identifier()?;
+            check_snake_case(&self.current_span(), "binding name", &name)?;
             self.skip_newlines();
             name
         } else if let Expression::Identifier(name) = unspanned_expression(&target) {
@@ -2812,104 +2883,29 @@ impl Parser {
         Ok(Expression::If { arms })
     }
 
-    fn parse_switch_expression(&mut self) -> Result<Expression, String> {
-        self.expect(Token::Switch)?;
-        self.skip_newlines();
-
-        let target = self.parse_expression()?;
-        self.skip_newlines();
-
-        self.expect(Token::LBrace)?;
-        self.skip_newlines();
-
-        let (target_expr, let_binding) = match unspanned_expression(&target) {
-            Expression::Identifier(_) => (target, None),
-            _ => {
-                self.switch_counter += 1;
-                let var_name = format!("__switch_{}", self.switch_counter);
-                let let_expr = Expression::Let {
-                    name: var_name.clone(),
-                    value: Box::new(target),
-                };
-                (Expression::Identifier(var_name), Some(let_expr))
-            }
-        };
-
-        let mut arms = Vec::new();
-        let mut has_else = false;
-
-        while !self.is(Token::RBrace) && !self.is(Token::Eof) {
-            self.skip_newlines();
-            if self.is(Token::RBrace) {
-                break;
-            }
-
-            let condition = if self.is(Token::Else) {
-                self.advance();
-                has_else = true;
-                IfCondition::Else
-            } else {
-                let case_expr = self.parse_expression()?;
-                IfCondition::Expression(Expression::Comparison {
-                    left: Box::new(target_expr.clone()),
-                    operator: ComparisonOperator::Equal,
-                    right: Box::new(case_expr),
-                })
-            };
-
-            self.skip_newlines();
-            self.expect(Token::FatArrow)?;
-            self.skip_newlines();
-
-            let body = Box::new(self.parse_expression()?);
-            arms.push(IfArm { condition, body });
-            self.skip_newlines();
-
-            while self.is(Token::Comma) {
-                self.advance();
-                self.skip_newlines();
-            }
-
-            if has_else {
-                break;
-            }
-        }
-
-        self.expect(Token::RBrace)?;
-
-        if arms.is_empty() {
-            return Err("switch block must contain at least one arm".to_string());
-        }
-
-        if !has_else {
-            arms.push(IfArm {
-                condition: IfCondition::Else,
-                body: Box::new(Expression::Symbol("none".to_string())),
-            });
-        }
-
-        let if_expr = Expression::If { arms };
-        if let Some(let_expr) = let_binding {
-            Ok(Expression::Block(vec![let_expr, if_expr]))
-        } else {
-            Ok(if_expr)
-        }
-    }
-
     fn parse_for_expression(&mut self) -> Result<Expression, String> {
         self.expect(Token::For)?;
         self.skip_newlines();
 
-        let iterable = self.parse_expression()?;
-        self.skip_newlines();
-
-        let binder = if self.is(Token::Using) {
+        let saved_cursor = self.cursor;
+        let binder = if let Token::Identifier(name) = self.peek().clone() {
+            let name_span = self.current_span().clone();
             self.advance();
             self.skip_newlines();
-            Some(self.expect_identifier()?)
+            if self.is(Token::In) {
+                self.advance();
+                self.skip_newlines();
+                check_snake_case(&name_span, "binding name", &name)?;
+                Some(name)
+            } else {
+                self.cursor = saved_cursor;
+                None
+            }
         } else {
             None
         };
+
+        let iterable = self.parse_expression()?;
         self.skip_newlines();
 
         let body = self.parse_block()?;
@@ -2951,10 +2947,14 @@ impl Parser {
 
     fn parse_single_type(&mut self) -> Result<Type, String> {
         self.skip_newlines();
-        match self.peek().clone() {
+        let ty_res: Result<Type, String> = match self.peek().clone() {
             Token::Never => {
                 self.advance();
                 Ok(Type::Never)
+            }
+            Token::Identifier(first) if first == "_" => {
+                self.advance();
+                Ok(Type::Inferred)
             }
             Token::Identifier(first) => {
                 self.advance();
@@ -3038,22 +3038,6 @@ impl Parser {
                 self.advance();
                 Ok(Type::Opaque)
             }
-            Token::Star => {
-                self.advance();
-                self.skip_newlines();
-                let is_mut = if self.is(Token::Mut) {
-                    self.advance();
-                    self.skip_newlines();
-                    true
-                } else {
-                    false
-                };
-                let inner = self.parse_single_type()?;
-                Ok(Type::Pointer {
-                    element: Box::new(inner),
-                    is_mut,
-                })
-            }
             Token::LBracket => {
                 self.advance();
                 self.skip_newlines();
@@ -3108,6 +3092,7 @@ impl Parser {
                 let mut fields = Vec::new();
                 while !self.is(Token::RBrace) && !self.is(Token::Eof) {
                     let field_name = self.expect_field_name()?;
+                    check_snake_case(&self.current_span(), "field name", &field_name)?;
                     if self.is(Token::Colon) {
                         self.advance();
                     } else {
@@ -3131,18 +3116,43 @@ impl Parser {
                 self.expect(Token::RBrace)?;
                 Ok(Type::Struct(fields))
             }
-            Token::FnKeyword => {
+            Token::Func => {
                 self.advance();
                 self.expect(Token::LParen)?;
                 self.skip_newlines();
                 let mut parameters = Vec::new();
                 let mut is_variadic = false;
+                let mut uses_ctx = false;
                 while !self.is(Token::RParen) && !self.is(Token::Eof) {
                     if self.is(Token::DotDotDot) {
                         self.advance();
                         is_variadic = true;
                         self.skip_newlines();
                         break;
+                    }
+                    if self.is(Token::At) {
+                        self.advance();
+                        let tag = self.expect_identifier()?;
+                        if tag == "ctx" {
+                            if uses_ctx {
+                                return Err(format_error(
+                                    self.current_span(),
+                                    "duplicate '@ctx' in function type",
+                                ));
+                            }
+                            uses_ctx = true;
+                        } else {
+                            return Err(format_error(
+                                self.current_span(),
+                                &format!("unexpected '@{}' in function type, expected '@ctx'", tag),
+                            ));
+                        }
+                        self.skip_newlines();
+                        while self.is(Token::Comma) {
+                            self.advance();
+                            self.skip_newlines();
+                        }
+                        continue;
                     }
                     let mut lookahead = self.cursor + 1;
                     while lookahead < self.tokens.len() && self.tokens[lookahead] == Token::Newline {
@@ -3178,9 +3188,28 @@ impl Parser {
                     parameters,
                     return_type: Box::new(return_type),
                     is_variadic,
+                    uses_ctx,
                 })
             }
-            token => Err(format!("expected type, found {}", token)),
+            token => return Err(format!("expected type, found {}", token)),
+        };
+        let mut ty = ty_res?;
+
+        while self.is(Token::Dot) {
+            self.advance();
+            self.expect(Token::Ampersand)?;
+            let is_mut = if self.is(Token::Mut) {
+                self.advance();
+                true
+            } else {
+                false
+            };
+            ty = Type::Pointer {
+                element: Box::new(ty),
+                is_mut,
+            };
         }
+
+        Ok(ty)
     }
 }

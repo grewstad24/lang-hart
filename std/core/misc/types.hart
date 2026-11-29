@@ -8,11 +8,11 @@ pub type SignedInteger := s8 | s16 | s32 | s64 | ssize
 
 pub type UnsignedInteger := u8 | u16 | u32 | u64 | usize
 
-pub type Record := *{
+pub type Record := {
       len: usize
-      key: *String
-      val: *Generic
-}
+      key: String.&
+      val: Generic.&
+}.&
 
 pub type ErrorWithReason <T> := (:error, T)
 
@@ -25,7 +25,7 @@ pub type Voidance := Error | :none
 pub type Bool := :true | :false
 
 pub type Slice <T> := {
-      ptr: *T
+      ptr: T.&
       len: usize
 }
 
@@ -40,7 +40,7 @@ pub type UnvoidGeneric :=
       | Bool
       | Record
       | Slice <Generic>
-      | *Generic
+      | Generic.&
 
 pub type Generic := UnvoidGeneric | Voidance
 
@@ -75,17 +75,22 @@ pub type File := {
       fd: s32
 }
 
+pub type SourceLocation := {
+      line: u64
+      file: String
+}
+
 pub type Context := {
-      logger: func(*Context, :info | :warn | :error | :never, LogLevel, u64, String, Generic) -> :none
+      logger: func(@ctx, :info | :warn | :error | :never, LogLevel, SourceLocation, Generic) -> :none
       log_level: LogLevel
-      heap_alloc: func(*Context, usize) -> *mut opaque | :error
-      heap_realloc: func(*Context, *opaque, usize) -> *mut opaque | :error
-      heap_dealloc: func(*Context, *opaque) -> :none
-      printer: func(*Context, Generic) -> :none | IoError
-      panic: func(*Context, Generic) -> never
-      open: func(*Context, String, OpenMode) -> s32 | IoError
-      close: func(*Context, s32) -> :none | IoError
-      read: func(*Context, s32, *mut u8, usize) -> usize | IoError
-      write: func(*Context, s32, *u8, usize) -> usize | IoError
-      seek: func(*Context, s32, s64, SeekWhence) -> u64 | IoError
+      heap_alloc: func(@ctx, usize) -> opaque.&mut | :error
+      heap_realloc: func(@ctx, opaque.&, usize) -> opaque.&mut | :error
+      heap_dealloc: func(@ctx, opaque.&) -> :none
+      printer: func(@ctx, Generic) -> :none | IoError
+      panic: func(@ctx, Generic) -> never
+      open: func(@ctx, String, OpenMode) -> s32 | IoError
+      close: func(@ctx, s32) -> :none | IoError
+      read: func(@ctx, s32, u8.&mut, usize) -> usize | IoError
+      write: func(@ctx, s32, u8.&, usize) -> usize | IoError
+      seek: func(@ctx, s32, s64, SeekWhence) -> u64 | IoError
 }
