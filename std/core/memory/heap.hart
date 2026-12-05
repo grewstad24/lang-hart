@@ -1,7 +1,12 @@
 mod std
 use std::libc::*
 
-func StdHeapAlloc(@ctx, size: usize) -> opaque.&mut | :error {
+pub type Vec <T> := {
+      items: Slice <T>
+      cap: usize
+}
+
+func StdHeapAlloc(size: usize) -> opaque.& | :error {
       raw := Malloc(size)
       return if {
             (raw as usize) = (0 as usize) => :error
@@ -9,7 +14,7 @@ func StdHeapAlloc(@ctx, size: usize) -> opaque.&mut | :error {
       }
 }
 
-func StdHeapRealloc(@ctx, ptr: opaque.&, new_size: usize) -> opaque.&mut | :error {
+func StdHeapRealloc(ptr: opaque.&, new_size: usize) -> opaque.& | :error {
       raw := Realloc(ptr, new_size)
       return if {
             (raw as usize) = (0 as usize) => :error
@@ -17,23 +22,64 @@ func StdHeapRealloc(@ctx, ptr: opaque.&, new_size: usize) -> opaque.&mut | :erro
       }
 }
 
-func StdHeapDealloc(@ctx, ptr: opaque.&) -> :none { Free(ptr) }
+func StdHeapDealloc(ptr: opaque.&) -> :none { Free(ptr) }
 
-pub func HeapAlloc(@ctx, size: _) -> opaque.&mut | :error { @ctx.heap_alloc(size as usize) }
+pub func HeapAlloc(size: _) -> opaque.& | :error { @ctx.heap_alloc(size as usize) }
 
-pub func HeapDealloc(@ctx, ptr: _) -> :none { @ctx.heap_dealloc(ptr) }
+pub func HeapDealloc(ptr: _) -> :none { @ctx.heap_dealloc(ptr) }
 
-pub func HeapRealloc(@ctx, ptr: _, new_size: _) -> opaque.&mut | :error { @ctx.heap_realloc(ptr, new_size as usize) }
+pub func HeapRealloc(ptr: _, new_size: _) -> opaque.& | :error { @ctx.heap_realloc(ptr, new_size as usize) }
 
-pub func HeapNew(@ctx, x: _) -> _ {
+pub func HeapNew(x: _) -> _ {
       mut val := x
-      alloc_res := HeapAlloc(@sizeOf(val))
+      alloc_res := HeapAlloc(@SizeOf(val))
       match alloc_res using ptr {
             :error => return ptr
             else => {
-                  typed_ptr := @asTypeOf(ptr, val.&mut)
+                  typed_ptr := @AsTypeOf(ptr, val.&)
                   typed_ptr.* := val
                   return typed_ptr
             }
+      }
+}
+
+pub func EmptyVec() -> _ {
+      return {
+            items: {
+                  ptr: (0 as usize) as opaque.&
+                  len: 0 as usize
+            }
+            cap: 0 as usize
+      }
+}
+
+pub func VecInit(s: _) -> _ {
+      if {
+            s.len = 0 => return {
+                  items: {
+                        ptr: @AsTypeOf((0 as usize) as opaque.&, s.ptr)
+                        len: 0 as usize
+                  }
+                  cap: 0 as usize
+            }
+      }
+      mut first := s[0]
+      mut raw := (0 as usize) as opaque.&
+      alloc_res := HeapAlloc(s.len * @SizeOf(first))
+      match alloc_res using res {
+            :error => return res
+            else => raw := res
+      }
+      base := @AsTypeOf(raw, first.&)
+      repeat s.len using i {
+            elem_ptr := PtrAdd(base, i)
+            elem_ptr.* := s[i]
+      }
+      return {
+            items: {
+                  ptr: @AsTypeOf(raw, first.&)
+                  len: s.len
+            }
+            cap: s.len
       }
 }

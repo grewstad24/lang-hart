@@ -722,8 +722,12 @@ pub fn compile_project_to(project_dir: &Path, output_dir: &Path) -> Result<PathB
                             ));
                         }
                         if let Some(param) = sig.parameters.first() {
-                            let param_str = format!("{}", param.ty);
-                            if !param_str.contains("Slice") && !param_str.contains("String") {
+                            let is_slice_of_string = checker.is_slice_type(&param.ty).unwrap_or(false)
+                                && checker
+                                    .slice_element_type(&param.ty)
+                                    .and_then(|elem| checker.is_string_type(&elem))
+                                    .unwrap_or(false);
+                            if !is_slice_of_string {
                                 return Err(format!(
                                     "{}: error: entry point 'Main' parameter must be typed 'Slice<String>', found {}",
                                     file.file_path, param.ty

@@ -508,14 +508,6 @@
                     {
                       "type": "SYMBOL",
                       "name": "variadic_parameter"
-                    },
-                    {
-                      "type": "SYMBOL",
-                      "name": "context_expression"
-                    },
-                    {
-                      "type": "SYMBOL",
-                      "name": "caller_source_location_expression"
                     }
                   ]
                 },
@@ -538,14 +530,6 @@
                           {
                             "type": "SYMBOL",
                             "name": "variadic_parameter"
-                          },
-                          {
-                            "type": "SYMBOL",
-                            "name": "context_expression"
-                          },
-                          {
-                            "type": "SYMBOL",
-                            "name": "caller_source_location_expression"
                           }
                         ]
                       }
@@ -730,10 +714,6 @@
                             },
                             {
                               "type": "SYMBOL",
-                              "name": "context_expression"
-                            },
-                            {
-                              "type": "SYMBOL",
                               "name": "variadic_parameter"
                             }
                           ]
@@ -779,10 +759,6 @@
                                         "name": "_type"
                                       }
                                     ]
-                                  },
-                                  {
-                                    "type": "SYMBOL",
-                                    "name": "context_expression"
                                   },
                                   {
                                     "type": "SYMBOL",
@@ -1842,11 +1818,11 @@
                 },
                 {
                   "type": "STRING",
-                  "value": "@sizeOf"
+                  "value": "@SizeOf"
                 },
                 {
                   "type": "STRING",
-                  "value": "@asTypeOf"
+                  "value": "@AsTypeOf"
                 }
               ]
             }
@@ -2048,11 +2024,11 @@
                   },
                   {
                     "type": "STRING",
-                    "value": "@sizeOf"
+                    "value": "@SizeOf"
                   },
                   {
                     "type": "STRING",
-                    "value": "@asTypeOf"
+                    "value": "@AsTypeOf"
                   }
                 ]
               },
@@ -2671,7 +2647,7 @@
         "members": [
           {
             "type": "STRING",
-            "value": "@sizeOf"
+            "value": "@SizeOf"
           },
           {
             "type": "FIELD",
@@ -2692,7 +2668,7 @@
         "members": [
           {
             "type": "STRING",
-            "value": "@asTypeOf"
+            "value": "@AsTypeOf"
           },
           {
             "type": "STRING",
@@ -2749,7 +2725,7 @@
         "members": [
           {
             "type": "STRING",
-            "value": "@src"
+            "value": "@Src"
           },
           {
             "type": "STRING",

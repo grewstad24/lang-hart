@@ -2861,11 +2861,11 @@
         "required": true,
         "types": [
           {
-            "type": "@asTypeOf",
+            "type": "@AsTypeOf",
             "named": false
           },
           {
-            "type": "@sizeOf",
+            "type": "@SizeOf",
             "named": false
           },
           {
@@ -3238,10 +3238,6 @@
       "types": [
         {
           "type": "array_type",
-          "named": true
-        },
-        {
-          "type": "context_expression",
           "named": true
         },
         {
@@ -4928,14 +4924,6 @@
       "multiple": true,
       "required": false,
       "types": [
-        {
-          "type": "caller_source_location_expression",
-          "named": true
-        },
-        {
-          "type": "context_expression",
-          "named": true
-        },
         {
           "type": "parameter",
           "named": true
@@ -7452,7 +7440,15 @@
     "named": false
   },
   {
-    "type": "@asTypeOf",
+    "type": "@AsTypeOf",
+    "named": false
+  },
+  {
+    "type": "@SizeOf",
+    "named": false
+  },
+  {
+    "type": "@Src",
     "named": false
   },
   {
@@ -7461,14 +7457,6 @@
   },
   {
     "type": "@ctx",
-    "named": false
-  },
-  {
-    "type": "@sizeOf",
-    "named": false
-  },
-  {
-    "type": "@src",
     "named": false
   },
   {

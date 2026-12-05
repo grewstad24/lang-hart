@@ -52,7 +52,7 @@ func Main() -> s32 {
     pb := TakeB(pa)
 
     return if {
-        sum + first + arr_sum + bv + pb + rec.x = 241 => 0
+        (sum + first + arr_sum + bv + pb + rec.x) = 241 => 0
         else => 1
     }
 }

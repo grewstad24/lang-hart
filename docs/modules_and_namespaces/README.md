@@ -38,7 +38,7 @@ From any other file or module, `mylib::math::square(6)` and `std::log("hi")` are
 ## `std/core` Modules
 
 `std/core` defines:
-- `std`: Public core API (`Context`, `default_context`, `String`, `Bool`, `Slice`, `Vec`, `Generic`, `Record`, `Error`, `Voidance`, `IoError`, `print`, `println`, `pprint`, `log`, `logWarn`, `logError`, `panic`, `must`, `heapAlloc`, `heapNew`, `vecInit`, `fill`, boolean gates, math helpers, and file/stream I/O).
+- `std`: Public core API (`Context`, `default_context`, `String`, `Bool`, `Slice`, `Vec`, `Generic`, `Record`, `Error`, `IoError`, `print`, `println`, `pprint`, `log`, `logWarn`, `logError`, `panic`, `must`, `heapAlloc`, `heapNew`, `vecInit`, `fill`, boolean gates, math helpers, and file/stream I/O).
 - `std::libc`: Raw Cosmopolitan Libc `pub extern func` bindings (`malloc`, `free`, `realloc`, `abort`, `printf`, `__errno_location`, `open`, `close`, `read`, `write`, `lseek`).
 
 ## Tests

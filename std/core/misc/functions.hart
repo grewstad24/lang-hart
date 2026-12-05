@@ -57,11 +57,11 @@ pub func Any(slice: _) -> Bool {
 }
 
 pub func PtrAddBytes(ptr: _, bytes: _) -> _ {
-      return @asTypeOf(((ptr as usize) + (bytes as usize)) as opaque.&mut, ptr)
+      return @AsTypeOf(((ptr as usize) + (bytes as usize)) as opaque.&, ptr)
 }
 
 pub func PtrSubBytes(ptr: _, bytes: _) -> _ {
-      return @asTypeOf(((ptr as usize) - (bytes as usize)) as opaque.&mut, ptr)
+      return @AsTypeOf(((ptr as usize) - (bytes as usize)) as opaque.&, ptr)
 }
 
 pub func PtrDiffBytes(a: _, b: _) -> usize {
@@ -70,18 +70,18 @@ pub func PtrDiffBytes(a: _, b: _) -> usize {
 
 pub func PtrAdd(ptr: _, count: _) -> _ {
       elem := ptr.*
-      return @asTypeOf(((ptr as usize) + (count as usize) * @sizeOf(elem)) as opaque.&mut, ptr)
+      return @AsTypeOf(((ptr as usize) + ((count as usize) * @SizeOf(elem))) as opaque.&, ptr)
 }
 
 pub func PtrSub(ptr: _, count: _) -> _ {
       elem := ptr.*
-      return @asTypeOf(((ptr as usize) - (count as usize) * @sizeOf(elem)) as opaque.&mut, ptr)
+      return @AsTypeOf(((ptr as usize) - ((count as usize) * @SizeOf(elem))) as opaque.&, ptr)
 }
 
 pub func Fill(slice: _, val: _) -> :none {
       mut v := val
-      raw := (slice.ptr as usize) as opaque.&mut
-      base := @asTypeOf(raw, v.&mut)
+      raw := (slice.ptr as usize) as opaque.&
+      base := @AsTypeOf(raw, v.&)
       repeat slice.len using i {
             elem_ptr := PtrAdd(base, i)
             elem_ptr.* := v
@@ -89,12 +89,12 @@ pub func Fill(slice: _, val: _) -> :none {
       return :none
 }
 
-pub func NulTerminate(@ctx, s: String) -> u8.&mut | :error {
+pub func NulTerminate(s: String) -> u8.& | :error {
       raw := match HeapAlloc(s.len + 1) using res {
             :error => return res
             else => res
       }
-      buf := raw as u8.&mut
+      buf := raw as u8.&
       repeat s.len using i {
             dst := PtrAdd(buf, i)
             dst.* := s[i]

@@ -1,6 +1,6 @@
 # Hart Language & `std/core` Semantics
 
-Hart is a statically typed, compiled systems language targeting native executables via LLVM and Cosmopolitan Libc (`cosmocc`). The `std/core` library is part of the language semantics: core types (`Bool`, `String`, `Integer`, `Slice<T>`, `Error`, `Voidance`, `Generic`, `Record`, `Context`, etc.), the implicit `@ctx` context, and core operations are defined in `std/core/` and automatically discovered by the compiler.
+Hart is a statically typed, compiled systems language targeting native executables via LLVM and Cosmopolitan Libc (`cosmocc`). The `std/core` library provides core types (`Bool`, `String`, `Integer`, `Slice<T>`, `Error`, `Generic`, `Record<T>`, `Context`, etc.), `default_context`, and core operations in `std/core/` which are automatically discovered by the compiler.
 
 ## Documentation Index
 
@@ -19,12 +19,11 @@ Hart is a statically typed, compiled systems language targeting native executabl
 - **Integer Literals**: Decimal integer literals, including negative literals (e.g. `42`, `0`, `-6`). There is no unary prefix `-` operator on arbitrary expressions; negate expressions with `0 - x`.
 - **String Literals**: Double-quoted UTF-8 byte sequences (`"hello\n"`) supporting escapes `\0`, `\n`, `\r`, `\t`, `\\`, `\"`, and `\u{...}` (1–6 hex digits). String literals have type `String` (`Slice<u8>`) and are null-terminated in memory.
 - **Atoms (Symbols)**: Prefixed with `:` followed by `[a-zA-Z_][a-zA-Z0-9_]*` (e.g. `:none`, `:true`, `:false`, `:error`).
-- **Precedence** (highest to lowest):
-  1. Postfix: `expr(args)`, `expr[i]`, `expr.*`, `expr.&`, `expr.&mut`, `expr.field`, `expr.0`, `expr.@tag`, `expr as Type`
-  2. Multiplicative: `*`, `/`, `%`
-  3. Additive: `+`, `-`
-  4. Comparison: `=`, `!=`, `<`, `<=`, `>`, `>=`
-  5. Assignment / Binding: `:=`, `+=`, `-=`, `*=`, `/=`
+- **Operator Grouping & Chaining**: Hart has **no operator precedence** between binary/comparison operators (`*`, `/`, `%`, `+`, `-`, `=`, `!=`, `<`, `<=`, `>`, `>=`):
+  - **Same operator chaining** is allowed left-to-right (e.g. `a + b + c`, `a * b * c`).
+  - **Mixing different operators** without parentheses is a compile error (e.g. write `(a * b) + c`, `(a + b) - c`, or `(a + 1) = b`).
+  - **Postfix** (`expr(args)`, `expr[i]`, `expr.*`, `expr.&`, `expr.&mut`, `expr.field`, `expr.0`, `expr.@tag`, `expr as Type`) binds directly to primary expressions.
+  - **Assignment / Binding** (`:=`, `+=`, `-=`, `*=`, `/=`) is statement-level.
 
 ## Running the Integration Tests
 

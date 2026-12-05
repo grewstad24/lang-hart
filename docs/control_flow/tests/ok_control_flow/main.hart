@@ -1,6 +1,6 @@
 use std::*
 
-func Malloc(size: usize) -> opaque.&mut from "malloc"
+func Malloc(size: usize) -> opaque.& from "malloc"
 func Free(ptr: opaque.&) -> :none from "free"
 
 func Max(a: s32, b: s32) -> s32 {

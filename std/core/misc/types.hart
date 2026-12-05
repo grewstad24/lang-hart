@@ -8,19 +8,17 @@ pub type SignedInteger := s8 | s16 | s32 | s64 | ssize
 
 pub type UnsignedInteger := u8 | u16 | u32 | u64 | usize
 
-pub type Record := {
+pub type Record <T> := {
       len: usize
       key: String.&
-      val: Generic.&
+      val: T.&
 }.&
 
 pub type ErrorWithReason <T> := (:error, T)
 
-pub type ErrorAndReason := (:error, String | Record)
+pub type ErrorAndReason := (:error, String | Record <Generic>)
 
 pub type Error := ErrorAndReason | :error
-
-pub type Voidance := Error | :none
 
 pub type Bool := :true | :false
 
@@ -29,50 +27,20 @@ pub type Slice <T> := {
       len: usize
 }
 
-pub type Vec <T> := {
-      items: Slice <T>
-      cap: usize
-}
-
 pub type UnvoidGeneric :=
       Integer
       | String
       | Bool
-      | Record
+      | Record <Generic>
       | Slice <Generic>
       | Generic.&
 
-pub type Generic := UnvoidGeneric | Voidance
-
-pub type IoError :=
-      (:error, :permission_denied)
-      | (:error, :not_found)
-      | (:error, :interrupted)
-      | (:error, :io_error)
-      | (:error, :bad_fd)
-      | (:error, :would_block)
-      | (:error, :out_of_memory)
-      | (:error, :access_denied)
-      | (:error, :already_exists)
-      | (:error, :not_a_directory)
-      | (:error, :is_a_directory)
-      | (:error, :invalid_argument)
-      | (:error, :no_space)
-      | (:error, :broken_pipe)
-      | (:error, :unknown)
+pub type Generic := UnvoidGeneric | Error | :none
 
 pub type LogLevel := {
       info: Bool
       warn: Bool
       error: Bool
-}
-
-pub type OpenMode := :read | :write | :append | :read_write
-
-pub type SeekWhence := :start | :current | :end
-
-pub type File := {
-      fd: s32
 }
 
 pub type SourceLocation := {
@@ -81,16 +49,16 @@ pub type SourceLocation := {
 }
 
 pub type Context := {
-      logger: func(@ctx, :info | :warn | :error | :never, LogLevel, SourceLocation, Generic) -> :none
+      logger: func(:info | :warn | :error | :never, LogLevel, SourceLocation, Generic) -> :none
       log_level: LogLevel
-      heap_alloc: func(@ctx, usize) -> opaque.&mut | :error
-      heap_realloc: func(@ctx, opaque.&, usize) -> opaque.&mut | :error
-      heap_dealloc: func(@ctx, opaque.&) -> :none
-      printer: func(@ctx, Generic) -> :none | IoError
-      panic: func(@ctx, Generic) -> never
-      open: func(@ctx, String, OpenMode) -> s32 | IoError
-      close: func(@ctx, s32) -> :none | IoError
-      read: func(@ctx, s32, u8.&mut, usize) -> usize | IoError
-      write: func(@ctx, s32, u8.&, usize) -> usize | IoError
-      seek: func(@ctx, s32, s64, SeekWhence) -> u64 | IoError
+      heap_alloc: func(usize) -> opaque.& | :error
+      heap_realloc: func(opaque.&, usize) -> opaque.& | :error
+      heap_dealloc: func(opaque.&) -> :none
+      printer: func(Generic) -> :none | IoError
+      panic: func(Generic) -> never
+      open: func(String, OpenMode) -> s32 | IoError
+      close: func(s32) -> :none | IoError
+      read: func(s32, u8.&, usize) -> usize | IoError
+      write: func(s32, u8.&, usize) -> usize | IoError
+      seek: func(s32, s64, SeekWhence) -> u64 | IoError
 }

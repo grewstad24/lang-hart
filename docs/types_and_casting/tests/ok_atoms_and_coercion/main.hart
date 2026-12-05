@@ -4,8 +4,16 @@ func TakeString(s: String) -> usize {
     return s.len
 }
 
-func TakeRecord(r: Record) -> usize {
+func TakeRecord(r: Record<Generic>) -> usize {
     return r.*.len
+}
+
+func SumIntRecord(r: Record<s32>) -> s32 {
+    mut acc: s32 := 0
+    repeat r.*.len using i {
+        acc += r.*.val[i]
+    }
+    return acc
 }
 
 func TakeGeneric(g: Generic) -> s32 {
@@ -38,8 +46,9 @@ func Main() -> s32 {
     small_s16 := -5 as s16
     mut wide_s64: s64 := small_s16
 
-    # Struct to Record coercion
+    # Struct to Record<T> coercion
     rec_len := TakeRecord({ name: "hart", version: 1 })
+    int_rec_sum := SumIntRecord({ a: 10, b: 32 })
 
     # Generic coercion
     g_sum := TakeGeneric(42) + TakeGeneric(:true)
@@ -66,12 +75,12 @@ func Main() -> s32 {
 
     # Mutable pointer -> immutable pointer coercion
     mut x := 7
-    xp := ReadPtr(x.&mut)
+    xp := ReadPtr(x.&)
 
-    total := (atom_len as s32) + (wide_u64 as s32) + (wide_s64 as s32) + (rec_len as s32) + g_sum + call_sum + sl_val + acc + xp + s_ext.a + s_ext.b + s_ext.c
-    # 5 + 10 + (-5) + 2 + 43 + 6 + 50 + 6 + 7 + 24 = 148
+    total := (atom_len as s32) + (wide_u64 as s32) + (wide_s64 as s32) + (rec_len as s32) + int_rec_sum + g_sum + call_sum + sl_val + acc + xp + s_ext.a + s_ext.b + s_ext.c
+    # 5 + 10 + (-5) + 2 + 42 + 43 + 6 + 50 + 6 + 7 + 24 = 190
     return if {
-        total = 148 => 0
+        total = 190 => 0
         else => 1
     }
 }

@@ -44,7 +44,7 @@ An atom like `:ok`, `:none`, `:true`, `:false`, or `:error` is both a value and 
 - **Spread (`...`)**:
   - Inside array literals `[...arr, 4]` and tuple literals `(...tup, :end)` and call arguments `foo(...tup)`, `...expr` expands fixed-size arrays or tuples inline.
   - Inside struct literals `{ ...base, x: 10 }`, `...expr` copies all fields from `base`, and later fields override earlier ones.
-- **`Record`**: Defined in `std/core` as `*{ len: usize, key: *String, val: *Generic }`. Any struct literal or struct value whose fields can all be cast to `Generic` implicitly coerces (or casts) to `Record`.
+- **`Record<T>`**: Defined in `std/core` as `{ len: usize, key: String.&, val: T.& }.&`. Any struct literal or struct value whose fields can all be cast to `T` implicitly coerces (or casts) to `Record<T>` (for example, `Record<Generic>` or `Record<s32>`).
 
 ## Union Types and Type Aliases
 
@@ -67,7 +67,7 @@ An atom like `:ok`, `:none`, `:true`, `:false`, or `:error` is both a value and 
 3. **Array to Slice**: `[N]T` -> `Slice<U>` when `T` is compatible with `U`.
 4. **Slice covariance**: `Slice<T>` -> `Slice<U>` when `T` is compatible with `U` (e.g., `Slice<String>` -> `Slice<Generic>`).
 5. **Atom to `String`**: `:atom` -> `String`.
-6. **Struct to `Record`**: `{ k: v, ... }` -> `Record` when all field values can cast to `Generic`.
+6. **Struct to `Record<T>`**: `{ k: v, ... }` -> `Record<T>` when all field values can cast to `T`.
 7. **Union widening**: `T` (or sub-union) -> `U1 | U2 | ...` when every source variant uniquely matches a target variant.
 8. **`never`**: Coerces to any expected type.
 

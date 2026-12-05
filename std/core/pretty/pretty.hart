@@ -24,9 +24,8 @@ func PprintString(z: _) -> _ { Print([ style_yellow, "'", z, "'", style_reset ])
 
 func PprintInteger(z: _) -> _ { Print([ style_cyan, z, style_reset ]) }
 
-func PprintVoidance(z: _, indent_level: _) -> :none | IoError {
+func PprintError(z: _, indent_level: _) -> :none | IoError {
       match z using v {
-            :none => return Print([ style_dim, "∅ none", style_reset ])
             :error => return Print([ style_bright_red, "‼ error", style_reset ])
             ErrorAndReason => {
                   match Print([ style_bright_red, "‼ error ", style_reset ]) using err {
@@ -75,7 +74,7 @@ func PprintArray(z: _, indent_level: _) -> :none | IoError {
                               else => :none
                         }
                   }
-                  Record => {
+                  Record <Generic> => {
                         match PprintRecord(inner, indent_level + 1) using err {
                               IoError => return err
                               else => :none
@@ -89,7 +88,7 @@ func PprintArray(z: _, indent_level: _) -> :none | IoError {
                   }
             }
             if {
-                  idx < z.len - 1 => match Print(:nl) using err {
+                  idx < (z.len - 1) => match Print(:nl) using err {
                         IoError => return err
                         else => :none
                   }
@@ -121,7 +120,7 @@ func PprintRecord(item: _, indent_level: _) -> :none | IoError {
                   else => :none
             }
             match v using inner {
-                  Record => match PprintRecord(inner, indent_level + 1) using err {
+                  Record <Generic> => match PprintRecord(inner, indent_level + 1) using err {
                         IoError => return err
                         else => :none
                   }
@@ -137,7 +136,7 @@ func PprintRecord(item: _, indent_level: _) -> :none | IoError {
                   }
             }
             if {
-                  i < rec.*.len - 1 => match Print(:nl) using err {
+                  i < (rec.*.len - 1) => match Print(:nl) using err {
                         IoError => return err
                         else => :none
                   }
@@ -152,13 +151,14 @@ func InternalPprint(item: _, indent_level: _) -> :none | IoError {
             Integer => return PprintInteger(z)
             String => return PprintString(z)
             Slice<Generic> => return PprintArray(z, indent_level)
-            Record => return PprintRecord(z, indent_level)
+            Record <Generic> => return PprintRecord(z, indent_level)
             Generic.& => return InternalPprint(z.*, indent_level)
-            Voidance => return PprintVoidance(z, indent_level)
+            Error => return PprintError(z, indent_level)
+            :none => return Print([ style_dim, "∅ none", style_reset ])
       }
 }
 
-pub func StdPrinter(@ctx, item: Generic) -> IoError | :none {
+pub func StdPrinter(item: Generic) -> IoError | :none {
       ret := InternalPprint(item, 0)
       match ret {
             IoError => return ret
@@ -238,9 +238,8 @@ func HartPrintRecord(rec: _, indent_level: _) -> :none | IoError {
       return Print("}")
 }
 
-func HartPrintVoidance(z: _, indent_level: _) -> :none | IoError {
+func HartPrintError(z: _, indent_level: _) -> :none | IoError {
       match z using v {
-            :none => return Print(":none")
             :error => return Print(":error")
             ErrorAndReason => {
                   match Print("(:error, ") using err {
@@ -265,13 +264,14 @@ func InternalHartPrint(item: _, indent_level: _) -> :none | IoError {
             Integer => return Print(z)
             String => return Print(["\"", z, "\""])
             Slice<Generic> => return HartPrintArray(z, indent_level)
-            Record => return HartPrintRecord(z, indent_level)
+            Record <Generic> => return HartPrintRecord(z, indent_level)
             Generic.& => return InternalHartPrint(z.*, indent_level)
-            Voidance => return HartPrintVoidance(z, indent_level)
+            Error => return HartPrintError(z, indent_level)
+            :none => return Print(":none")
       }
 }
 
-pub func DebugPrinter(@ctx, item: Generic) -> IoError | :none {
+pub func DebugPrinter(item: Generic) -> IoError | :none {
       ret := InternalHartPrint(item, 0)
       match ret {
             IoError => return ret
@@ -279,4 +279,4 @@ pub func DebugPrinter(@ctx, item: Generic) -> IoError | :none {
       }
 }
 
-pub func Pprint(@ctx, item: _) -> _ { @ctx.printer(item) }
+pub func Pprint(item: _) -> _ { @ctx.printer(item) }

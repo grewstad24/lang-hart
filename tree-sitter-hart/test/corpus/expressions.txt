@@ -12,7 +12,7 @@ func Test() -> :none {
     mut s := {
         key: "val"
     }
-    mut sz := @sizeOf s
+    mut sz := @SizeOf s
     mut p := alloc(42)
     p.* := 42
     vec.*.arr.ptr := 42
@@ -118,7 +118,7 @@ Intrinsic Expressions
 =====================
 
 func Log(@ctx, @caller_source_location, msg: _) -> :none {
-    src := @src()
+    src := @Src()
     loc := @caller_source_location
     @ctx.printer(msg)
 }

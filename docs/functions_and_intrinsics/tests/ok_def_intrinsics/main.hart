@@ -5,8 +5,8 @@ func Free(ptr: opaque.&) -> :none from "free"
 
 func TakeMeta(src: SourceLocation, own: SourceLocation) -> :none {}
 
-func AddOne(@ctx, @caller_source_location, x: _) -> _ {
-    TakeMeta(@caller_source_location, @src())
+func AddOne(x: _) -> _ {
+    TakeMeta(@src())
     return x + 1
 }
 

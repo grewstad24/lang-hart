@@ -13,7 +13,7 @@ func IsLogged(target: _, min_level: _) -> Bool {
       }
 }
 
-func StdLogger(@ctx, level: :info | :warn | :error | :never, min_level: LogLevel, src: SourceLocation, item: Generic) -> :none {
+func StdLogger(level: :info | :warn | :error | :never, min_level: LogLevel, src: SourceLocation, item: Generic) -> :none {
       if {
             IsLogged(level, min_level) = :false => return :none
       }
@@ -27,10 +27,10 @@ func StdLogger(@ctx, level: :info | :warn | :error | :never, min_level: LogLevel
       return :none
 }
 
-pub func Log(@ctx, @caller_source_location, item: _) -> :none { LogWithSrc(:info, @caller_source_location, item) }
+pub func Log(item: _) -> :none { LogWithSrc(:info, item) }
 
-pub func LogWarn(@ctx, @caller_source_location, item: _) -> :none { LogWithSrc(:warn, @caller_source_location, item) }
+pub func LogWarn(item: _) -> :none { LogWithSrc(:warn, item) }
 
-pub func LogError(@ctx, @caller_source_location, item: _) -> :none { LogWithSrc(:error, @caller_source_location, item) }
+pub func LogError(item: _) -> :none { LogWithSrc(:error, item) }
 
-pub func LogWithSrc(@ctx, level: _, src: SourceLocation, item: _) -> :none { @ctx.logger(level, @ctx.log_level, src, item) }
+pub func LogWithSrc(level: _, src: SourceLocation, item: _) -> :none { @ctx.logger(level, @ctx.log_level, src, item) }

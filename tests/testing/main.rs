@@ -287,3 +287,26 @@ fn err_diagnostic_preserves_aliases() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn err_ambiguous_operator_chaining() {
+    // Same-operator chaining is allowed
+    assert!(parse_hart_str("func Main() -> s32 { 1 + 2 + 3 }").is_ok());
+    assert!(parse_hart_str("func Main() -> s32 { 2 * 3 * 4 }").is_ok());
+    assert!(parse_hart_str("func Main() -> s32 { (1 + 2) * 3 }").is_ok());
+    assert!(parse_hart_str("func Main() -> :true | :false { (1 + 2) = 3 }").is_ok());
+
+    // Mixing different operators without parentheses is rejected
+    assert!(parse_hart_str("func Main() -> s32 { 1 + 2 * 3 }")
+        .unwrap_err()
+        .contains("ambiguous operator chaining without parentheses"));
+    assert!(parse_hart_str("func Main() -> s32 { 1 + 2 - 3 }")
+        .unwrap_err()
+        .contains("ambiguous operator chaining without parentheses"));
+    assert!(parse_hart_str("func Main() -> s32 { 4 * 2 / 2 }")
+        .unwrap_err()
+        .contains("ambiguous operator chaining without parentheses"));
+    assert!(parse_hart_str("func Main() -> :true | :false { 1 + 2 = 3 }")
+        .unwrap_err()
+        .contains("ambiguous operator chaining without parentheses"));
+}

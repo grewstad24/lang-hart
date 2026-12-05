@@ -22,7 +22,7 @@ func ErrnoToError() -> IoError {
       }
 }
 
-func StdPanic(@ctx, reason: Generic) -> never {
+func StdPanic(reason: Generic) -> never {
       match reason using r {
             :none => LogError("panic")
             else => LogError(r)
@@ -30,9 +30,9 @@ func StdPanic(@ctx, reason: Generic) -> never {
       Abort()
 }
 
-pub func Panic(@ctx, reason: Generic) -> never { @ctx.panic(reason) }
+pub func Panic(reason: Generic) -> never { @ctx.panic(reason) }
 
-pub func Must(@ctx, val: _) -> _ {
+pub func Must(val: _) -> _ {
       return match val using v {
             :error => Panic(:none)
             ErrorWithReason <Generic> => {

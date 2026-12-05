@@ -8,7 +8,7 @@ func Main(args: Slice<String>) -> :none {
     Print(["hello", :true, :t, 123, tiny, :nl]).Must()
     Println("stdcore ok").Must()
 
-    # Pretty printing with default StdPrinter And DebugPrinter (Record, Slice, Voidance, pointer)
+    # Pretty printing with default StdPrinter And DebugPrinter (Record, Slice, Error, :none, pointer)
     mut ptr_val: Generic := 77
     Pprint({ ok: :true, count: 3, nested: [1, 2], err: (:error, "sample") as ErrorAndReason }).Must()
     Pprint(ptr_val.&).Must()
@@ -142,6 +142,6 @@ func Main(args: Slice<String>) -> :none {
         p1.* != 20 => Panic("ptrSub mismatch")
         p3.* != 40 => Panic("ptrAddBytes mismatch")
         p1_b.* != 20 => Panic("ptrSubBytes mismatch")
-        diff != @sizeOf(arr[0]) * 3 => Panic("ptrDiffBytes mismatch")
+        diff != (@sizeOf(arr[0]) * 3) => Panic("ptrDiffBytes mismatch")
     }
 }

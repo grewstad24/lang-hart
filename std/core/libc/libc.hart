@@ -1,8 +1,8 @@
 mod std::libc
 
-pub func Malloc(size: usize) -> opaque.&mut from "malloc"
+pub func Malloc(size: usize) -> opaque.& from "malloc"
 pub func Free(ptr: opaque.&) -> :none from "free"
-pub func Realloc(ptr: opaque.&, new_size: usize) -> opaque.&mut from "realloc"
+pub func Realloc(ptr: opaque.&, new_size: usize) -> opaque.& from "realloc"
 pub func Abort() -> never from "abort"
 pub func Printf(ptr: u8.&, ...) -> s32 from "printf"
 pub func ErrnoLocation() -> s32.& from "__errno_location"

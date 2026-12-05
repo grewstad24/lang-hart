@@ -14,15 +14,14 @@
 ### Containers & Dynamic Representation
 - `Slice<T>`: `{ ptr: *T, len: usize }`
 - `Vec<T>`: `{ items: Slice<T>, cap: usize }`
-- `Record`: `*{ len: usize, key: *String, val: *Generic }` (target of struct-to-`Record` coercion)
-- `UnvoidGeneric`: `Integer | String | Bool | Record | Slice<Generic> | *Generic`
-- `Generic`: `UnvoidGeneric | Voidance`
+- `Record<T>`: `{ len: usize, key: String.&, val: T.& }.&` (target of struct-to-record coercion)
+- `UnvoidGeneric`: `Integer | String | Bool | Record<Generic> | Slice<Generic> | Generic.&`
+- `Generic`: `UnvoidGeneric | Error | :none`
 
-### Errors & Voidance
+### Errors
 - `ErrorWithReason<T>`: `(:error, T)`
-- `ErrorAndReason`: `(:error, String | Record)`
+- `ErrorAndReason`: `(:error, String | Record<Generic>)`
 - `Error`: `ErrorAndReason | :error`
-- `Voidance`: `Error | :none`
 - `IoError`: Union of `(:error, <reason>)` where `<reason>` is one of `:permission_denied`, `:not_found`, `:interrupted`, `:io_error`, `:bad_fd`, `:would_block`, `:out_of_memory`, `:access_denied`, `:already_exists`, `:not_a_directory`, `:is_a_directory`, `:invalid_argument`, `:no_space`, `:broken_pipe`, `:unknown`.
 
 ### Context & I/O Types
@@ -44,7 +43,7 @@
 - `print(x: Printable)` (`def` -> `:none | IoError`): Formats and prints `x` to stdout.
 - `println(x: Printable)` (`def` -> `:none | IoError`): Prints `x` followed by `:nl`.
 - `pprint(item)` (`def`): Calls `@ctx.printer(@ctx.&, item)`.
-  - `stdPrinter`: Colorized human-readable printer for `Generic` values (bools, integers, strings, nested arrays, records, pointers, voidance).
+  - `stdPrinter`: Colorized human-readable printer for `Generic` values (bools, integers, strings, nested arrays, records, pointers, errors, `:none`).
   - `debugPrinter`: Hart-syntax printer (e.g. `:true`, `"hello"`, `{ ... }`, `[ ... ]`).
 
 ## Logging (`std/core/log`)
@@ -105,5 +104,5 @@
 
 ## Tests
 
-- [ok_stdcore](tests/ok_stdcore/main.hart) — End-to-end test of `default_context`, `print`/`println` (`s8`..`u64`), `pprint` (`stdPrinter` & `debugPrinter` on `Record`, `Slice`, `Voidance`, `*Generic`), `log`/`logWarn`/`logError`/`logWithLineAndFile`, `math` (`abs`, `min`, `max`, `add`, `sub`, `mul`, `div`, `clamp`), `heapAlloc`/`heapRealloc`/`heapNew`/`heapDealloc`, `vecInit(:none)`/`vecInit([...])`, `fill`, all boolean gates (`not`, `and`, `or`, `xor`, `nand`, `nor`, `xnor`, `implies`, `all`, `any`), `must`, file I/O (`openFile`, `readFile`, `writeFile`, `appendToFile`, `seekFile`, `readBytes`, `closeFile`), `stdin`/`stdout`/`stderr`, and `default_buffer_size`.
+- [ok_stdcore](tests/ok_stdcore/main.hart) — End-to-end test of `default_context`, `print`/`println` (`s8`..`u64`), `pprint` (`stdPrinter` & `debugPrinter` on `Record<Generic>`, `Slice`, `Error`, `:none`, `*Generic`), `log`/`logWarn`/`logError`/`logWithLineAndFile`, `math` (`abs`, `min`, `max`, `add`, `sub`, `mul`, `div`, `clamp`), `heapAlloc`/`heapRealloc`/`heapNew`/`heapDealloc`, `vecInit(:none)`/`vecInit([...])`, `fill`, all boolean gates (`not`, `and`, `or`, `xor`, `nand`, `nor`, `xnor`, `implies`, `all`, `any`), `must`, file I/O (`openFile`, `readFile`, `writeFile`, `appendToFile`, `seekFile`, `readBytes`, `closeFile`), `stdin`/`stdout`/`stderr`, and `default_buffer_size`.
 - **Known compiler limitations in `std/core`**: `(:soft_tab, UnsignedInteger)` in `Printable` (tuple-with-union promotion across modules) currently fails compilation when called.
