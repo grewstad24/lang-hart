@@ -1,6 +1,14 @@
 mod std
 
-pub type String := Slice <u8>
+pub type String := {
+      ptr: u8.&
+      len: usize
+}
+
+pub type StringSlice := {
+      ptr: String.&
+      len: usize
+}
 
 pub type Integer := SignedInteger | UnsignedInteger
 
@@ -8,34 +16,63 @@ pub type SignedInteger := s8 | s16 | s32 | s64 | ssize
 
 pub type UnsignedInteger := u8 | u16 | u32 | u64 | usize
 
-pub type Record <T> := {
-      len: usize
-      key: String.&
-      val: T.&
-}.&
+pub type TypeKind :=
+      :int
+      | :symbol
+      | :string
+      | :bool
+      | :pointer
+      | :array
+      | :struct
+      | :tuple
+      | :union
+      | :opaque
+      | :never
+      | :func
 
-pub type ErrorWithReason <T> := (:error, T)
-
-pub type ErrorAndReason := (:error, String | Record <Generic>)
-
-pub type Error := ErrorAndReason | :error
-
-pub type Bool := :true | :false
-
-pub type Slice <T> := {
-      ptr: T.&
-      len: usize
+pub type FieldInfo := {
+      name: String
+      offset: usize
+      info: TypeInfo.&
 }
 
-pub type UnvoidGeneric :=
-      Integer
-      | String
-      | Bool
-      | Record <Generic>
-      | Slice <Generic>
-      | Generic.&
+pub type TypeInfo := {
+      kind: TypeKind
+      name: String
+      size: usize
+      align: usize
+      is_signed: Bool
+      is_mut: Bool
+      len: usize
+      element: TypeInfo.&
+      fields: FieldInfo.&
+      field_count: usize
+}
 
-pub type Generic := UnvoidGeneric | Error | :none
+pub type Box := {
+      data: opaque.&
+      info: TypeInfo.&
+}
+
+pub type Generic := Box
+
+pub type Slice := {
+      ptr: opaque.&
+      len: usize
+      info: TypeInfo.&
+}
+
+pub type Record := {
+      len: usize
+      key: String.&
+      val: Box.&
+}.&
+
+pub type ErrorWithReason := (:error, Box)
+
+pub type Error := ErrorWithReason | :error
+
+pub type Bool := :true | :false
 
 pub type LogLevel := {
       info: Bool
@@ -49,16 +86,16 @@ pub type SourceLocation := {
 }
 
 pub type Context := {
-      logger: func(:info | :warn | :error | :never, LogLevel, SourceLocation, Generic) -> :none
+      logger: func(@ctx, :info | :warn | :error | :never, LogLevel, SourceLocation, Box) -> :none
       log_level: LogLevel
-      heap_alloc: func(usize) -> opaque.& | :error
-      heap_realloc: func(opaque.&, usize) -> opaque.& | :error
-      heap_dealloc: func(opaque.&) -> :none
-      printer: func(Generic) -> :none | IoError
-      panic: func(Generic) -> never
-      open: func(String, OpenMode) -> s32 | IoError
-      close: func(s32) -> :none | IoError
-      read: func(s32, u8.&, usize) -> usize | IoError
-      write: func(s32, u8.&, usize) -> usize | IoError
-      seek: func(s32, s64, SeekWhence) -> u64 | IoError
+      heap_alloc: func(@ctx, usize) -> opaque.&mut | :error
+      heap_realloc: func(@ctx, opaque.&, usize) -> opaque.&mut | :error
+      heap_dealloc: func(@ctx, opaque.&) -> :none
+      printer: func(@ctx, Box) -> :none | IoError
+      panic: func(@ctx, Box) -> never
+      open: func(@ctx, String, OpenMode) -> s32 | IoError
+      close: func(@ctx, s32) -> :none | IoError
+      read: func(@ctx, s32, u8.&mut, usize) -> usize | IoError
+      write: func(@ctx, s32, u8.&, usize) -> usize | IoError
+      seek: func(@ctx, s32, s64, SeekWhence) -> u64 | IoError
 }

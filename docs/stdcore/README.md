@@ -20,8 +20,7 @@
 
 ### Errors
 - `ErrorWithReason<T>`: `(:error, T)`
-- `ErrorAndReason`: `(:error, String | Record<Generic>)`
-- `Error`: `ErrorAndReason | :error`
+- `Error`: `ErrorWithReason<String | Record<Generic>> | :error`
 - `IoError`: Union of `(:error, <reason>)` where `<reason>` is one of `:permission_denied`, `:not_found`, `:interrupted`, `:io_error`, `:bad_fd`, `:would_block`, `:out_of_memory`, `:access_denied`, `:already_exists`, `:not_a_directory`, `:is_a_directory`, `:invalid_argument`, `:no_space`, `:broken_pipe`, `:unknown`.
 
 ### Context & I/O Types
@@ -58,11 +57,11 @@
 - `heapAlloc(size)` (`def`): Calls `@ctx.heap_alloc(@ctx.&mut, size as usize)` -> `*mut opaque | :error`.
 - `heapRealloc(ptr, new_size)` (`def`): Calls `@ctx.heap_realloc(@ctx.&mut, ptr, new_size as usize)` -> `*mut opaque | :error`.
 - `heapDealloc(ptr)` (`def`): Calls `@ctx.heap_dealloc(@ctx.&mut, ptr)` -> `:none`.
-- `heapNew(x)` (`def`): Heap-allocates `@sizeOf(x)`, copies `x` into it, and returns `*mut T | :error`.
+- `heapNew(x)` (`def`): Heap-allocates `SizeOf!(x)`, copies `x` into it, and returns `*mut T | :error`.
 - `vecEmpty()` (`def`): Returns an empty `Vec`.
 - `vecInit(s)` (`def`): Heap-allocates and copies elements from slice/array `s` into `items` (`Slice<T>`) with `cap: s.len` (returns `Vec<T> | :error`).
 - `nulTerminate(s: String)` (`def` -> `*mut u8 | :error`): Heap-allocates `s.len + 1` bytes, copies `s`, and appends `0 as u8`.
-- `ptrAdd(ptr, count)` / `ptrSub(ptr, count)` (`def`): Element-scaled pointer arithmetic (`count * @sizeOf(ptr.*)`), preserving `ptr`'s type.
+- `ptrAdd(ptr, count)` / `ptrSub(ptr, count)` (`def`): Element-scaled pointer arithmetic (`count * SizeOf!(ptr.*)`), preserving `ptr`'s type.
 - `ptrAddBytes(ptr, bytes)` / `ptrSubBytes(ptr, bytes)` (`def`): Byte-offset pointer arithmetic, preserving `ptr`'s type.
 - `ptrDiffBytes(a, b)` (`def` -> `usize`): Byte distance `(a as usize) - (b as usize)`.
 - `fill(slice, val)` (`def`): Overwrites every element of `slice` (`Slice<T>`) with `val`.

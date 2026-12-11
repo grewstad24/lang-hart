@@ -37,7 +37,7 @@ def addOne(x) {
 
 Any function or `def` (or intrinsic) in scope can be called using method syntax `receiver.name(args...)`, which desugars to `name(receiver, args...)` when `receiver` does not have a struct field named `name`:
 - `print(:nl).must()` -> `must(print(:nl))`
-- `raw.@asTypeOf(x.&mut)` -> `@asTypeOf(raw, x.&mut)`
+- `raw.AsTypeOf!(x.&mut)` -> `AsTypeOf!(raw, x.&mut)`
 
 By convention, UFCS should only be used for:
 1. Ceremonial functions such as `must()` (ideally always called postfix: `expr.must()`), or
@@ -56,8 +56,8 @@ For the first function in a pipeline, always pass arguments directly rather than
 
 | Intrinsic | Availability | Description |
 | :--- | :--- | :--- |
-| `@sizeOf(expr)` | Anywhere | Returns the size in bytes of `expr`'s type as `usize`. |
-| `@asTypeOf(expr, target)` | Anywhere | Reinterprets/casts `expr` to the type of `target` (commonly used to type `*mut opaque` from `heapAlloc`). |
+| `SizeOf!(expr)` | Anywhere | Returns the size in bytes of `expr`'s type as `usize`. |
+| `AsTypeOf!(expr, target)` | Anywhere | Reinterprets/casts `expr` to the type of `target` (commonly used to type `*mut opaque` from `heapAlloc`). |
 | `@caller_line_number` | Inside `def` only | Expands to the call-site line number (`u64`). Using it in `func` is a compile error. |
 | `@caller_file_name` | Inside `def` only | Expands to the call-site file path (`String`). |
 | `@this_line_number` | Anywhere | Expands to the current source line number (`u64`). |
@@ -65,7 +65,7 @@ For the first function in a pipeline, always pass arguments directly rather than
 
 ## Tests
 
-- [ok_def_intrinsics](tests/ok_def_intrinsics/main.hart) — `def` polymorphism, `@ctx`, `@sizeOf`, `@asTypeOf`, `@caller_*`, `@this_*`.
+- [ok_def_intrinsics](tests/ok_def_intrinsics/main.hart) — `def` polymorphism, `@ctx`, `SizeOf!`, `AsTypeOf!`, `@caller_*`, `@this_*`.
 - [err_caller_outside_def](tests/err_caller_outside_def/main.hart) — Rejects `@caller_line_number` outside a `def`.
 - [err_main_is_def](tests/err_main_is_def/main.hart) — Rejects `def main`.
 - [err_ctx_uninitialized](tests/err_ctx_uninitialized/main.hart) — Rejects calling a `def` before `@ctx` is initialized.

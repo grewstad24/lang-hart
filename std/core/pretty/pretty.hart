@@ -6,277 +6,118 @@ const style_green: String := "\u{1B}[32m"
 const style_yellow: String := "\u{1B}[33m"
 const style_cyan: String := "\u{1B}[36m"
 const style_blue: String := "\u{1B}[34m"
-const style_magenta: String := "\u{1B}[35m"
-
-const style_italic: String := "\u{1B}[3m"
-const style_bold: String := "\u{1B}[1m"
 const style_dim: String := "\u{1B}[2m"
 const style_reset: String := "\u{1B}[0m"
 
-func PprintBool(z: _) -> _ {
-      match z {
-            :true => return Print([ style_green, "✔ true", style_reset ])
-            :false => return Print([ style_red, "✘ false", style_reset ])
-      }
+func ReadS32(item: Box) -> s32 {
+      ptr := item.data as s32.&
+      return ptr.*
 }
 
-func PprintString(z: _) -> _ { Print([ style_yellow, "'", z, "'", style_reset ]) }
-
-func PprintInteger(z: _) -> _ { Print([ style_cyan, z, style_reset ]) }
-
-func PprintError(z: _, indent_level: _) -> :none | IoError {
-      match z using v {
-            :error => return Print([ style_bright_red, "‼ error", style_reset ])
-            ErrorAndReason => {
-                  match Print([ style_bright_red, "‼ error ", style_reset ]) using err {
-                        IoError => return err
-                        else => :none
-                  }
-                  return InternalPprint(v.1, indent_level + 1)
-            }
-      }
+func ReadU32(item: Box) -> u32 {
+      ptr := item.data as u32.&
+      return ptr.*
 }
 
-func PprintArray(z: _, indent_level: _) -> :none | IoError {
-      if {
-            indent_level = 0 => :none
-            else => match Print(:nl) using err {
-                  IoError => return err
-                  else => :none
-            }
-      }
-      repeat z.len using idx {
-            elem := z[idx]
-            if {
-                  indent_level = 0 => :none
-                  else => {
-                        repeat indent_level {
-                              match Print(:t) using err {
-                                    IoError => return err
-                                    else => :none
-                              }
-                        }
-                        match Print("• ") using err {
-                              IoError => return err
-                              else => :none
-                        }
-                  }
-            }
-
-            match elem using inner {
-                  Slice <Generic> => {
-                        match Print("↘") using err {
-                              IoError => return err
-                              else => :none
-                        }
-                        match PprintArray(inner, indent_level + 1) using err {
-                              IoError => return err
-                              else => :none
-                        }
-                  }
-                  Record <Generic> => {
-                        match PprintRecord(inner, indent_level + 1) using err {
-                              IoError => return err
-                              else => :none
-                        }
-                  }
-                  else => {
-                        match InternalPprint(inner, indent_level) using err {
-                              IoError => return err
-                              else => :none
-                        }
-                  }
-            }
-            if {
-                  idx < (z.len - 1) => match Print(:nl) using err {
-                        IoError => return err
-                        else => :none
-                  }
-            }
-      }
-      return :none
+func ReadS64(item: Box) -> s64 {
+      ptr := item.data as s64.&
+      return ptr.*
 }
 
-func PprintRecord(item: _, indent_level: _) -> :none | IoError {
-      if {
-            indent_level = 0 => :none
-            else => match Print(:nl) using err {
-                  IoError => return err
-                  else => :none
-            }
-      }
-      rec := item
-      repeat rec.*.len using i {
-            repeat indent_level {
-                  match Print(:t) using err {
-                        IoError => return err
-                        else => :none
-                  }
-            }
-            k := rec.*.key[i]
-            v := rec.*.val[i]
-            match Print([k, style_blue, style_bold, ": ", style_reset]) using err {
-                  IoError => return err
-                  else => :none
-            }
-            match v using inner {
-                  Record <Generic> => match PprintRecord(inner, indent_level + 1) using err {
-                        IoError => return err
-                        else => :none
-                  }
-                  Slice <Generic> => match PprintArray(inner, indent_level + 1) using err {
-                        IoError => return err
-                        else => :none
-                  }
-                  else => {
-                        match InternalPprint(v, indent_level) using err {
-                              IoError => return err
-                              else => :none
-                        }
-                  }
-            }
-            if {
-                  i < (rec.*.len - 1) => match Print(:nl) using err {
-                        IoError => return err
-                        else => :none
-                  }
-            }
-      }
-      return :none
+func ReadU64(item: Box) -> u64 {
+      ptr := item.data as u64.&
+      return ptr.*
 }
 
-func InternalPprint(item: _, indent_level: _) -> :none | IoError {
-      match item using z {
-            Bool => return PprintBool(z)
-            Integer => return PprintInteger(z)
-            String => return PprintString(z)
-            Slice<Generic> => return PprintArray(z, indent_level)
-            Record <Generic> => return PprintRecord(z, indent_level)
-            Generic.& => return InternalPprint(z.*, indent_level)
-            Error => return PprintError(z, indent_level)
-            :none => return Print([ style_dim, "∅ none", style_reset ])
-      }
+func ReadU8(item: Box) -> u8 {
+      ptr := item.data as u8.&
+      return ptr.*
 }
 
-pub func StdPrinter(item: Generic) -> IoError | :none {
-      ret := InternalPprint(item, 0)
-      match ret {
-            IoError => return ret
-            else => return Print(:nl)
-      }
+func ReadBool(item: Box) -> Bool {
+      ptr := item.data as Bool.&
+      return ptr.*
 }
 
-func HartPrintIndent(indent_level: _) -> :none | IoError {
-      repeat indent_level {
-            match Print(:t) using err {
-                  IoError => return err
-                  else => :none
-            }
-      }
-      return :none
+func ReadString(item: Box) -> String {
+      ptr := item.data as String.&
+      return ptr.*
 }
 
-func HartPrintArray(z: _, indent_level: _) -> :none | IoError {
-      if {
-            z.len = 0 => return Print("[]")
-      }
-      match Print("[\n") using err {
-            IoError => return err
+func PrintBestEffort(text: String) -> :none {
+      match Print(text) {
+            IoError => :none
             else => :none
       }
-      repeat z.len using idx {
-            match HartPrintIndent(indent_level + 1) using err {
-                  IoError => return err
-                  else => :none
-            }
-            match InternalHartPrint(z[idx], indent_level + 1) using err {
-                  IoError => return err
-                  else => :none
-            }
-            match Print(:nl) using err {
-                  IoError => return err
-                  else => :none
-            }
-      }
-      match HartPrintIndent(indent_level) using err {
-            IoError => return err
-            else => :none
-      }
-      return Print("]")
 }
 
-func HartPrintRecord(rec: _, indent_level: _) -> :none | IoError {
-      if {
-            rec.*.len = 0 => return Print("{}")
-      }
-      match Print("{\n") using err {
-            IoError => return err
-            else => :none
-      }
-      repeat rec.*.len using i {
-            match HartPrintIndent(indent_level + 1) using err {
-                  IoError => return err
-                  else => :none
-            }
-            match Print([rec.*.key[i], ": "]) using err {
-                  IoError => return err
-                  else => :none
-            }
-            match InternalHartPrint(rec.*.val[i], indent_level + 1) using err {
-                  IoError => return err
-                  else => :none
-            }
-            match Print(:nl) using err {
-                  IoError => return err
-                  else => :none
-            }
-      }
-      match HartPrintIndent(indent_level) using err {
-            IoError => return err
-            else => :none
-      }
-      return Print("}")
-}
-
-func HartPrintError(z: _, indent_level: _) -> :none | IoError {
-      match z using v {
-            :error => return Print(":error")
-            ErrorAndReason => {
-                  match Print("(:error, ") using err {
-                        IoError => return err
-                        else => :none
+func InternalPprint(item: Box) -> :none | IoError {
+      info := item.info.*
+      return match info.kind {
+            :int => {
+                  if {
+                        info.size = 1 => {
+                              if { info.is_signed = :true => return PrintS8(ReadU8(item) as s8) }
+                              return PrintU8(ReadU8(item))
+                        }
+                        info.size = 2 => {
+                              if { info.is_signed = :true => return PrintS16(ReadS32(item) as s16) }
+                              return PrintU16(ReadU32(item) as u16)
+                        }
+                        info.size = 4 => {
+                              if { info.is_signed = :true => return PrintS32(ReadS32(item)) }
+                              return PrintU32(ReadU32(item))
+                        }
+                        info.size = 8 => {
+                              if { info.is_signed = :true => return PrintS64(ReadS64(item)) }
+                              return PrintU64(ReadU64(item))
+                        }
+                        else => return Print("<integer>")
                   }
-                  match InternalHartPrint(v.1, indent_level) using err {
-                        IoError => return err
-                        else => :none
+            }
+            :string => return Print(ReadString(item))
+            :bool => {
+                  return match ReadBool(item) {
+                        :true => {
+                              PrintBestEffort(style_green)
+                              PrintBestEffort("true")
+                              PrintBestEffort(style_reset)
+                        }
+                        :false => {
+                              PrintBestEffort(style_red)
+                              PrintBestEffort("false")
+                              PrintBestEffort(style_reset)
+                        }
                   }
-                  return Print(")")
             }
-      }
-}
-
-func InternalHartPrint(item: _, indent_level: _) -> :none | IoError {
-      match item using z {
-            Bool => match z {
-                  :true => return Print(":true")
-                  :false => return Print(":false")
+            :pointer => {
+                  PrintBestEffort(style_cyan)
+                  PrintBestEffort("<pointer>")
+                  return Print(style_reset)
             }
-            Integer => return Print(z)
-            String => return Print(["\"", z, "\""])
-            Slice<Generic> => return HartPrintArray(z, indent_level)
-            Record <Generic> => return HartPrintRecord(z, indent_level)
-            Generic.& => return InternalHartPrint(z.*, indent_level)
-            Error => return HartPrintError(z, indent_level)
-            :none => return Print(":none")
+            :symbol => return Print("<symbol>")
+            :struct => return Print("<struct>")
+            :tuple => return Print("<tuple>")
+            :array => return Print("<array>")
+            :union => return Print("<union>")
+            :opaque => return Print("<opaque>")
+            :never => return Print("<never>")
+            :func => return Print("<function>")
       }
 }
 
-pub func DebugPrinter(item: Generic) -> IoError | :none {
-      ret := InternalHartPrint(item, 0)
-      match ret {
-            IoError => return ret
-            else => return Print(:nl)
+pub func StdPrinter(@ctx, item: Box) -> IoError | :none {
+      result := InternalPprint(item)
+      match result {
+            IoError => return result
+            else => return PrintNewline()
       }
 }
 
-pub func Pprint(item: _) -> _ { @ctx.printer(item) }
+pub func DebugPrinter(@ctx, item: Box) -> IoError | :none {
+      return StdPrinter(item)
+}
+
+pub func Pprint(@ctx, item: Box) -> IoError | :none {
+      return @ctx.printer(item)
+}

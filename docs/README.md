@@ -8,7 +8,7 @@ Hart is a statically typed, compiled systems language targeting native executabl
 | :--- | :--- | :--- |
 | [Types & Casting](types_and_casting/README.md) | Primitives, atoms, pointers, arrays, slices, structs, tuples, unions, mutability, definite initialization, coercions, and `as` casts | [tests](types_and_casting/tests/) |
 | [Control Flow](control_flow/README.md) | Blocks & `yield`, `if`, `match`, loops (`repeat`, `for`), `break`, `continue`, `return`, `defer`, and error-discarding rules | [tests](control_flow/tests/) |
-| [Functions & Intrinsics](functions_and_intrinsics/README.md) | `func`, `extern func`, `main` entry point, `def` polymorphic specialization, UFCS, `@ctx`, and `@` intrinsics | [tests](functions_and_intrinsics/tests/) |
+| [Functions & Intrinsics](functions_and_intrinsics/README.md) | `func`, `extern func`, `main` entry point, `def` polymorphic specialization, UFCS, `@Ctx`, and `@` intrinsics | [tests](functions_and_intrinsics/tests/) |
 | [Modules & Namespaces](modules_and_namespaces/README.md) | Directory discovery, `mod`, `decl mod`, `export`, `import`, and `std/core` namespaces | [tests](modules_and_namespaces/tests/) |
 | [Escape Analysis](escape_analysis/README.md) | Compile-time stack pointer escape rules across returns, aliases, aggregates, casts, and out-parameters | [tests](escape_analysis/tests/) |
 | [`std/core` Reference](stdcore/README.md) | `Context`, `default_context`, error handling, printing, logging, heap memory, vectors, math, and file I/O | [tests](stdcore/tests/) |

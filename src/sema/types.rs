@@ -3,12 +3,12 @@ use crate::syntax::{StructFieldType, Type};
 use super::{Checker, ModuleScope};
 
 impl<'a> Checker<'a> {
-    pub fn slice_type(element: Type) -> Type {
+    pub fn slice_type(_element: Type) -> Type {
         Type::Struct(vec![
             StructFieldType {
                 name: "ptr".to_string(),
                 ty: Type::Pointer {
-                    element: Box::new(element),
+                    element: Box::new(Type::Opaque),
                     is_mut: false,
                 },
             },
@@ -16,11 +16,24 @@ impl<'a> Checker<'a> {
                 name: "len".to_string(),
                 ty: Type::USize,
             },
+            StructFieldType {
+                name: "info".to_string(),
+                ty: Type::Pointer {
+                    element: Box::new(Type::Alias("TypeInfo".to_string())),
+                    is_mut: false,
+                },
+            },
         ])
     }
 
     pub fn string_type() -> Type {
-        Self::slice_type(Type::U8)
+        Type::Struct(vec![
+            StructFieldType {
+                name: "ptr".to_string(),
+                ty: Type::Pointer { element: Box::new(Type::U8), is_mut: false },
+            },
+            StructFieldType { name: "len".to_string(), ty: Type::USize },
+        ])
     }
 
     pub fn source_location_type() -> Type {
@@ -63,38 +76,40 @@ impl<'a> Checker<'a> {
     }
 
     pub fn generic_type() -> Type {
-        let mut variants = vec![
-            Type::S8,
-            Type::S16,
-            Type::S32,
-            Type::S64,
-            Type::SSize,
-            Type::U8,
-            Type::U16,
-            Type::U32,
-            Type::U64,
-            Type::USize,
-            Self::string_type(),
-            Type::Symbol("false".to_string()),
-            Type::Symbol("true".to_string()),
-            Self::record_struct_type(Type::SelfType),
-            Self::slice_type(Type::SelfType),
-            Type::Pointer {
-                element: Box::new(Type::SelfType),
-                is_mut: false,
+        let type_info = Type::Struct(vec![
+            StructFieldType { name: "kind".to_string(), ty: Type::Alias("TypeKind".to_string()) },
+            StructFieldType { name: "name".to_string(), ty: Self::string_type() },
+            StructFieldType { name: "size".to_string(), ty: Type::USize },
+            StructFieldType { name: "align".to_string(), ty: Type::USize },
+            StructFieldType { name: "is_signed".to_string(), ty: Type::Alias("Bool".to_string()) },
+            StructFieldType { name: "is_mut".to_string(), ty: Type::Alias("Bool".to_string()) },
+            StructFieldType { name: "len".to_string(), ty: Type::USize },
+            StructFieldType {
+                name: "element".to_string(),
+                ty: Type::Pointer { element: Box::new(Type::Alias("TypeInfo".to_string())), is_mut: false },
             },
-            Type::Tuple(vec![
-                Type::Symbol("error".to_string()),
-                Type::Union(vec![
-                    Self::string_type(),
-                    Self::record_struct_type(Type::SelfType),
-                ]),
-            ]),
-            Type::Symbol("error".to_string()),
-            Type::Symbol("none".to_string()),
-        ];
-        variants.sort_by_key(Self::canonical_type_key);
-        Type::Union(variants)
+            StructFieldType {
+                name: "fields".to_string(),
+                ty: Type::Pointer { element: Box::new(Type::Alias("FieldInfo".to_string())), is_mut: false },
+            },
+            StructFieldType { name: "field_count".to_string(), ty: Type::USize },
+        ]);
+        Type::Struct(vec![
+            StructFieldType {
+                name: "data".to_string(),
+                ty: Type::Pointer {
+                    element: Box::new(Type::Opaque),
+                    is_mut: false,
+                },
+            },
+            StructFieldType {
+                name: "info".to_string(),
+                ty: Type::Pointer {
+                    element: Box::new(type_info),
+                    is_mut: false,
+                },
+            },
+        ])
     }
 
     pub fn context_type() -> Type {
@@ -115,13 +130,6 @@ impl<'a> Checker<'a> {
             err_sym("not_found"),
             err_sym("interrupted"),
             err_sym("io_error"),
-            err_sym("bad_fd"),
-            err_sym("would_block"),
-            err_sym("out_of_memory"),
-            err_sym("access_denied"),
-            err_sym("already_exists"),
-            err_sym("not_a_directory"),
-            err_sym("is_a_directory"),
             err_sym("invalid_argument"),
             err_sym("no_space"),
             err_sym("broken_pipe"),
@@ -390,6 +398,21 @@ impl<'a> Checker<'a> {
                     return Ok(true);
                 }
             }
+            if fields.len() == 3
+                && fields[0].name == "ptr"
+                && fields[1].name == "len"
+                && fields[2].name == "info"
+            {
+                let f0 = self.resolve_type(&fields[0].ty)?;
+                let f1 = self.resolve_type(&fields[1].ty)?;
+                let f2 = self.resolve_type(&fields[2].ty)?;
+                if matches!(f0, Type::Pointer { element, .. } if *element == Type::Opaque)
+                    && matches!(f1, Type::USize)
+                    && matches!(f2, Type::Pointer { .. })
+                {
+                    return Ok(true);
+                }
+            }
         }
         Ok(false)
     }
@@ -397,9 +420,12 @@ impl<'a> Checker<'a> {
     pub fn slice_element_type(&self, ty: &Type) -> Result<Type, String> {
         let resolved = self.resolve_type(ty)?;
         if let Type::Struct(fields) = &resolved {
+            if fields.len() == 3 && fields[0].name == "ptr" && fields[2].name == "info" {
+                return Ok(Self::generic_type());
+            }
             if fields.len() == 2 && fields[0].name == "ptr" {
-                let f0 = self.resolve_type(&fields[0].ty)?;
-                if let Type::Pointer { element, .. } = f0 {
+                let pointer = self.resolve_type(&fields[0].ty)?;
+                if let Type::Pointer { element, .. } = pointer {
                     return Ok(*element);
                 }
             }
@@ -524,17 +550,6 @@ impl<'a> Checker<'a> {
             Type::SSize => "08a_ssize".to_string(),
             Type::Symbol(name) => format!("09_symbol_{}", name),
             Type::Alias(name) => format!("10_alias_{}", name),
-            Type::GenericInstance {
-                name,
-                type_arguments,
-            } => {
-                let inner = type_arguments
-                    .iter()
-                    .map(|a| Self::canonical_type_key_depth(a, depth + 1))
-                    .collect::<Vec<_>>()
-                    .join(",");
-                format!("10_generic_{}<{}>", name, inner)
-            }
             Type::Pointer { element, is_mut } => format!(
                 "11_ptr_{}_{}",
                 if *is_mut { "mut" } else { "const" },
@@ -625,12 +640,6 @@ impl<'a> Checker<'a> {
                 }
                 Ok(())
             }
-            Type::GenericInstance { type_arguments, .. } => {
-                for arg in type_arguments {
-                    self.validate_user_type(arg)?;
-                }
-                Ok(())
-            }
             _ => Ok(()),
         }
     }
@@ -663,38 +672,6 @@ impl<'a> Checker<'a> {
                 let resolved = self.resolve_type_inner(target, visited, indirect)?;
                 visited.remove(name);
                 Ok(resolved)
-            }
-            Type::GenericInstance {
-                name,
-                type_arguments,
-            } => {
-                let resolved_args: Vec<Type> = type_arguments
-                    .iter()
-                    .map(|arg| self.resolve_type_inner(arg, visited, indirect))
-                    .collect::<Result<_, _>>()?;
-                let mangled_suffix = resolved_args
-                    .iter()
-                    .map(crate::monomorphize::mangle_type)
-                    .collect::<Vec<_>>()
-                    .join("__");
-                let concrete_name = crate::monomorphize::sanitize_identifier(&format!(
-                    "{}__{}",
-                    name, mangled_suffix
-                ));
-                if self.scope.lookup_type_alias(&concrete_name).is_some() {
-                    return self.resolve_type_inner(&Type::Alias(concrete_name), visited, indirect);
-                }
-                if let Some(template) = self.scope.lookup_type_alias(name) {
-                    if template.is_meta {
-                        let mut substitutions = HashMap::new();
-                        for (param, arg) in template.type_parameters.iter().zip(resolved_args.iter()) {
-                            substitutions.insert(param.clone(), arg.clone());
-                        }
-                        let substituted = crate::monomorphize::substitute_type(&template.target, &substitutions);
-                        return self.resolve_type_inner(&substituted, visited, indirect);
-                    }
-                }
-                self.resolve_type_inner(&Type::Alias(concrete_name), visited, indirect)
             }
             Type::Struct(fields) => {
                 let resolved_fields = fields
@@ -785,20 +762,6 @@ impl<'a> Checker<'a> {
     }
 
     fn format_alias_name(&self, name: &str) -> String {
-        if let Some((base, rest)) = name.split_once("__") {
-            if self
-                .scope
-                .lookup_type_alias(base)
-                .is_some_and(|a| a.is_meta)
-            {
-                let args = rest
-                    .split("__")
-                    .map(|part| self.format_alias_name(part))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                return format!("{}<{}>", base, args);
-            }
-        }
         name.to_string()
     }
 
@@ -812,7 +775,7 @@ impl<'a> Checker<'a> {
             .chain(self.scope.home_type_aliases.values());
         for prov in iter {
             let alias = &prov.item;
-            if alias.is_meta || !seen.insert(alias.name.clone()) {
+            if !seen.insert(alias.name.clone()) {
                 continue;
             }
             if let Ok(resolved) = self.resolve_type(&alias.target) {
@@ -864,17 +827,6 @@ impl<'a> Checker<'a> {
         }
         match ty {
             Type::Alias(name) => self.format_alias_name(name),
-            Type::GenericInstance {
-                name,
-                type_arguments,
-            } => {
-                let args = type_arguments
-                    .iter()
-                    .map(|a| self.display_type_inner(a, depth + 1))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                format!("{}<{}>", name, args)
-            }
             Type::Pointer { element, is_mut } => {
                 if let Some(name) = self.match_composite_alias(ty) {
                     return name;
@@ -1182,6 +1134,21 @@ impl<'a> Checker<'a> {
                         return true;
                     }
                 }
+                if fields.len() == 3
+                    && fields[0].name == "ptr"
+                    && fields[1].name == "len"
+                    && fields[2].name == "info"
+                {
+                    let f0 = Self::resolve_alias_root(&fields[0].ty, aliases);
+                    let f1 = Self::resolve_alias_root(&fields[1].ty, aliases);
+                    let f2 = Self::resolve_alias_root(&fields[2].ty, aliases);
+                    if matches!(f0, Type::Pointer { element, .. } if **element == Type::Opaque)
+                        && matches!(f1, Type::USize)
+                        && matches!(f2, Type::Pointer { .. })
+                    {
+                        return true;
+                    }
+                }
                 false
             }
             _ => false,
@@ -1195,6 +1162,12 @@ impl<'a> Checker<'a> {
         let resolved = Self::resolve_alias_root(ty, aliases);
         match resolved {
             Type::Struct(fields) => {
+                if fields.len() == 3 && fields[0].name == "ptr" && fields[2].name == "info" {
+                    let f0 = Self::resolve_alias_root(&fields[0].ty, aliases);
+                    if matches!(f0, Type::Pointer { element, .. } if **element == Type::Opaque) {
+                        return Some(&Type::Opaque);
+                    }
+                }
                 if fields.len() == 2 && fields[0].name == "ptr" {
                     let f0 = Self::resolve_alias_root(&fields[0].ty, aliases);
                     if let Type::Pointer { element, .. } = f0 {
@@ -1347,6 +1320,51 @@ impl<'a> Checker<'a> {
             }
         }
         None
+    }
+
+    pub fn is_box_type_with_aliases(ty: &Type, aliases: &HashMap<String, Type>) -> bool {
+        let mut current = ty;
+        let mut depth = 0;
+        while let Type::Alias(name) = current {
+            if depth > 16 {
+                return false;
+            }
+            depth += 1;
+            if let Some(target) = aliases.get(name) {
+                current = target;
+            } else {
+                return false;
+            }
+        }
+        matches!(
+            current,
+            Type::Struct(fields)
+                if fields.len() == 2 && fields[0].name == "data" && fields[1].name == "info"
+        )
+    }
+
+    pub fn is_new_slice_type_with_aliases(ty: &Type, aliases: &HashMap<String, Type>) -> bool {
+        let mut current = ty;
+        let mut depth = 0;
+        while let Type::Alias(name) = current {
+            if depth > 16 {
+                return false;
+            }
+            depth += 1;
+            if let Some(target) = aliases.get(name) {
+                current = target;
+            } else {
+                return false;
+            }
+        }
+        matches!(
+            current,
+            Type::Struct(fields)
+                if fields.len() == 3
+                    && fields[0].name == "ptr"
+                    && fields[1].name == "len"
+                    && fields[2].name == "info"
+        )
     }
 
     pub fn is_record_type_with_aliases<'b>(ty: &'b Type, aliases: &'b HashMap<String, Type>) -> bool {
@@ -1541,6 +1559,17 @@ impl<'a> Checker<'a> {
                 return true;
             }
 
+            if Checker::is_box_type_with_aliases(expected, aliases)
+                && !matches!(provided, Type::Never | Type::Opaque | Type::Inferred)
+                && !Checker::is_box_type_with_aliases(provided, aliases)
+            {
+                return true;
+            }
+            if Checker::is_new_slice_type_with_aliases(expected, aliases) {
+                if let Type::Array { .. } = provided {
+                    return true;
+                }
+            }
             if Checker::is_struct_to_record_compatible_with_self(provided, expected, aliases, self_p, self_e) {
                 return true;
             }
@@ -1802,6 +1831,16 @@ impl<'a> Checker<'a> {
                 return true;
             }
 
+            if Checker::is_box_type_with_aliases(target, aliases)
+                && !matches!(source, Type::Never | Type::Opaque | Type::Inferred)
+            {
+                return true;
+            }
+            if Checker::is_new_slice_type_with_aliases(target, aliases) {
+                if let Type::Array { .. } = source {
+                    return true;
+                }
+            }
             if Checker::is_struct_to_record_castable_with_self(source, target, aliases, self_s, self_t) {
                 return true;
             }

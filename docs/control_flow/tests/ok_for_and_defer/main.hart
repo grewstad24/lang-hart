@@ -19,9 +19,8 @@ func Main() -> s32 {
     }
     # 1 + 3 + 4 = 8
 
-    mut sl: Slice<s32> := arr
     mut count := 0
-    for sl {
+    for arr {
         count += 1
     }
     # count = 5

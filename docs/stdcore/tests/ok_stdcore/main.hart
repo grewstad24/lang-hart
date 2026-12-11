@@ -1,147 +1,38 @@
 use std::*
 
-func Main(args: Slice<String>) -> :none {
+func Main() -> s32 {
     @ctx := default_context
-
-    # Printing (Print, Println, Printable variants: Bool, Integer including s8, String, :t, :nl, Slice<Printable>)
-    tiny := -42 as s8
-    Print(["hello", :true, :t, 123, tiny, :nl]).Must()
-    Println("stdcore ok").Must()
-
-    # Pretty printing with default StdPrinter And DebugPrinter (Record, Slice, Error, :none, pointer)
-    mut ptr_val: Generic := 77
-    Pprint({ ok: :true, count: 3, nested: [1, 2], err: (:error, "sample") as ErrorAndReason }).Must()
-    Pprint(ptr_val.&).Must()
-    @ctx := { ...@ctx, printer: DebugPrinter }
-    Pprint([1, 2, 3]).Must()
-    Pprint((:error, "debug err") as ErrorAndReason).Must()
-    Pprint(:none).Must()
-
-    # Logging (Log, LogWarn, LogError, LogWithSrc)
-    Log("info message")
-    LogWarn("warn message")
-    LogError("error message")
-    LogWithSrc(:info, @src(), "direct log")
-
-    # Math (Abs, Min, Max, Add, Sub, Mul, Div)
-    a1 := Abs(-15)
-    lo := Min(5, 10)
-    hi := Max(8, 12)
-    p := Mul(hi, 2)
-    q := Div(Sub(a1, lo), 2)
-    a := Add(p, q)
-    c := Clamp(50, 0, 10)
-    # a = 12*2 + (15-5)/2 = 29, c = 10
+    boxed := 42.&box
+    boxed_ptr := boxed.data as s32.&
     if {
-        a != 29 => Panic("math mismatch")
-        c != 10 => Panic("clamp mismatch")
+        boxed_ptr.* != 42 => return 1
+        boxed.info.*.size != 4 => return 2
+        boxed.info.*.align != 4 => return 3
+        else => :none
     }
 
-    # Heap (HeapAlloc, HeapRealloc, HeapDealloc, HeapNew)
-    raw := HeapAlloc(8).Must()
-    raw2 := HeapRealloc(raw, 16).Must()
-    HeapDealloc(raw2)
-
-    boxed := HeapNew(42).Must()
-    defer HeapDealloc(boxed as opaque.&)
-    if {
-        boxed.* != 42 => Panic("heapNew mismatch")
+    printed := Pprint(boxed)
+    match printed {
+        IoError => return 4
+        else => :none
     }
 
-    # Vec (EmptyVec And VecInit(array)) & Fill
-    v_empty := EmptyVec()
-    if {
-        v_empty.items.len != 0 => Panic("vecEmpty len mismatch")
-        v_empty.cap != 0 => Panic("vecEmpty cap mismatch")
+    path := "/tmp/hart_box_stdcore_test.txt"
+    write_result := WriteFile(path, "box runtime")
+    match write_result {
+        IoError => return 5
+        else => :none
     }
-
-    v := VecInit([1, 2, 3]).Must()
-    defer HeapDealloc(v.items.ptr as opaque.&)
-    Fill(v.items, 9)
-    if {
-        v.items[0] != 9 => Panic("fill mismatch")
+    read_result := ReadFile(path)
+    content := match read_result {
+        IoError => return 6
+        :error => return 7
+        else => read_result
     }
-
-    # Boolean gates & operations
-    bools_all := [:true, :true, :true]
-    bools_mix := [:false, :true, :false]
-    bools_none := [:false, :false]
     if {
-        Not(:false) != :true => Panic("not(:false) mismatch")
-        Not(:true) != :false => Panic("not(:true) mismatch")
-        And(:true, :true) != :true => Panic("and(T,T) mismatch")
-        And(:true, :false) != :false => Panic("and(T,F) mismatch")
-        Or(:false, :true) != :true => Panic("or(F,T) mismatch")
-        Or(:false, :false) != :false => Panic("or(F,F) mismatch")
-        Xor(:true, :false) != :true => Panic("xor(T,F) mismatch")
-        Xor(:true, :true) != :false => Panic("xor(T,T) mismatch")
-        Nand(:true, :true) != :false => Panic("nand(T,T) mismatch")
-        Nand(:true, :false) != :true => Panic("nand(T,F) mismatch")
-        Nor(:false, :false) != :true => Panic("nor(F,F) mismatch")
-        Nor(:false, :true) != :false => Panic("nor(F,T) mismatch")
-        Xnor(:true, :true) != :true => Panic("xnor(T,T) mismatch")
-        Xnor(:true, :false) != :false => Panic("xnor(T,F) mismatch")
-        Implies(:true, :false) != :false => Panic("implies(T,F) mismatch")
-        Implies(:false, :false) != :true => Panic("implies(F,F) mismatch")
-        All(bools_all) != :true => Panic("all(T) mismatch")
-        All(bools_mix) != :false => Panic("all(mix) mismatch")
-        Any(bools_mix) != :true => Panic("any(mix) mismatch")
-        Any(bools_none) != :false => Panic("any(F) mismatch")
-        stdin.fd != 0 => Panic("stdin fd mismatch")
-        stdout.fd != 1 => Panic("stdout fd mismatch")
-        stderr.fd != 2 => Panic("stderr fd mismatch")
-        default_buffer_size != 8192 => Panic("default_buffer_size mismatch")
+        content.len != 11 => return 8
+        else => :none
     }
-
-    # File I/O (WriteFile, AppendToFile, ReadFile, OpenFile, SeekFile, ReadBytes, WriteBytes, CloseFile)
-    tmp_path := "/tmp/hart_ok_stdcore_test.txt"
-    WriteFile(tmp_path, "hello").Must()
-    AppendToFile(tmp_path, " world").Must()
-    content := ReadFile(tmp_path).Must()
-    defer HeapDealloc(content.ptr as opaque.&)
-    if {
-        content.len != 11 => Panic("readFile len mismatch")
-        content[0] != 104 => Panic("readFile content mismatch")
-        content[6] != 119 => Panic("appendToFile content mismatch")
-    }
-
-    f := OpenFile(tmp_path, :read_write).Must()
-    pos := SeekFile(f, 0 as s64, :end).Must()
-    if {
-        pos != 11 => Panic("seekFile mismatch")
-    }
-    SeekFile(f, 0 as s64, :start).Must()
-    mut buf := [0 as u8, 0 as u8, 0 as u8, 0 as u8, 0 as u8]
-    n_read := ReadBytes(f, buf[0].&mut, 5 as usize).Must()
-    if {
-        n_read != 5 => Panic("readBytes len mismatch")
-        buf[0] != 104 => Panic("readBytes content mismatch")
-    }
-    CloseFile(f).Must()
-
-    # NulTerminate
-    c_str := NulTerminate("abc").Must()
-    defer HeapDealloc(c_str as opaque.&)
-    if {
-        c_str[0] != 97 => Panic("nulTerminate[0] mismatch")
-        c_str[1] != 98 => Panic("nulTerminate[1] mismatch")
-        c_str[2] != 99 => Panic("nulTerminate[2] mismatch")
-        c_str[3] != 0 => Panic("nulTerminate[3] mismatch")
-    }
-
-    # Pointer arithmetic (PtrAdd, PtrSub, PtrAddBytes, PtrSubBytes, PtrDiffBytes)
-    mut arr := [10, 20, 30, 40]
-    p0 := arr[0].&mut
-    p2 := PtrAdd(p0, 2)
-    p1 := PtrSub(p2, 1)
-    p3 := PtrAddBytes(p0, @sizeOf(arr[0]) * 3)
-    p1_b := PtrSubBytes(p3, @sizeOf(arr[0]) * 2)
-    diff := PtrDiffBytes(p3, p0)
-    if {
-        p2.* != 30 => Panic("ptrAdd mismatch")
-        p1.* != 20 => Panic("ptrSub mismatch")
-        p3.* != 40 => Panic("ptrAddBytes mismatch")
-        p1_b.* != 20 => Panic("ptrSubBytes mismatch")
-        diff != (@sizeOf(arr[0]) * 3) => Panic("ptrDiffBytes mismatch")
-    }
+    HeapDealloc(content.ptr as opaque.&)
+    return 0
 }

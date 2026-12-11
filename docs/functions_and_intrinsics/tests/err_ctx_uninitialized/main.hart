@@ -1,6 +1,8 @@
 use std::*
 
+func NeedContext(@ctx) -> :none {}
+
 func Main() -> :none {
-    Println("hi").Must()
+    NeedContext()
 }
 

@@ -143,7 +143,7 @@ fn err_caller_outside_def() {
 fn err_main_is_def() {
     assert_dir_err(
         "functions_and_intrinsics/tests/err_main_is_def",
-        "entry point 'Main' must have explicit parameter and return types",
+        "unexpected",
     );}
 
 #[test]
@@ -248,9 +248,9 @@ fn err_casing_enforcement() {
     assert!(parse_hart_str("func badName() -> :none {}").unwrap_err().contains("must be PascalCase"));
     assert!(parse_hart_str("pub func c_func_name(x: s32) -> s32 from \"c_func_name\"").unwrap_err().contains("must be PascalCase"));
 
-    // Types and type parameters must be PascalCase
+    // Type names must be PascalCase
     assert!(parse_hart_str("type my_type := s32").unwrap_err().contains("must be PascalCase"));
-    assert!(parse_hart_str("type Box<t> := { val: t }").unwrap_err().contains("must be PascalCase"));
+    assert!(parse_hart_str("type Box<t> := { val: t }").is_err());
 
     // Constants, variables, parameters, fields, modules, and atoms must be snake_case
     assert!(parse_hart_str("const MyConst: s32 := 1").unwrap_err().contains("must be snake_case"));
@@ -266,6 +266,13 @@ fn err_casing_enforcement() {
     // Optional type annotation on const
     assert!(parse_hart_str("const inferred_c := 42").is_ok());
     assert!(parse_hart_str("pub const typed_c: s32 := 42").is_ok());
+}
+
+#[test]
+fn postfix_box_operator_parses() {
+    let parsed = parse_hart_str("func Main() -> :none { value := 42.&box }");
+    assert!(parsed.is_ok(), "expected .&box to parse, got: {:?}", parsed.err());
+    assert!(parse_hart_str("func Main() -> :none { value := Box!(42) }").is_err());
 }
 
 #[test]

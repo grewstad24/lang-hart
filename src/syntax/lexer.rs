@@ -37,6 +37,7 @@ pub enum Token {
     Caret,
     Pipe,
     At,
+    Bang,
     DotDot,
     DotDotDot,
     FatArrow,
@@ -119,6 +120,7 @@ impl fmt::Display for Token {
             Token::At => write!(f, "'@'"),
             Token::Equal => write!(f, "'='"),
             Token::NotEqual => write!(f, "'!='"),
+            Token::Bang => write!(f, "'!'"),
             Token::Less => write!(f, "'<'"),
             Token::LessEqual => write!(f, "'<='"),
             Token::Greater => write!(f, "'>'"),
@@ -354,7 +356,8 @@ impl Lexer {
                         self.position += 2;
                         tokens.push(Token::NotEqual);
                     } else {
-                        return Err("unexpected '!'".to_string());
+                        self.position += 1;
+                        tokens.push(Token::Bang);
                     }
                 }
                 '<' => {

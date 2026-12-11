@@ -5,23 +5,20 @@ func Free(ptr: opaque.&) -> :none from "free"
 
 func TakeMeta(src: SourceLocation, own: SourceLocation) -> :none {}
 
-func AddOne(x: _) -> _ {
-    TakeMeta(@src())
+func AddOne(@ctx, @caller_source_location, x: s32) -> s32 {
+    TakeMeta(@caller_source_location, Src!())
     return x + 1
 }
 
 func Main() -> s32 {
-    @ctx := {
-        ...default_context
-        log_level: { info: :false, warn: :false, error: :false }
-    }
+    @ctx := default_context
     a := AddOne(41)
-    b := AddOne(100 as u64)
+    b := AddOne(100)
 
     mut x := 42
-    sz := @sizeOf(x)
+    sz := SizeOf!(x)
     raw := Malloc(sz)
-    typed := raw.@asTypeOf(x.&mut)
+    typed := raw.AsTypeOf!(x.&mut)
     typed.* := a + (b as s32) + (sz as s32)
     res := typed.*
     Free(raw)

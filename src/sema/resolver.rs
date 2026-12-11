@@ -112,19 +112,6 @@ pub fn expand_type_aliases_with_map(ty: &Type, aliases: &HashMap<String, TypeAli
                     uses_ctx: *uses_ctx,
                 }
             }
-            Type::GenericInstance {
-                name,
-                type_arguments,
-            } => {
-                let new_args = type_arguments
-                    .iter()
-                    .map(|a| expand(a, aliases, visited, indirect))
-                    .collect();
-                Type::GenericInstance {
-                    name: name.clone(),
-                    type_arguments: new_args,
-                }
-            }
             other => other.clone(),
         }
     }

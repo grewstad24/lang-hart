@@ -10,6 +10,35 @@ use crate::syntax::{
 use super::{Binding, BlockContext, Codegen, LocalVar, LoopContext, block_contains_yield};
 
 impl<'ctx> Codegen<'ctx> {
+    pub(super) fn codegen_box_value(&mut self, expression: &Expression) -> Result<Binding<'ctx>, String> {
+        let value = self.codegen_expression(expression)?;
+        let value_type = self.binding_type(&value)?;
+        let value_llvm_type = self.llvm_type(&value_type)?;
+        let function = self.builder.get_insert_block()
+            .and_then(|block| block.get_parent())
+            .ok_or_else(|| ".&box cannot be evaluated outside a function".to_string())?;
+        let storage = self.create_entry_block_alloca(function, value_llvm_type, "boxed.value")?;
+        self.builder.build_store(storage, self.binding_basic_value(&value)?)
+            .map_err(|error| error.to_string())?;
+
+        let raw_pointer_type = self.context.ptr_type(AddressSpace::default());
+        let data_pointer = self.builder.build_pointer_cast(storage, raw_pointer_type, "boxed.data")
+            .map_err(|error| error.to_string())?;
+        let info_pointer = self.type_info_pointer(&value_type)?;
+        let boxed_type = self.llvm_type(&Checker::generic_type())?.into_struct_type();
+        let boxed_value = boxed_type.const_zero();
+        let boxed_value = self.builder.build_insert_value(boxed_value, data_pointer, 0, "boxed.data.field")
+            .map_err(|error| error.to_string())?.into_struct_value();
+        let boxed_value = self.builder.build_insert_value(boxed_value, info_pointer, 1, "boxed.info.field")
+            .map_err(|error| error.to_string())?.into_struct_value();
+
+        Ok(Binding::Struct {
+            ty: Checker::generic_type(),
+            value: boxed_value,
+            storage: None,
+        })
+    }
+
     pub(super) fn codegen_expression(&mut self, expression: &Expression) -> Result<Binding<'ctx>, String> {
         match expression {
             Expression::Spanned { expression, span } => {
@@ -1214,6 +1243,7 @@ impl<'ctx> Codegen<'ctx> {
                 }
             }
             Expression::Dereference(expression) => self.codegen_dereference(expression),
+            Expression::BoxValue(inner) => self.codegen_box_value(inner),
             Expression::SizeOf(inner) => {
                 let binding = self.codegen_expression(inner)?;
                 let ty = self.binding_type(&binding)?;
@@ -2390,37 +2420,49 @@ impl<'ctx> Codegen<'ctx> {
 
         let ty = self.binding_type(&binding)?;
         if self.is_slice_type(&ty)? {
-            let element = self.slice_element_type(&ty)?;
             let slice_struct = self.binding_basic_value(&binding)?.into_struct_value();
             let ptr_val = self
                 .builder
                 .build_extract_value(slice_struct, 0, "sliceptr")
                 .map_err(|e| e.to_string())?
                 .into_pointer_value();
-
-            let elem_llvm_type = self.llvm_type(&element)?;
-
-            let gep = unsafe {
-                self.builder
-                    .build_gep(elem_llvm_type, ptr_val, &[index_i64], "sliceidx")
-                    .map_err(|e| e.to_string())?
+            let info_ptr = self.builder
+                .build_extract_value(slice_struct, 2, "sliceinfo")
+                .map_err(|error| error.to_string())?
+                .into_pointer_value();
+            let info_type = self.type_aliases.get("TypeInfo")
+                .ok_or_else(|| "TypeInfo type is missing from standard library".to_string())?.clone();
+            let info_llvm_type = self.llvm_type(&info_type)?;
+            let info = self.builder.build_load(info_llvm_type, info_ptr, "slice.typeinfo")
+                .map_err(|error| error.to_string())?;
+            let info_struct = info.into_struct_value();
+            let info_fields = match self.resolve_alias_root(&info_type)? {
+                Type::Struct(fields) => fields,
+                _ => return Err("TypeInfo must resolve to a struct".to_string()),
             };
-
-            let loaded = self
-                .builder
-                .build_load(elem_llvm_type, gep, "sliceload")
-                .map_err(|e| e.to_string())?;
-
-            let resolved_elem = self.resolve_alias_root(&element)?;
-            if let Type::Struct(_) = resolved_elem {
-                return Ok(Binding::Struct {
-                    ty: element,
-                    value: loaded.into_struct_value(),
-                    storage: Some(gep),
-                });
-            }
-
-            return self.binding_from_basic_value(&element, loaded);
+            let size_index = info_fields.iter().position(|field| field.name == "size")
+                .ok_or_else(|| "TypeInfo has no size field".to_string())?;
+            let element_size = self.builder.build_extract_value(info_struct, size_index as u32, "slice.element.size")
+                .map_err(|error| error.to_string())?.into_int_value();
+            let byte_offset = self.builder.build_int_mul(index_i64, element_size, "slice.byte.offset")
+                .map_err(|error| error.to_string())?;
+            let base_address = self.builder.build_ptr_to_int(ptr_val, self.ptr_sized_int_type(), "slice.base.address")
+                .map_err(|error| error.to_string())?;
+            let element_address = self.builder.build_int_add(base_address, byte_offset, "slice.element.address")
+                .map_err(|error| error.to_string())?;
+            let element_data = self.builder.build_int_to_ptr(element_address, self.context.ptr_type(AddressSpace::default()), "slice.element.data")
+                .map_err(|error| error.to_string())?;
+            let boxed_type = self.llvm_type(&Checker::generic_type())?.into_struct_type();
+            let boxed_value = boxed_type.get_undef();
+            let boxed_value = self.builder.build_insert_value(boxed_value, element_data, 0, "slice.element.box.data")
+                .map_err(|error| error.to_string())?.into_struct_value();
+            let boxed_value = self.builder.build_insert_value(boxed_value, info_ptr, 1, "slice.element.box.info")
+                .map_err(|error| error.to_string())?.into_struct_value();
+            return Ok(Binding::Struct {
+                ty: Checker::generic_type(),
+                value: boxed_value,
+                storage: None,
+            });
         }
 
         match ty {
@@ -2740,8 +2782,7 @@ impl<'ctx> Codegen<'ctx> {
     pub(super) fn slice_type(&self) -> StructType<'ctx> {
         let ptr_type = self.context.ptr_type(AddressSpace::default());
         let len_type = self.ptr_sized_int_type();
-        self.context
-            .struct_type(&[ptr_type.into(), len_type.into()], false)
+        self.context.struct_type(&[ptr_type.into(), len_type.into(), ptr_type.into()], false)
     }
 
     pub(super) fn codegen_string_literal(&mut self, value: &[u8]) -> Result<Binding<'ctx>, String> {
@@ -2764,13 +2805,13 @@ impl<'ctx> Codegen<'ctx> {
         global.set_initializer(&initializer);
         global.set_constant(true);
 
-        let slice_llvm_type = self.slice_type();
+        let string_type = self.llvm_type(&Checker::string_type())?.into_struct_type();
         let ptr = global.as_pointer_value();
         let len = self
             .ptr_sized_int_type()
             .const_int(value.len() as u64, false);
 
-        let slice_val = slice_llvm_type.const_named_struct(&[ptr.into(), len.into()]);
+        let slice_val = string_type.const_named_struct(&[ptr.into(), len.into()]);
 
         Ok(Binding::Struct {
             ty: Checker::string_type(),

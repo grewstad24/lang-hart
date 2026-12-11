@@ -44,11 +44,8 @@
 
 ; Types
 (primitive_type) @type.builtin
-(inferred_type) @type.builtin
 (type_identifier) @type
 (qualified_type_identifier) @type
-(type_parameters
-  (type_identifier) @type.parameter)
 
 ; Variables & Identifiers (default fallback first)
 (identifier) @variable
@@ -105,8 +102,8 @@
   function: (function_identifier) @function.call)
 
 ; Intrinsics & Builtins
-"@sizeOf" @function.macro
-"@asTypeOf" @function.macro
+"SizeOf!" @function.macro
+"AsTypeOf!" @function.macro
 (src_expression) @function.macro
 (context_expression) @variable.builtin
 (caller_source_location_expression) @variable.builtin
@@ -134,6 +131,7 @@
   "*"
   "&"
   "&mut"
+  "&box"
   "|"
   "+"
   "-"
@@ -156,12 +154,6 @@
   "{"
   "}"
 ] @punctuation.bracket
-
-(type_arguments
-  ["<" ">"] @punctuation.bracket)
-
-(type_parameters
-  ["<" ">"] @punctuation.bracket)
 
 [
   ","

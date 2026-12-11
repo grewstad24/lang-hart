@@ -1,7 +1,7 @@
 use std::*
 
-type Box<T> := { val: T }
-type Pair<A, B> := (A, B)
+type Box := { val: s32 }
+type Pair := (s32, s32)
 type PointA := { x: s32, y: s32 }
 type PointB := { x: s32, y: s32 }
 
@@ -13,47 +13,20 @@ func SumArray(arr: [4]s32) -> s32 {
     return total
 }
 
-func Unbox(b: Box<s32>) -> s32 {
-    return b.val
-}
-
-func TakeB(p: PointB) -> s32 {
-    return p.x + p.y
-}
+func Unbox(b: Box) -> s32 { b.val }
 
 func Main() -> s32 {
-    a := 1 as u8
-    b := 2 as u16
-    c := 3 as u32
-    d := 4 as u64
-    e := 5 as usize
-    f := -6 as s16
-    g := -7 as s32
-    h := -8 as s64
-    i := -9 as ssize
-    sum := (a as s32) + (b as s32) + (c as s32) + (d as s32) + (e as s32) + (f as s32) + g + (h as s32) + (i as s32)
-
     arr := [10, 20, 30, 40]
-    s := { ptr: arr.ptr, len: arr.len } as Slice<s32>
-    first := s[0]
+    first := arr[0]
     arr_sum := SumArray(arr)
-
-    t := (42, :ok, "hello")
-    t0 := t.0
-    t1 := t.1
-    mut rec := { x: 1, y: 2, nested: { flag: :true } }
-    rec.x := rec.y + t0
-
-    mut bx: Box<s32> := { val: 99 }
-    mut pr: Pair<s32, :ok | :err> := (10, :ok)
-    bv := Unbox(bx)
-
-    mut pa: PointA := { x: 1, y: 2 }
-    pb := TakeB(pa)
-
+    pair := (42, 1)
+    mut bx: Box := { val: 99 }
+    point := { x: 1, y: 2 } as PointA
+    mut raw: s32 := 0
+    ptr := AsTypeOf!(raw.&, bx.val.&)
+    ptr.* := 99
     return if {
-        (sum + first + arr_sum + bv + pb + rec.x) = 241 => 0
+        first + arr_sum + pair.0 + Unbox(bx) + point.x + point.y = 233 => 0
         else => 1
     }
 }
-

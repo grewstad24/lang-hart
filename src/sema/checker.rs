@@ -371,9 +371,6 @@ impl<'a> Checker<'a> {
         self.current_file_path = file.file_path.clone();
 
         for alias in &mut file.type_aliases {
-            if alias.is_meta {
-                continue;
-            }
             let mut visited = HashSet::from([alias.name.clone()]);
             alias.target = self
                 .resolve_type_inner(&alias.target, &mut visited, false)
@@ -448,10 +445,15 @@ impl<'a> Checker<'a> {
                     },
                 );
             }
+            let resolved_ctx_ty = if self.scope.lookup_type_alias("Context").is_some() {
+                Type::Alias("Context".to_string())
+            } else {
+                Self::context_type()
+            };
             self.local_scopes.last_mut().unwrap().insert(
                 "@ctx".to_string(),
                 BindingInfo {
-                    ty: Self::context_type(),
+                    ty: resolved_ctx_ty,
                     is_mutable: true,
                     is_initialized: sig.uses_ctx,
                     may_point_to_stack: false,
@@ -754,6 +756,7 @@ impl<'a> Checker<'a> {
 
     fn expr_may_point_to_stack(&self, expr: &Expression) -> bool {
         match unspanned_expression(expr) {
+            Expression::BoxValue(_) => true,
             Expression::AddressOf { expression, .. } => {
                 match unspanned_expression(expression.as_ref()) {
                     Expression::Identifier(name) => self.lookup_binding(name).is_some(),
@@ -2259,7 +2262,7 @@ impl<'a> Checker<'a> {
                 }
 
                 if let Expression::Identifier(name) = crate::syntax::unspanned_expression(target) {
-                    if name == "@asTypeOf" && arguments.len() == 2 {
+                    if name == "AsTypeOf!" && arguments.len() == 2 {
                         let target_expr = arguments.pop().unwrap();
                         let src_expr = arguments.pop().unwrap();
                         *expression = Expression::AsTypeOf {
@@ -2268,7 +2271,7 @@ impl<'a> Checker<'a> {
                         };
                         return self.type_of_expression(expression);
                     }
-                    if name == "@sizeOf" && arguments.len() == 1 {
+                    if name == "SizeOf!" && arguments.len() == 1 {
                         let src_expr = arguments.pop().unwrap();
                         *expression = Expression::SizeOf(Box::new(src_expr));
                         return self.type_of_expression(expression);
@@ -2407,7 +2410,7 @@ impl<'a> Checker<'a> {
                 let raw_expr_type = self.type_of_expression(expression)?;
                 let expr_type = self.resolve_type(&raw_expr_type)?;
 
-                if field == "@sizeOf" {
+                if field == "SizeOf!" {
                     let has_field = match &expr_type {
                         Type::Struct(fields) => fields.iter().any(|f| f.name == *field),
                         Type::Pointer { element, .. } => {
@@ -2544,6 +2547,11 @@ impl<'a> Checker<'a> {
                     element: Box::new(target_ty),
                     is_mut: *is_mut,
                 })
+            }
+
+            Expression::BoxValue(inner) => {
+                let _ = self.type_of_expression(inner)?;
+                Ok(Self::generic_type())
             }
 
             Expression::SizeOf(inner) => {

@@ -127,6 +127,7 @@ pub struct Codegen<'ctx> {
     pub(super) exported_globals: HashMap<String, HashMap<String, GlobalVar<'ctx>>>,
     pub(super) current_symbol_origins: HashMap<String, (Option<String>, String)>,
     pub(super) type_aliases: HashMap<String, Type>,
+    pub(super) type_info_globals: HashMap<String, PointerValue<'ctx>>,
     pub(super) current_function_return_type: Option<Type>,
     pub(super) loop_stack: Vec<LoopContext<'ctx>>,
     pub(super) block_stack: Vec<BlockContext<'ctx>>,
@@ -167,6 +168,7 @@ impl<'ctx> Codegen<'ctx> {
             exported_globals: HashMap::new(),
             current_symbol_origins: HashMap::new(),
             type_aliases: HashMap::new(),
+            type_info_globals: HashMap::new(),
             current_function_return_type: None,
             loop_stack: Vec::new(),
             block_stack: Vec::new(),
@@ -297,6 +299,15 @@ impl<'ctx> Codegen<'ctx> {
                     return Ok(true);
                 }
             }
+            if fields.len() == 3 && fields[0].name == "ptr" && fields[1].name == "len" && fields[2].name == "info" {
+                let f0 = self.resolve_alias_root(&fields[0].ty)?;
+                let f1 = self.resolve_alias_root(&fields[1].ty)?;
+                let f2 = self.resolve_alias_root(&fields[2].ty)?;
+                if matches!(f0, Type::Pointer { element, .. } if **element == Type::Opaque)
+                    && matches!(f1, Type::USize) && matches!(f2, Type::Pointer { .. }) {
+                    return Ok(true);
+                }
+            }
         }
         Ok(false)
     }
@@ -304,16 +315,16 @@ impl<'ctx> Codegen<'ctx> {
     pub(super) fn slice_element_type(&self, ty: &Type) -> Result<Type, String> {
         let resolved = self.resolve_alias_root(ty)?;
         if let Type::Struct(fields) = resolved {
+            if fields.len() == 3 && fields[0].name == "ptr" && fields[2].name == "info" {
+                let f0 = self.resolve_alias_root(&fields[0].ty)?;
+                if matches!(f0, Type::Pointer { element, .. } if **element == Type::Opaque) {
+                    return Ok(Checker::generic_type());
+                }
+            }
             if fields.len() == 2 && fields[0].name == "ptr" {
                 let f0 = self.resolve_alias_root(&fields[0].ty)?;
                 if let Type::Pointer { element, .. } = f0 {
-                    let elem = (**element).clone();
-                    if matches!(elem, Type::SelfType) {
-                        if let Some(st) = &self.cast_self_target {
-                            return Ok(st.clone());
-                        }
-                    }
-                    return Ok(elem);
+                    return Ok((**element).clone());
                 }
             }
         }
@@ -554,7 +565,7 @@ impl<'ctx> Codegen<'ctx> {
             StructFieldType {
                 name: "ptr".to_string(),
                 ty: Type::Pointer {
-                    element: Box::new(elem_ty),
+                    element: Box::new(Type::Opaque),
                     is_mut: false,
                 },
             },
@@ -562,20 +573,35 @@ impl<'ctx> Codegen<'ctx> {
                 name: "len".to_string(),
                 ty: Type::USize,
             },
+            StructFieldType {
+                name: "info".to_string(),
+                ty: Type::Pointer {
+                    element: Box::new(Type::Alias("TypeInfo".to_string())),
+                    is_mut: false,
+                },
+            },
         ]);
         let slice_llvm_ty = self.slice_type();
         let len_val = self.ptr_sized_int_type().const_int(size as u64, false);
+        let opaque_ptr_ty = self.context.ptr_type(AddressSpace::default());
+        let data_ptr = self.builder.build_pointer_cast(first_elem_ptr, opaque_ptr_ty, "slice_erased_ptr")
+            .map_err(|error| error.to_string())?;
+        let info_ptr = self.type_info_pointer(&elem_ty)?;
 
         let mut slice_val = slice_llvm_ty.get_undef();
         slice_val = self
             .builder
-            .build_insert_value(slice_val, first_elem_ptr, 0, "slice_ptr")
+            .build_insert_value(slice_val, data_ptr, 0, "slice_ptr")
             .map_err(|e| e.to_string())?
             .into_struct_value();
         slice_val = self
             .builder
             .build_insert_value(slice_val, len_val, 1, "slice_len")
             .map_err(|e| e.to_string())?
+            .into_struct_value();
+        slice_val = self.builder
+            .build_insert_value(slice_val, info_ptr, 2, "slice_info")
+            .map_err(|error| error.to_string())?
             .into_struct_value();
 
         Ok(Binding::Struct {
@@ -869,6 +895,7 @@ impl<'ctx> Codegen<'ctx> {
             self.codegen_main(main_def)?;
         }
 
+        self.emit_type_info_table();
         Ok(self.module)
     }
 

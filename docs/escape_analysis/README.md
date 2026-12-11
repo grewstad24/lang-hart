@@ -8,7 +8,7 @@ An expression is marked `may_point_to_stack` when it originates from:
 - Taking the address of a local variable (`x.&` or `x.&mut`) or `@ctx` (`@ctx.&`, `@ctx.&mut`).
 - Indexing or member-accessing a local aggregate (`arr[i].&`, `s.field.&`).
 - Dereferencing-and-re-addressing a stack pointer (`p.*.&`).
-- Propagating through local bindings (`alias := local.&`), reassignments (`mut p := heap_ptr; p := local.&`), casts (`local.& as *opaque`), `@asTypeOf`, blocks, `if`/`match` arms, tuples, structs, or unions.
+- Propagating through local bindings (`alias := local.&`), reassignments (`mut p := heap_ptr; p := local.&`), casts (`local.& as *opaque`), `AsTypeOf!`, blocks, `if`/`match` arms, tuples, structs, or unions.
 
 ## Forbidden Escapes
 

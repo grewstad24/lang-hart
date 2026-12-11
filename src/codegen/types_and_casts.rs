@@ -1,12 +1,240 @@
 use std::collections::HashSet;
 use inkwell::types::{BasicType, BasicTypeEnum};
-use inkwell::values::{BasicValueEnum, IntValue};
+use inkwell::values::{BasicValueEnum, IntValue, PointerValue};
 use inkwell::{AddressSpace, IntPredicate};
 use crate::sema::Checker;
 use crate::syntax::Type;
 use super::{Binding, Codegen};
 
 impl<'ctx> Codegen<'ctx> {
+    fn normalize_type_for_info(&self, ty: &Type, visited: &mut HashSet<String>) -> Result<Type, String> {
+        match ty {
+            Type::Alias(name) => {
+                if !visited.insert(name.clone()) {
+                    return Err(format!("recursive type alias '{}' reached TypeInfo generation", name));
+                }
+                let target = self.type_aliases.get(name)
+                    .ok_or_else(|| format!("unknown type alias '{}' in TypeInfo generation", name))?;
+                let normalized = self.normalize_type_for_info(target, visited)?;
+                visited.remove(name);
+                Ok(normalized)
+            }
+            Type::Pointer { element, is_mut } => Ok(Type::Pointer {
+                element: Box::new(self.normalize_type_for_info(element, visited)?),
+                is_mut: *is_mut,
+            }),
+            Type::Array { element, size } => Ok(Type::Array {
+                element: Box::new(self.normalize_type_for_info(element, visited)?),
+                size: *size,
+            }),
+            Type::Struct(fields) => Ok(Type::Struct(fields.iter().map(|field| {
+                Ok(crate::syntax::StructFieldType {
+                    name: field.name.clone(),
+                    ty: self.normalize_type_for_info(&field.ty, visited)?,
+                })
+            }).collect::<Result<Vec<_>, String>>()?)),
+            Type::Tuple(elements) => Ok(Type::Tuple(elements.iter().map(|element| self.normalize_type_for_info(element, visited)).collect::<Result<Vec<_>, _>>()?)),
+            Type::Union(variants) => Ok(Type::Union(variants.iter().map(|variant| self.normalize_type_for_info(variant, visited)).collect::<Result<Vec<_>, _>>()?)),
+            Type::Function { parameters, return_type, is_variadic, uses_ctx } => Ok(Type::Function {
+                parameters: parameters.iter().map(|parameter| self.normalize_type_for_info(parameter, visited)).collect::<Result<Vec<_>, _>>()?,
+                return_type: Box::new(self.normalize_type_for_info(return_type, visited)?),
+                is_variadic: *is_variadic,
+                uses_ctx: *uses_ctx,
+            }),
+            other => Ok(other.clone()),
+        }
+    }
+
+    fn type_info_name(&self, ty: &Type) -> String {
+        Checker::canonical_type_key(ty)
+            .chars()
+            .map(|character| if character.is_ascii_alphanumeric() { character } else { '_' })
+            .collect()
+    }
+
+    fn constant_string(&mut self, bytes: &[u8]) -> Result<BasicValueEnum<'ctx>, String> {
+        let i8_type = self.context.i8_type();
+        let array_type = i8_type.array_type(bytes.len() as u32);
+        let global_name = format!(".hart.typeinfo.str.{}", self.string_counter);
+        self.string_counter += 1;
+        let global = self.module.add_global(array_type, Some(AddressSpace::default()), &global_name);
+        let byte_values = bytes.iter().map(|byte| i8_type.const_int(*byte as u64, false)).collect::<Vec<_>>();
+        global.set_initializer(&i8_type.const_array(&byte_values));
+        global.set_constant(true);
+
+        let string_type = self.type_aliases.get("String")
+            .ok_or_else(|| "String type is missing from the standard library".to_string())?;
+        let string_llvm_type = self.llvm_type(string_type)?.into_struct_type();
+        let string_value = string_llvm_type.const_named_struct(&[
+            global.as_pointer_value().into(),
+            self.ptr_sized_int_type().const_int(bytes.len() as u64, false).into(),
+        ]);
+        Ok(string_value.into())
+    }
+
+    fn constant_symbol(&self, union_type: &Type, symbol: &str) -> Result<BasicValueEnum<'ctx>, String> {
+        let resolved = self.resolve_alias_root(union_type)?;
+        let Type::Union(variants) = resolved else {
+            return Err(format!("expected a union type for symbol :{}", symbol));
+        };
+        let tag = variants.iter().position(|variant| matches!(variant, Type::Symbol(name) if name == symbol))
+            .ok_or_else(|| format!("union type does not contain symbol :{}", symbol))?;
+        let payload = self.union_payload_storage_type(variants)?;
+        let payload_zero = match payload {
+            BasicTypeEnum::ArrayType(array) => array.const_zero().into(),
+            BasicTypeEnum::IntType(integer) => integer.const_zero().into(),
+            _ => return Err("unsupported union payload storage type".to_string()),
+        };
+        let llvm_union_type = self.llvm_type(union_type)?.into_struct_type();
+        Ok(llvm_union_type.const_named_struct(&[
+            self.context.i8_type().const_int(tag as u64, false).into(),
+            payload_zero,
+        ]).into())
+    }
+
+    fn constant_bool(&self, union_type: &Type, value: bool) -> Result<BasicValueEnum<'ctx>, String> {
+        self.constant_symbol(union_type, if value { "true" } else { "false" })
+    }
+
+    pub(super) fn emit_type_info_table(&mut self) {
+        if self.type_info_globals.is_empty() || self.module.get_global("hart.typeinfo.table").is_some() {
+            return;
+        }
+        let mut entries = self.type_info_globals.iter().collect::<Vec<_>>();
+        entries.sort_by(|left, right| left.0.cmp(right.0));
+        let pointer_type = self.context.ptr_type(AddressSpace::default());
+        let pointers = entries.iter().map(|(_, pointer)| **pointer).collect::<Vec<_>>();
+        let table_type = pointer_type.array_type(pointers.len() as u32);
+        let table = self.module.add_global(table_type, Some(AddressSpace::default()), "hart.typeinfo.table");
+        table.set_linkage(inkwell::module::Linkage::Internal);
+        table.set_constant(true);
+        table.set_initializer(&pointer_type.const_array(&pointers));
+
+        let count = self.module.add_global(self.ptr_sized_int_type(), Some(AddressSpace::default()), "hart.typeinfo.count");
+        count.set_linkage(inkwell::module::Linkage::Internal);
+        count.set_constant(true);
+        count.set_initializer(&self.ptr_sized_int_type().const_int(pointers.len() as u64, false));
+    }
+
+    pub(super) fn type_info_pointer(&mut self, ty: &Type) -> Result<PointerValue<'ctx>, String> {
+        let resolved = self.normalize_type_for_info(ty, &mut HashSet::new())?;
+        let key = Checker::canonical_type_key(&resolved);
+        if let Some(pointer) = self.type_info_globals.get(&key) {
+            return Ok(*pointer);
+        }
+
+        let info_ty = self.type_aliases.get("TypeInfo")
+            .ok_or_else(|| "TypeInfo type is missing from the standard library".to_string())?
+            .clone();
+        let info_llvm_ty = self.llvm_type(&info_ty)?.into_struct_type();
+        let global_name = format!("hart.typeinfo.{}", self.type_info_name(&resolved));
+        let global = self.module.add_global(info_llvm_ty, Some(AddressSpace::default()), &global_name);
+        global.set_linkage(inkwell::module::Linkage::Internal);
+        global.set_initializer(&info_llvm_ty.const_zero());
+        let pointer = global.as_pointer_value();
+        self.type_info_globals.insert(key, pointer);
+
+        let (kind, is_signed, is_mut, len, element_type, named_fields):
+            (&str, bool, bool, usize, Option<Type>, Vec<(String, Type)>) = match &resolved {
+                Type::Opaque => ("opaque", false, false, 0, None, Vec::new()),
+                Type::Never => ("never", false, false, 0, None, Vec::new()),
+                Type::S8 | Type::S16 | Type::S32 | Type::S64 | Type::SSize => ("int", true, false, 0, None, Vec::new()),
+                Type::U8 | Type::U16 | Type::U32 | Type::U64 | Type::USize => ("int", false, 0 != 0, 0, None, Vec::new()),
+                Type::Symbol(_) => ("symbol", false, false, 0, None, Vec::new()),
+                Type::Pointer { element, is_mut } => ("pointer", false, *is_mut, 0, Some((**element).clone()), Vec::new()),
+                Type::Array { element, size } => ("array", false, false, *size, Some((**element).clone()), Vec::new()),
+                Type::Struct(fields) if self.is_string_type(&resolved)? => ("string", false, false, 0, None, Vec::new()),
+                Type::Struct(fields) => ("struct", false, false, fields.len(), None, fields.iter().map(|field| (field.name.clone(), field.ty.clone())).collect()),
+                Type::Tuple(elements) => ("tuple", false, false, elements.len(), None, elements.iter().enumerate().map(|(index, ty)| (index.to_string(), ty.clone())).collect()),
+                Type::Union(variants) if variants.len() == 2 && variants.iter().all(|variant| matches!(variant, Type::Symbol(name) if name == "true" || name == "false")) => ("bool", false, false, 0, None, Vec::new()),
+                Type::Union(variants) => ("union", false, false, variants.len(), None, variants.iter().enumerate().map(|(index, ty)| (index.to_string(), ty.clone())).collect()),
+                Type::Function { parameters, .. } => ("func", false, false, parameters.len(), None, Vec::new()),
+                Type::Alias(_) | Type::Inferred | Type::SelfType => return Err("unresolved type in TypeInfo generation".to_string()),
+            };
+
+        let name_value = self.constant_string(format!("{}", resolved).as_bytes())?;
+        let size = self.llvm_type_size(&resolved)?;
+        let align = self.llvm_type_align(&resolved)?;
+        let type_info_fields = match self.resolve_alias_root(&info_ty)? {
+            Type::Struct(fields) => fields.clone(),
+            _ => return Err("TypeInfo must resolve to a struct".to_string()),
+        };
+        let llvm_fields = type_info_fields.iter().map(|field| self.llvm_type(&field.ty)).collect::<Result<Vec<_>, _>>()?;
+        let llvm_info_ty = self.context.struct_type(&llvm_fields, false);
+
+        let null_ptr = self.context.ptr_type(AddressSpace::default()).const_null();
+        let mut field_values = Vec::new();
+        for (index, (field_name, field_type)) in named_fields.iter().enumerate() {
+            let field_name_value = self.constant_string(field_name.as_bytes())?;
+            let field_info_type = self.type_aliases.get("FieldInfo")
+                .ok_or_else(|| "FieldInfo type is missing from the standard library".to_string())?.clone();
+            let field_info_llvm = self.llvm_type(&field_info_type)?.into_struct_type();
+            let field_fields = match self.resolve_alias_root(&field_info_type)? {
+                Type::Struct(fields) => fields.clone(),
+                _ => return Err("FieldInfo must resolve to a struct".to_string()),
+            };
+            let offset = match &resolved {
+                Type::Struct(_) | Type::Tuple(_) => {
+                    let llvm_aggregate = self.llvm_type(&resolved)?.into_struct_type();
+                    self.target_data.offset_of_element(&llvm_aggregate, index as u32).unwrap_or(0)
+                }
+                _ => 0,
+            };
+            let field_type_info = self.type_info_pointer(field_type)?;
+            let mut field_value = Vec::with_capacity(field_fields.len());
+            for field in &field_fields {
+                field_value.push(match field.name.as_str() {
+                    "name" => field_name_value,
+                    "offset" => self.ptr_sized_int_type().const_int(offset, false).into(),
+                    "info" => field_type_info.into(),
+                    _ => return Err(format!("unknown FieldInfo field '{}'", field.name)),
+                });
+            }
+            field_values.push(field_info_llvm.const_named_struct(&field_value));
+        }
+        let fields_pointer = if field_values.is_empty() {
+            null_ptr
+        } else {
+            let field_info_type = self.type_aliases.get("FieldInfo")
+                .ok_or_else(|| "FieldInfo type is missing from the standard library".to_string())?.clone();
+            let field_info_llvm = self.llvm_type(&field_info_type)?.into_struct_type();
+            let fields_array_type = field_info_llvm.array_type(field_values.len() as u32);
+            let fields_global = self.module.add_global(
+                fields_array_type,
+                Some(AddressSpace::default()),
+                &format!("hart.typeinfo.fields.{}", self.type_info_name(&resolved)),
+            );
+            fields_global.set_linkage(inkwell::module::Linkage::Internal);
+            fields_global.set_initializer(&field_info_llvm.const_array(&field_values));
+            unsafe {
+                fields_global.as_pointer_value().const_gep(
+                    fields_array_type,
+                    &[self.ptr_sized_int_type().const_zero(), self.ptr_sized_int_type().const_zero()],
+                )
+            }
+        };
+
+        let mut field_values = Vec::with_capacity(type_info_fields.len());
+        for field in &type_info_fields {
+            let value: BasicValueEnum<'ctx> = match field.name.as_str() {
+                "kind" => self.constant_symbol(&field.ty, kind)?,
+                "name" => name_value,
+                "size" => self.ptr_sized_int_type().const_int(size, false).into(),
+                "align" => self.ptr_sized_int_type().const_int(align, false).into(),
+                "is_signed" => self.constant_bool(&field.ty, is_signed)?,
+                "is_mut" => self.constant_bool(&field.ty, is_mut)?,
+                "len" => self.ptr_sized_int_type().const_int(len as u64, false).into(),
+                "element" => if let Some(element) = &element_type { self.type_info_pointer(element)?.into() } else { null_ptr.into() },
+                "fields" => fields_pointer.into(),
+                "field_count" => self.ptr_sized_int_type().const_int(named_fields.len() as u64, false).into(),
+                _ => return Err(format!("unknown TypeInfo field '{}'", field.name)),
+            };
+            field_values.push(value);
+        }
+        global.set_initializer(&llvm_info_ty.const_named_struct(&field_values));
+        Ok(pointer)
+    }
+
     pub(super) fn coerce_to_type(
         &mut self,
         binding: Binding<'ctx>,
@@ -793,9 +1021,6 @@ impl<'ctx> Codegen<'ctx> {
     ) -> Result<Binding<'ctx>, String> {
         match ty {
             Type::Never | Type::Inferred | Type::SelfType => Err("never type has no basic value".to_string()),
-            Type::GenericInstance { name, .. } => {
-                Err(format!("unconcretized generic type '{}' reached codegen", name))
-            }
             Type::Alias(_) => self.binding_from_basic_value(self.resolve_alias_root(ty)?, value),
             Type::Symbol(name) => Ok(Binding::Symbol {
                 name: name.clone(),
@@ -980,9 +1205,6 @@ impl<'ctx> Codegen<'ctx> {
         match ty {
             Type::Never => Err("never type is not a basic type in LLVM".to_string()),
             Type::Inferred | Type::SelfType => Err("inferred type reached codegen".to_string()),
-            Type::GenericInstance { name, .. } => {
-                Err(format!("unconcretized generic type '{}' reached codegen", name))
-            }
             Type::Alias(_) => self.llvm_type(self.resolve_alias_root(ty)?),
             Type::Symbol(_) => Ok(self.context.struct_type(&[], false).into()),
             Type::S16 | Type::U16 => Ok(self.context.i16_type().into()),
@@ -1027,9 +1249,6 @@ impl<'ctx> Codegen<'ctx> {
     pub(super) fn zero_value(&self, ty: &Type) -> Result<BasicValueEnum<'ctx>, String> {
         match ty {
             Type::Never | Type::Inferred | Type::SelfType => Err("never has no zero value".to_string()),
-            Type::GenericInstance { name, .. } => {
-                Err(format!("unconcretized generic type '{}' reached codegen", name))
-            }
             Type::Alias(_) => self.zero_value(self.resolve_alias_root(ty)?),
             Type::Symbol(_) => Ok(self.context.struct_type(&[], false).const_zero().into()),
             Type::S16 | Type::U16 => Ok(self.context.i16_type().const_zero().into()),

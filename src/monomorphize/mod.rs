@@ -211,8 +211,11 @@ pub fn substitute_expression(expr: &mut Expression, substitutions: &HashMap<Stri
             substitute_expression(left, substitutions);
             substitute_expression(right, substitutions);
         }
-        Expression::Call { target, arguments } => {
+        Expression::Call { target, type_arguments, arguments } => {
             substitute_expression(target, substitutions);
+            for ta in type_arguments {
+                *ta = substitute_type(ta, substitutions);
+            }
             for arg in arguments {
                 substitute_expression(arg, substitutions);
             }
@@ -408,7 +411,7 @@ fn scan_and_rewrite_expression(
         Expression::Spanned { expression, .. } => {
             scan_and_rewrite_expression(expression, scope, generated, changed)?;
         }
-        Expression::Call { target, arguments } => {
+        Expression::Call { target, type_arguments, arguments } => {
             if let Expression::Member { expression: receiver, field } = target.as_mut() {
                 if is_function_in_scope(field, scope, &HashMap::<String, ()>::new())
                     && !receiver_has_field(receiver, field, &HashMap::new(), scope, generated)
@@ -419,6 +422,7 @@ fn scan_and_rewrite_expression(
                     new_args.append(arguments);
                     *expr = Expression::Call {
                         target: Box::new(Expression::Identifier(field_name)),
+                        type_arguments: type_arguments.clone(),
                         arguments: new_args,
                     };
                     *changed = true;
@@ -433,7 +437,7 @@ fn scan_and_rewrite_expression(
             scan_and_rewrite_expression(target, scope, generated, changed)?;
 
             if let Expression::Identifier(name) = crate::syntax::unspanned_expression(target) {
-                if name == "@asTypeOf" && arguments.len() == 2 {
+                if name == "AsTypeOf!" && arguments.len() == 2 {
                     let target_expr = arguments.pop().unwrap();
                     let src_expr = arguments.pop().unwrap();
                     *expr = Expression::AsTypeOf {
@@ -443,7 +447,7 @@ fn scan_and_rewrite_expression(
                     *changed = true;
                     return scan_and_rewrite_expression(expr, scope, generated, changed);
                 }
-                if name == "@sizeOf" && arguments.len() == 1 {
+                if name == "SizeOf!" && arguments.len() == 1 {
                     let src_expr = arguments.pop().unwrap();
                     *expr = Expression::SizeOf(Box::new(src_expr));
                     *changed = true;
@@ -797,8 +801,11 @@ fn concretize_expression(
             concretize_expression(left, templates, generated, changed)?;
             concretize_expression(right, templates, generated, changed)?;
         }
-        Expression::Call { target, arguments } => {
+        Expression::Call { target, type_arguments, arguments } => {
             concretize_expression(target, templates, generated, changed)?;
+            for ta in type_arguments {
+                concretize_type(ta, templates, generated, changed)?;
+            }
             for arg in arguments {
                 concretize_expression(arg, templates, generated, changed)?;
             }

@@ -1,11 +1,11 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use crate::sema::ModuleScope;
 use crate::syntax::{Definition, Expression, LogicalModule, StructFieldInit, Type};
 use super::{
-    GeneratedSpecialization, infer_expr_type_with_generated, infer_function_return_type,
+    GeneratedSpecialization, infer_expr_type_with_generated,
     is_function_in_scope, mangle_type, receiver_has_field, resolve_type_alias_deep,
-    rewrite_target_identifier, sanitize_identifier, type_matches_pattern, unify_types_to_sum_type,
-    unwrap_identifier_name,
+    rewrite_target_identifier, sanitize_identifier, substitute_expression, substitute_type,
+    type_matches_pattern, unify_types_to_sum_type, unwrap_identifier_name,
 };
 
 pub fn unwrap_returns(expr: &mut Expression) {
@@ -163,7 +163,7 @@ fn scan_and_monomorphize_def(
             }
             *local_types = orig_locals;
         }
-        Expression::Call { target, arguments } => {
+        Expression::Call { target, type_arguments, arguments } => {
             if let Expression::Member { expression: receiver, field } = target.as_mut() {
                 if is_function_in_scope(field, scope, def_templates)
                     && !receiver_has_field(receiver, field, local_types, scope, generated)
@@ -174,6 +174,7 @@ fn scan_and_monomorphize_def(
                     new_args.append(arguments);
                     *expr = Expression::Call {
                         target: Box::new(Expression::Identifier(field_name)),
+                        type_arguments: type_arguments.clone(),
                         arguments: new_args,
                     };
                     *changed = true;
@@ -187,7 +188,7 @@ fn scan_and_monomorphize_def(
             scan_and_monomorphize_def(target, scope, def_templates, local_types, generated, changed)?;
 
             if let Expression::Identifier(name) = crate::syntax::unspanned_expression(target) {
-                if name == "@asTypeOf" && arguments.len() == 2 {
+                if name == "AsTypeOf!" && arguments.len() == 2 {
                     let target_expr = arguments.pop().unwrap();
                     let src_expr = arguments.pop().unwrap();
                     *expr = Expression::AsTypeOf {
@@ -197,7 +198,7 @@ fn scan_and_monomorphize_def(
                     *changed = true;
                     return scan_and_monomorphize_def(expr, scope, def_templates, local_types, generated, changed);
                 }
-                if name == "@sizeOf" && arguments.len() == 1 {
+                if name == "SizeOf!" && arguments.len() == 1 {
                     let src_expr = arguments.pop().unwrap();
                     *expr = Expression::SizeOf(Box::new(src_expr));
                     *changed = true;
@@ -273,20 +274,21 @@ fn scan_and_monomorphize_def(
                         ));
                     }
 
-                    let mut arg_types = Vec::with_capacity(arguments.len());
-                    for (param, arg) in sig.parameters.iter().zip(arguments.iter()) {
-                        if param.ty != Type::Inferred {
-                            arg_types.push(param.ty.clone());
-                        } else {
-                            let ty = infer_expr_type_with_generated(arg, local_types, scope, generated).unwrap_or(Type::Inferred);
-                            if ty == Type::Inferred {
-                                return Err(format!("cannot infer argument type for '{}'", fn_name));
-                            }
-                            arg_types.push(ty.clone());
-                        }
+                    if type_arguments.len() != template.type_parameters.len() {
+                        return Err(format!(
+                            "generic function '{}' expects {} type arguments, found {}",
+                            fn_name,
+                            template.type_parameters.len(),
+                            type_arguments.len()
+                        ));
                     }
 
-                    let mangled_suffix = arg_types
+                    let mut substitutions = HashMap::new();
+                    for (tp, ta) in template.type_parameters.iter().zip(type_arguments.iter()) {
+                        substitutions.insert(tp.clone(), ta.clone());
+                    }
+
+                    let mangled_suffix = type_arguments
                         .iter()
                         .map(mangle_type)
                         .collect::<Vec<_>>()
@@ -300,25 +302,19 @@ fn scan_and_monomorphize_def(
                     if !already_exists {
                         let mut specialized_def = template.clone();
                         specialized_def.name = mangled_name.clone();
+                        specialized_def.type_parameters = Vec::new();
                         specialized_def.is_polymorphic = false;
-
-                        let mut param_types_map = HashMap::new();
-                        if let Some(spec_sig) = &mut specialized_def.signature {
-                            for (p, arg_ty) in spec_sig.parameters.iter_mut().zip(arg_types.iter()) {
-                                if p.ty == Type::Inferred && *arg_ty != Type::Inferred {
-                                    p.ty = arg_ty.clone();
-                                }
-                                param_types_map.insert(p.name.clone(), p.ty.clone());
-                            }
+                        if !substitutions.is_empty() {
+                            substitute_expression(&mut specialized_def.value, &substitutions);
                         }
 
                         if let Some(spec_sig) = &mut specialized_def.signature {
-                            if *spec_sig.return_type == Type::Inferred {
-                                let ret_ty = infer_function_return_type(&specialized_def.value, &param_types_map, scope, generated, &mut HashSet::new(), 0)
-                                    .unwrap_or(Type::Symbol("none".to_string()));
-                                if ret_ty != Type::Never {
-                                    spec_sig.return_type = Box::new(ret_ty);
+                            if !substitutions.is_empty() {
+                                for p in &mut spec_sig.parameters {
+                                    p.ty = substitute_type(&p.ty, &substitutions);
                                 }
+                                *spec_sig.return_type =
+                                    substitute_type(&spec_sig.return_type, &substitutions);
                             }
                         }
 
@@ -330,7 +326,10 @@ fn scan_and_monomorphize_def(
                     }
 
                     rewrite_target_identifier(target, mangled_name);
+                    type_arguments.clear();
                     *changed = true;
+                } else if !type_arguments.is_empty() {
+                    return Err(format!("function '{}' does not take type arguments", fn_name));
                 }
             }
         }

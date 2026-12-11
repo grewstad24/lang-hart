@@ -135,10 +135,6 @@ pub enum Type {
     SSize,
     Symbol(String),
     Alias(String),
-    GenericInstance {
-        name: String,
-        type_arguments: Vec<Type>,
-    },
     Struct(Vec<StructFieldType>),
     Tuple(Vec<Type>),
     Inferred,
@@ -219,16 +215,6 @@ impl fmt::Display for Type {
                 } else {
                     write!(f, "{}", name)
                 }
-            }
-            Type::GenericInstance { name, type_arguments } => {
-                write!(f, "{}<", name)?;
-                for (i, arg) in type_arguments.iter().enumerate() {
-                    if i > 0 {
-                        write!(f, ", ")?;
-                    }
-                    write!(f, "{}", arg)?;
-                }
-                write!(f, ">")
             }
             Type::Struct(fields) => {
                 write!(f, "{{ ")?;
@@ -440,12 +426,13 @@ impl fmt::Display for Expression {
                     write!(f, "for {}", iterable)
                 }
             }
-            Expression::SizeOf(expr) => write!(f, "@sizeOf {}", expr),
-            Expression::AsTypeOf { expression, target } => write!(f, "@asTypeOf({}, {})", expression, target),
+            Expression::SizeOf(expr) => write!(f, "SizeOf!({})", expr),
+            Expression::BoxValue(expr) => write!(f, "{}.{}box", expr, '&'),
+            Expression::AsTypeOf { expression, target } => write!(f, "AsTypeOf!({}, {})", expression, target),
             Expression::Slice(expr) => write!(f, "({} as Slice)", expr),
             Expression::Context => write!(f, "@ctx"),
             Expression::CallerSourceLocation => write!(f, "@caller_source_location"),
-            Expression::Src { .. } => write!(f, "@src()"),
+            Expression::Src { .. } => write!(f, "Src!()"),
         }
     }
 }
@@ -606,6 +593,7 @@ pub enum Expression {
         expression: Box<Expression>,
         target: Box<Expression>,
     },
+    BoxValue(Box<Expression>),
     SizeOf(Box<Expression>),
     Slice(Box<Expression>),
     Context,
@@ -616,10 +604,10 @@ pub enum Expression {
 pub fn is_intrinsic_function(name: &str) -> bool {
     matches!(
         name,
-        "@asTypeOf"
-            | "@sizeOf"
+        "AsTypeOf!"
+            | "SizeOf!"
             | "@caller_source_location"
-            | "@src"
+            | "Src!"
     )
 }
 
@@ -693,8 +681,6 @@ pub struct TypeAlias {
     pub name: String,
     pub target: Type,
     pub span: Span,
-    pub is_meta: bool,
-    pub type_parameters: Vec<String>,
     pub is_pub: bool,
 }
 

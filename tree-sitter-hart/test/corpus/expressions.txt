@@ -12,12 +12,13 @@ func Test() -> :none {
     mut s := {
         key: "val"
     }
-    mut sz := @SizeOf s
+    mut sz := SizeOf! s
     mut p := alloc(42)
     p.* := 42
     vec.*.arr.ptr := 42
     mut ptr := p.&
     mut postfix_mut := p.&mut
+    mut boxed := p.&box
     mut el := arr[0]
     mut casted := el as s64
     mut u := "\u{2714}"
@@ -94,6 +95,10 @@ func Test() -> :none {
           expression: (identifier)))
       (mut_declaration
         name: (identifier)
+        value: (boxing_expression
+          expression: (identifier)))
+      (mut_declaration
+        name: (identifier)
         value: (index_expression
           expression: (identifier)
           index: (integer_literal)))
@@ -117,8 +122,8 @@ func Test() -> :none {
 Intrinsic Expressions
 =====================
 
-func Log(@ctx, @caller_source_location, msg: _) -> :none {
-    src := @Src()
+func Log(@ctx, @caller_source_location, msg: Box) -> :none {
+    src := Src!()
     loc := @caller_source_location
     @ctx.printer(msg)
 }
@@ -133,7 +138,7 @@ func Log(@ctx, @caller_source_location, msg: _) -> :none {
       (caller_source_location_expression)
       (parameter
         name: (identifier)
-        type: (inferred_type)))
+        type: (type_identifier)))
     return_type: (symbol_literal)
     body: (block
       (assignment_expression

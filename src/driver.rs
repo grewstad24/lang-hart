@@ -440,6 +440,7 @@ fn canonicalize_expression(expr: &Expression, checker: &Checker) -> Result<Expre
                 arms: resolved_arms,
             })
         }
+        Expression::BoxValue(expr) => Ok(Expression::BoxValue(Box::new(canonicalize_expression(expr, checker)?))),
         Expression::SizeOf(expr) => Ok(Expression::SizeOf(Box::new(canonicalize_expression(expr, checker)?))),
         Expression::AsTypeOf { expression, target } => Ok(Expression::AsTypeOf {
             expression: Box::new(canonicalize_expression(expression, checker)?),
@@ -457,14 +458,14 @@ fn canonicalize_expression(expr: &Expression, checker: &Checker) -> Result<Expre
 
 pub fn check_project(project_dir: &Path) -> Result<(), String> {
     let mut search_dirs = Vec::new();
+    let local_std = PathBuf::from("std");
+    if local_std.is_dir() {
+        search_dirs.push(local_std);
+    }
     if let Some(hart_home) = get_hart_home_dir() {
-        if hart_home.is_dir() {
+        if hart_home.is_dir() && !search_dirs.iter().any(|dir| dir == &hart_home) {
             search_dirs.push(hart_home);
         }
-    }
-    let local_std = PathBuf::from("std");
-    if local_std.is_dir() && !search_dirs.iter().any(|d| d.join("std").is_dir() || d == &local_std) {
-        search_dirs.push(local_std);
     }
     search_dirs.push(project_dir.to_path_buf());
 
@@ -474,11 +475,7 @@ pub fn check_project(project_dir: &Path) -> Result<(), String> {
     }
 
     let resolver = ModuleResolver::new();
-    let mut module_scopes = resolver.resolve_modules(&modules)?;
-
-    crate::monomorphize::specialise_def_functions(&mut modules, &mut module_scopes)?;
-    crate::monomorphize::monomorphize_modules(&mut modules, &mut module_scopes)?;
-    crate::monomorphize::concretize_meta_types(&mut modules, &mut module_scopes)?;
+    let module_scopes = resolver.resolve_modules(&modules)?;
 
     let mut global_resolved_definitions: HashMap<String, Type> = HashMap::new();
     for _ in 0..10 {
@@ -526,14 +523,14 @@ pub fn compile_project_to(project_dir: &Path, output_dir: &Path) -> Result<PathB
     let total_start = Instant::now();
 
     let mut search_dirs = Vec::new();
+    let local_std = PathBuf::from("std");
+    if local_std.is_dir() {
+        search_dirs.push(local_std);
+    }
     if let Some(hart_home) = get_hart_home_dir() {
-        if hart_home.is_dir() {
+        if hart_home.is_dir() && !search_dirs.iter().any(|dir| dir == &hart_home) {
             search_dirs.push(hart_home);
         }
-    }
-    let local_std = PathBuf::from("std");
-    if local_std.is_dir() && !search_dirs.iter().any(|d| d.join("std").is_dir() || d == &local_std) {
-        search_dirs.push(local_std);
     }
     search_dirs.push(project_dir.to_path_buf());
 
@@ -551,23 +548,20 @@ pub fn compile_project_to(project_dir: &Path, output_dir: &Path) -> Result<PathB
     println!("  [2/6] Resolve module scopes      ({})", format_duration(step_start.elapsed()));
 
     let step_start = Instant::now();
-    crate::monomorphize::specialise_def_functions(&mut modules, &mut module_scopes)?;
-    crate::monomorphize::monomorphize_modules(&mut modules, &mut module_scopes)?;
-    crate::monomorphize::concretize_meta_types(&mut modules, &mut module_scopes)?;
 
     for _ in 0..3 {
         let mut shared_canonical_targets: HashMap<(String, String), Type> = HashMap::new();
         for (module, scope) in modules.iter().zip(module_scopes.iter()) {
             let checker = Checker::new(scope);
             for (name, prov) in &scope.type_aliases {
-                if !prov.item.is_meta && (module.source_files.iter().any(|f| f.file_path == prov.originating_file) || !module.uses.is_empty()) {
+                if module.source_files.iter().any(|f| f.file_path == prov.originating_file) || !module.uses.is_empty() {
                     if let Ok(target) = canonicalize_type(&prov.item.target, &checker) {
                         shared_canonical_targets.entry((prov.originating_file.clone(), name.clone())).or_insert(target);
                     }
                 }
             }
             for (name, prov) in &scope.home_type_aliases {
-                if !prov.item.is_meta && (module.source_files.iter().any(|f| f.file_path == prov.originating_file) || !module.uses.is_empty()) {
+                if module.source_files.iter().any(|f| f.file_path == prov.originating_file) || !module.uses.is_empty() {
                     if let Ok(target) = canonicalize_type(&prov.item.target, &checker) {
                         shared_canonical_targets.entry((prov.originating_file.clone(), name.clone())).or_insert(target);
                     }
@@ -575,10 +569,8 @@ pub fn compile_project_to(project_dir: &Path, output_dir: &Path) -> Result<PathB
             }
             for file in &module.source_files {
                 for alias in &file.type_aliases {
-                    if !alias.is_meta {
-                        if let Ok(target) = canonicalize_type(&alias.target, &checker) {
-                            shared_canonical_targets.entry((file.file_path.clone(), alias.name.clone())).or_insert(target);
-                        }
+                    if let Ok(target) = canonicalize_type(&alias.target, &checker) {
+                        shared_canonical_targets.entry((file.file_path.clone(), alias.name.clone())).or_insert(target);
                     }
                 }
             }
@@ -684,9 +676,6 @@ pub fn compile_project_to(project_dir: &Path, output_dir: &Path) -> Result<PathB
 
         for file in &module.source_files {
             for alias in &file.type_aliases {
-                if alias.is_meta {
-                    continue;
-                }
                 let mut resolved_alias = alias.clone();
                 if let Ok(target) = canonicalize_type(&alias.target, &checker) {
                     resolved_alias.target = target;
@@ -717,7 +706,7 @@ pub fn compile_project_to(project_dir: &Path, output_dir: &Path) -> Result<PathB
                     if let Some(sig) = &resolved_sig {
                         if sig.parameters.len() > 1 {
                             return Err(format!(
-                                "{}: error: entry point 'Main' accepts either no arguments or a single argument typed 'Slice<String>'",
+                                "{}: error: entry point 'Main' accepts either no arguments or a single argument typed 'StringSlice'",
                                 file.file_path
                             ));
                         }
@@ -729,7 +718,7 @@ pub fn compile_project_to(project_dir: &Path, output_dir: &Path) -> Result<PathB
                                     .unwrap_or(false);
                             if !is_slice_of_string {
                                 return Err(format!(
-                                    "{}: error: entry point 'Main' parameter must be typed 'Slice<String>', found {}",
+                                    "{}: error: entry point 'Main' parameter must be typed 'StringSlice', found {}",
                                     file.file_path, param.ty
                                 ));
                             }

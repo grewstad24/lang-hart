@@ -25,6 +25,9 @@ module.exports = grammar({
 
   conflicts: $ => [
     [$._non_assignment_expression, $.struct_field_init],
+    [$.type_identifier, $.identifier],
+    [$._type, $._literal],
+    [$.tuple_type, $.tuple_literal],
   ],
 
   rules: {
@@ -73,16 +76,8 @@ module.exports = grammar({
       optional('pub'),
       'type',
       field('name', $.type_identifier),
-      optional(field('type_parameters', $.type_parameters)),
       ':=',
       field('type', $._type)
-    ),
-
-    type_parameters: $ => seq(
-      '<',
-      commaSep1($.type_identifier),
-      optional(','),
-      '>'
     ),
 
     // Functions
@@ -92,7 +87,7 @@ module.exports = grammar({
       field('name', alias($.identifier, $.function_identifier)),
       field('parameters', $.parameter_list),
       '->',
-      field('return_type', choice($._type, $.inferred_type)),
+      field('return_type', $._type),
       field('body', $.block)
     ),
 
@@ -117,17 +112,14 @@ module.exports = grammar({
     parameter: $ => seq(
       field('name', $.identifier),
       ':',
-      field('type', choice($._type, $.inferred_type))
+      field('type', $._type)
     ),
-
-    inferred_type: $ => '_',
 
     variadic_parameter: $ => '...',
 
     // Types
     _type: $ => choice(
       $.primitive_type,
-      $.generic_type,
       $.qualified_type_identifier,
       $.type_identifier,
       $.pointer_type,
@@ -155,22 +147,10 @@ module.exports = grammar({
       optional(seq('->', field('return_type', $._type)))
     ),
 
-    generic_type: $ => prec(PREC.PRIMARY, seq(
-      field('name', choice($.qualified_type_identifier, $.type_identifier)),
-      field('type_arguments', $.type_arguments)
-    )),
-
     qualified_type_identifier: $ => prec(PREC.PRIMARY, seq(
       $.type_identifier,
       repeat1(seq('::', $.type_identifier))
     )),
-
-    type_arguments: $ => seq(
-      '<',
-      commaSep1($._type),
-      optional(','),
-      '>'
-    ),
 
     primitive_type: $ => choice(
       's16', 's32', 's64',
@@ -183,7 +163,7 @@ module.exports = grammar({
 
     pointer_type: $ => prec(PREC.POSTFIX, seq(
       $._type,
-      choice(seq('.', '&mut'), seq('.', '&'))
+      choice(seq('.', '&mut'), seq('.', '&box'), seq('.', '&'))
     )),
 
     array_type: $ => prec(PREC.UNARY, seq(
@@ -247,6 +227,8 @@ module.exports = grammar({
       $.field_expression,
       $.dereference_expression,
       $.address_of_expression,
+      $.boxing_expression,
+      $.boxing_expression,
       $.index_expression,
       $.if_expression,
       $.match_expression,
@@ -318,7 +300,7 @@ module.exports = grammar({
     field_expression: $ => prec(PREC.POSTFIX, seq(
       field('expression', $._expression),
       '.',
-      field('field', choice($.identifier, $.integer_literal, '@sizeOf', '@asTypeOf'))
+      field('field', choice($.identifier, $.integer_literal, 'SizeOf!', 'AsTypeOf!'))
     )),
 
     dereference_expression: $ => prec(PREC.POSTFIX, seq(
@@ -330,6 +312,17 @@ module.exports = grammar({
     address_of_expression: $ => prec(PREC.POSTFIX, seq(
       field('expression', $._expression),
       choice(seq('.', '&mut'), seq('.', '&'))
+    )),
+
+    boxing_expression: $ => prec(PREC.POSTFIX, seq(
+      field('expression', $._expression),
+      '.',
+      '&box'
+    )),
+
+    boxing_expression: $ => prec(PREC.POSTFIX, seq(
+      field('expression', $._expression),
+      '.', '&', 'box'
     )),
 
     index_expression: $ => prec(PREC.POSTFIX, seq(
@@ -351,7 +344,7 @@ module.exports = grammar({
     method_call_expression: $ => prec(PREC.CALL + 1, seq(
       field('receiver', $._expression),
       '.',
-      field('method', alias(choice($.identifier, '@sizeOf', '@asTypeOf'), $.function_identifier)),
+      field('method', alias(choice($.identifier, 'SizeOf!', 'AsTypeOf!'), $.function_identifier)),
       field('arguments', $.argument_list)
     )),
 
@@ -450,12 +443,12 @@ module.exports = grammar({
     )),
 
     sizeof_expression: $ => prec(PREC.PRIMARY, seq(
-      '@sizeOf',
+      'SizeOf!',
       field('value', $._expression)
     )),
 
     astypeof_expression: $ => prec(PREC.PRIMARY, seq(
-      '@asTypeOf',
+      'AsTypeOf!',
       '(',
       field('expression', $._expression),
       ',',
@@ -467,7 +460,7 @@ module.exports = grammar({
 
     caller_source_location_expression: $ => prec(PREC.PRIMARY, '@caller_source_location'),
 
-    src_expression: $ => prec(PREC.PRIMARY, seq('@src', '(', ')')),
+    src_expression: $ => prec(PREC.PRIMARY, seq('Src!', '(', ')')),
 
     parenthesized_expression: $ => prec(PREC.PRIMARY, seq(
       '(',

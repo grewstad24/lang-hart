@@ -61,14 +61,14 @@ pub func Write(fd: s32, buf: u8.&, len: u64) -> s64 from "write"
 Types
 ==================
 
-pub type String := Slice <u8>
+pub type String := Slice
 type Integer := s32 | s64 | u32 | u64
 type Node := {
     val: s32,
     next: Node.&
 }.&
-type ResizeableArray<T> := {
-    arr: T.&,
+type ResizeableArray := {
+    arr: opaque.&,
     len: usize
 }
 
@@ -77,10 +77,7 @@ type ResizeableArray<T> := {
 (source_file
   (type_definition
     name: (type_identifier)
-    type: (generic_type
-      name: (type_identifier)
-      type_arguments: (type_arguments
-        (primitive_type))))
+    type: (type_identifier))
   (type_definition
     name: (type_identifier)
     type: (union_type
@@ -103,13 +100,11 @@ type ResizeableArray<T> := {
             (type_identifier))))))
   (type_definition
     name: (type_identifier)
-    type_parameters: (type_parameters
-      (type_identifier))
     type: (struct_type
       (struct_field_type
         name: (identifier)
         type: (pointer_type
-          (type_identifier)))
+          (primitive_type)))
       (struct_field_type
         name: (identifier)
         type: (primitive_type)))))
@@ -120,7 +115,7 @@ pub const declarations, generic defs, and mutable pointers
 
 pub const max_size: usize := 1024
 const default_limit := 10
-pub func Resize(vec: _, len: _) -> _ {
+pub func Resize(vec: opaque.&, len: usize) -> opaque.& {
     Realloc(vec, len)
 }
 func Identity(x: u8.&mut) -> u8.& {
@@ -142,11 +137,13 @@ func Identity(x: u8.&mut) -> u8.& {
     parameters: (parameter_list
       (parameter
         name: (identifier)
-        type: (inferred_type))
+        type: (pointer_type
+          (primitive_type)))
       (parameter
         name: (identifier)
-        type: (inferred_type)))
-    return_type: (inferred_type)
+        type: (primitive_type)))
+    return_type: (pointer_type
+      (primitive_type))
     body: (block
       (call_expression
         function: (function_identifier)

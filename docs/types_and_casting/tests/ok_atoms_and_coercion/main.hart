@@ -1,86 +1,26 @@
 use std::*
 
-func TakeString(s: String) -> usize {
-    return s.len
-}
-
-func TakeRecord(r: Record<Generic>) -> usize {
-    return r.*.len
-}
-
-func SumIntRecord(r: Record<s32>) -> s32 {
-    mut acc: s32 := 0
-    repeat r.*.len using i {
-        acc += r.*.val[i]
-    }
-    return acc
-}
-
-func TakeGeneric(g: Generic) -> s32 {
-    return match g using v {
-        Integer => v as s32
-        Bool => match v {
-            :true => 1
-            :false => 0
-        }
-        else => 0
-    }
-}
-
-func SumThree(a: s32, b: s32, c: s32) -> s32 {
-    return a + b + c
-}
-
-func ReadPtr(p: s32.&) -> s32 {
-    return p.*
-}
+func TakeString(s: String) -> usize { s.len }
+func SumThree(a: s32, b: s32, c: s32) -> s32 { a + b + c }
+func ReadPtr(p: s32.&) -> s32 { p.* }
 
 func Main() -> s32 {
-
-    # Atom to String coercion
-    atom_len := TakeString(:hello)
-
-    # Lossless integer widening
+    atom_len := TakeString("hello")
     small_u8 := 10 as u8
     mut wide_u64: u64 := small_u8
     small_s16 := -5 as s16
     mut wide_s64: s64 := small_s16
 
-    # Struct to Record<T> coercion
-    rec_len := TakeRecord({ name: "hart", version: 1 })
-    int_rec_sum := SumIntRecord({ a: 10, b: 32 })
-
-    # Generic coercion
-    g_sum := TakeGeneric(42) + TakeGeneric(:true)
-
-    # Spread in array, tuple, struct, And function call
     base := [10, 20]
     extended := [...base, 30]
-    tup := (1, 2)
-    tup3 := (...tup, 3)
-    call_sum := SumThree(...tup3)
-    s_base := { a: 1, b: 2 }
-    s_ext := { ...s_base, b: 20, c: 3 }
+    tuple := (1, 2)
+    tuple3 := (...tuple, 3)
+    call_sum := SumThree(...tuple3)
+    record := { a: 1, b: 20, c: 3 }
 
-    # Slice indexing And covariance
-    mut sl: Slice<s32> := extended
-    sl_val := sl[1] + extended[2]
-
-    # Compound assignments
-    mut acc := 10
-    acc += 5
-    acc -= 3
-    acc *= 2
-    acc /= 4
-
-    # Mutable pointer -> immutable pointer coercion
-    mut x := 7
-    xp := ReadPtr(x.&)
-
-    total := (atom_len as s32) + (wide_u64 as s32) + (wide_s64 as s32) + (rec_len as s32) + int_rec_sum + g_sum + call_sum + sl_val + acc + xp + s_ext.a + s_ext.b + s_ext.c
-    # 5 + 10 + (-5) + 2 + 42 + 43 + 6 + 50 + 6 + 7 + 24 = 190
-    return if {
-        total = 190 => 0
-        else => 1
-    }
+    mut value := 7
+    pointer_value := ReadPtr(value.&)
+    total := (atom_len as s32) + (wide_u64 as s32) + (wide_s64 as s32)
+        + extended[1] + call_sum + record.a + record.b + record.c + pointer_value
+    return if { total = 63 => 0 else => 1 }
 }

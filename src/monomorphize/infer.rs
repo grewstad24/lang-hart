@@ -557,7 +557,7 @@ fn infer_expr_type_internal(
             }
         }
         Expression::Member { expression, field } => {
-            if field == "@sizeOf" && !receiver_has_field(expression, field, local_types, scope, generated) {
+            if field == "SizeOf!" && !receiver_has_field(expression, field, local_types, scope, generated) {
                 return Some(Type::USize);
             }
             if let Some(expr_ty) = infer_expr_type_internal(expression, local_types, scope, generated, visiting, depth + 1) {
@@ -823,7 +823,7 @@ fn infer_expr_type_internal(
                 }
             }
         }
-        Expression::Call { target, arguments } => {
+        Expression::Call { target, arguments, .. } => {
             if matches!(crate::syntax::unspanned_expression(target), Expression::Member { .. }) {
                 if let Some(target_ty) = infer_expr_type_internal(target, local_types, scope, generated, visiting, depth + 1) {
                     let resolved = resolve_type_alias_deep(&target_ty, scope);
@@ -840,10 +840,10 @@ fn infer_expr_type_internal(
                 }
             });
             if let Some(fn_name) = fn_name_opt {
-                if fn_name == "@asTypeOf" && !arguments.is_empty() {
+                if fn_name == "AsTypeOf!" && !arguments.is_empty() {
                     return infer_expr_type_internal(arguments.last().unwrap(), local_types, scope, generated, visiting, depth + 1);
                 }
-                if fn_name == "@sizeOf" {
+                if fn_name == "SizeOf!" {
                     return Some(Type::USize);
                 }
                 if let Some(g) = generated.iter().rev().find(|g| g.specialized_def.name == fn_name) {
