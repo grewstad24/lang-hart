@@ -1,32 +1,32 @@
 use std::*
 
-type Box := { val: s32 }
-type Pair := (s32, s32)
-type PointA := { x: s32, y: s32 }
-type PointB := { x: s32, y: s32 }
+type Box { val s32 }
+type Pair (s32, s32)
+type PointA { x s32, y s32 }
+type PointB { x s32, y s32 }
 
-func SumArray(arr: [4]s32) -> s32 {
-    mut total := 0
+fun SumArray (arr [4]s32) s32 {
+    mut total = 0
     repeat arr.len using i {
-        total := total + arr[i]
+        total = total + arr[i]
     }
     return total
 }
 
-func Unbox(b: Box) -> s32 { b.val }
+fun Unbox (b Box) s32 { b.val }
 
-func Main() -> s32 {
-    arr := [10, 20, 30, 40]
-    first := arr[0]
-    arr_sum := SumArray(arr)
-    pair := (42, 1)
-    mut bx: Box := { val: 99 }
-    point := { x: 1, y: 2 } as PointA
-    mut raw: s32 := 0
-    ptr := AsTypeOf!(raw.&, bx.val.&)
-    ptr.* := 99
+fun Main () s32 {
+    arr = [10, 20, 30, 40]
+    first = arr[0]
+    arr_sum = SumArray(arr)
+    pair = .(42, 1)
+    mut bx = .{ val = 99 } as Box
+    point = .{ x = 1, y = 2 } as PointA
+    mut raw = 0 as s32
+    ptr = AsTypeOf!(raw.&mut , bx.val.&mut)
+    ptr.* = 99
     return if {
-        first + arr_sum + pair.0 + Unbox(bx) + point.x + point.y = 233 => 0
+        (first + arr_sum + pair.0 + Unbox(bx) + point.x + point.y) == 254 => 0
         else => 1
     }
 }

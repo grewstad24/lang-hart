@@ -11,7 +11,9 @@
 ] @keyword.import
 
 ; Declaration Keywords
-"func" @keyword.function
+"fun" @keyword.function
+(function_type
+  "fun" @type)
 "from" @keyword.function
 "type" @keyword.type
 "const" @keyword.storage
@@ -41,6 +43,7 @@
 ] @keyword.return
 
 "as" @keyword.operator
+"or" @keyword.operator
 
 ; Types
 (primitive_type) @type.builtin
@@ -88,11 +91,8 @@
 ; Functions (definitions, calls, method-style UFCS calls)
 (function_identifier) @function
 
-(function_definition
-  name: (function_identifier) @function.definition)
-
-(extern_function_declaration
-  name: (function_identifier) @function.definition)
+(function_declaration
+  name: (identifier) @function.definition)
 
 (call_expression
   function: (field_expression
@@ -104,13 +104,12 @@
 ; Intrinsics & Builtins
 "SizeOf!" @function.macro
 "AsTypeOf!" @function.macro
+"TypeInfo!" @function.macro
 (src_expression) @function.macro
-(context_expression) @variable.builtin
-(caller_source_location_expression) @variable.builtin
+(captured_identifier) @variable.builtin
 
 ; Literals
 (integer_literal) @number
-(symbol_literal) @string.special.symbol
 (string_literal) @string
 (escape_sequence) @string.escape
 
@@ -119,20 +118,19 @@
 
 ; Operators
 [
-  ":="
+  "="
+  "=="
   "+="
   "-="
   "*="
   "/="
+  "...="
   ":"
-  "->"
   "=>"
   "."
   "*"
   "&"
   "&mut"
-  "&box"
-  "|"
   "+"
   "-"
   "/"
@@ -168,3 +166,13 @@
 (mod_declaration name: (module_path) @module)
 (use_directive path: (module_path) @module)
 (use_directive alias: (identifier) @module)
+
+(symbol_literal) @string.special.symbol
+(symbol_literal
+  ":" @string.special.symbol
+  (identifier) @string.special.symbol)
+
+(symbol_type) @type
+(symbol_type
+  ":" @type
+  (identifier) @type)

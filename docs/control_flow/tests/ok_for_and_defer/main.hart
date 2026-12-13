@@ -1,44 +1,44 @@
 use std::*
 
-func TestDeferReturn(out: s32.&mut) -> s32 {
-    defer out.* := out.* * 2
-    defer out.* := out.* + 10
+fun TestDeferReturn (out s32.&mut) s32 {
+    defer out.* = out.* * 2
+    defer out.* = out.* + 10
     # LIFO: first +10, then *2
     return 1
 }
 
-func Main() -> s32 {
-    arr := [1, 2, 3, 4, 5]
-    mut sum := 0
+fun Main () s32 {
+    arr = [1, 2, 3, 4, 5]
+    mut sum = 0
     for item in arr {
         if {
-            item = 2 => continue
-            item = 5 => break
+            item == 2 => continue
+            item == 5 => break
             else => sum += item
         }
     }
-    # 1 + 3 + 4 = 8
+    # 1 + 3 + 4 == 8
 
-    mut count := 0
+    mut count = 0
     for arr {
         count += 1
     }
-    # count = 5
+    # count == 5
 
-    mut trace := 1
+    mut trace = 1
     TestDeferReturn(trace.&mut)
-    # (1 + 10) * 2 = 22
+    # (1 + 10) * 2 == 22
 
-    yielded := {
+    yielded = {
         defer trace += 3
         yield 100
     }
-    # trace = 25, yielded = 100
+    # trace == 25, yielded == 100
 
-    total := sum + count + trace + yielded
-    # 8 + 5 + 25 + 100 = 138
+    total = sum + count + trace + yielded
+    # 8 + 5 + 25 + 100 == 138
     return if {
-        total = 138 => 0
+        total == 138 => 0
         else => 1
     }
 }

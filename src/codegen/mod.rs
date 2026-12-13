@@ -133,9 +133,6 @@ pub struct Codegen<'ctx> {
     pub(super) block_stack: Vec<BlockContext<'ctx>>,
     pub(super) defer_stack: Vec<Vec<Expression>>,
 
-    pub(super) current_context_ptr: Option<PointerValue<'ctx>>,
-    pub(super) context_is_local: bool,
-    pub(super) current_caller_source_location: Option<BasicValueEnum<'ctx>>,
     pub(super) current_span: Option<Span>,
 
     pub(super) string_counter: usize,
@@ -173,9 +170,6 @@ impl<'ctx> Codegen<'ctx> {
             loop_stack: Vec::new(),
             block_stack: Vec::new(),
             defer_stack: Vec::new(),
-            current_context_ptr: None,
-            context_is_local: false,
-            current_caller_source_location: None,
             current_span: None,
             string_counter: 0,
             branch_counter: 0,
@@ -199,37 +193,6 @@ impl<'ctx> Codegen<'ctx> {
             None => builder.position_at_end(entry),
         }
         builder.build_alloca(llvm_ty, name).map_err(|e| e.to_string())
-    }
-
-    pub(super) fn ensure_context_is_local(&mut self) -> Result<PointerValue<'ctx>, String> {
-        let current_ptr = self
-            .current_context_ptr
-            .ok_or_else(|| "missing @ctx".to_string())?;
-        if self.context_is_local {
-            return Ok(current_ptr);
-        }
-
-        let ctx_ty = Checker::context_type();
-        let llvm_ctx_ty = self.llvm_type(&ctx_ty)?;
-        let current_fn = self
-            .builder
-            .get_insert_block()
-            .and_then(|bb| bb.get_parent())
-            .ok_or_else(|| "cannot locate current function for COW context".to_string())?;
-        let local_alloca =
-            self.create_entry_block_alloca(current_fn, llvm_ctx_ty, "__cow_ctx_storage")?;
-
-        let loaded = self
-            .builder
-            .build_load(llvm_ctx_ty, current_ptr, "cow_ctx_load")
-            .map_err(|e| e.to_string())?;
-        self.builder
-            .build_store(local_alloca, loaded)
-            .map_err(|e| e.to_string())?;
-
-        self.current_context_ptr = Some(local_alloca);
-        self.context_is_local = true;
-        Ok(local_alloca)
     }
 
     pub(super) fn ptr_sized_int_type(&self) -> IntType<'ctx> {
@@ -315,12 +278,6 @@ impl<'ctx> Codegen<'ctx> {
     pub(super) fn slice_element_type(&self, ty: &Type) -> Result<Type, String> {
         let resolved = self.resolve_alias_root(ty)?;
         if let Type::Struct(fields) = resolved {
-            if fields.len() == 3 && fields[0].name == "ptr" && fields[2].name == "info" {
-                let f0 = self.resolve_alias_root(&fields[0].ty)?;
-                if matches!(f0, Type::Pointer { element, .. } if **element == Type::Opaque) {
-                    return Ok(Checker::generic_type());
-                }
-            }
             if fields.len() == 2 && fields[0].name == "ptr" {
                 let f0 = self.resolve_alias_root(&fields[0].ty)?;
                 if let Type::Pointer { element, .. } = f0 {
@@ -573,20 +530,12 @@ impl<'ctx> Codegen<'ctx> {
                 name: "len".to_string(),
                 ty: Type::USize,
             },
-            StructFieldType {
-                name: "info".to_string(),
-                ty: Type::Pointer {
-                    element: Box::new(Type::Alias("TypeInfo".to_string())),
-                    is_mut: false,
-                },
-            },
         ]);
         let slice_llvm_ty = self.slice_type();
         let len_val = self.ptr_sized_int_type().const_int(size as u64, false);
         let opaque_ptr_ty = self.context.ptr_type(AddressSpace::default());
         let data_ptr = self.builder.build_pointer_cast(first_elem_ptr, opaque_ptr_ty, "slice_erased_ptr")
             .map_err(|error| error.to_string())?;
-        let info_ptr = self.type_info_pointer(&elem_ty)?;
 
         let mut slice_val = slice_llvm_ty.get_undef();
         slice_val = self
@@ -598,10 +547,6 @@ impl<'ctx> Codegen<'ctx> {
             .builder
             .build_insert_value(slice_val, len_val, 1, "slice_len")
             .map_err(|e| e.to_string())?
-            .into_struct_value();
-        slice_val = self.builder
-            .build_insert_value(slice_val, info_ptr, 2, "slice_info")
-            .map_err(|error| error.to_string())?
             .into_struct_value();
 
         Ok(Binding::Struct {
@@ -927,8 +872,19 @@ impl<'ctx> Codegen<'ctx> {
             }
         }
         if let Some(f) = self.module.get_function(name) {
-            let sig = self.function_signatures.get(name).cloned();
+            let sig = self.function_signatures.get(name).cloned().or_else(|| {
+                self.exported_functions
+                    .values()
+                    .find_map(|m| m.get(name).map(|(_, s)| s.clone()))
+            });
             return Some((f, sig));
+        }
+        if let Some((f, sig)) = self
+            .exported_functions
+            .values()
+            .find_map(|m| m.get(name))
+        {
+            return Some((*f, Some(sig.clone())));
         }
         None
     }
@@ -1209,14 +1165,8 @@ impl<'ctx> Codegen<'ctx> {
     ) -> Result<FunctionType<'ctx>, String> {
         if let Some(sig) = signature {
             let mut param_types = Vec::new();
-            if sig.uses_ctx {
-                param_types.push(BasicMetadataTypeEnum::from(
-                    self.context.ptr_type(AddressSpace::default()),
-                ));
-            }
-            if sig.uses_caller_location {
-                let loc_ty = Checker::source_location_type();
-                param_types.push(BasicMetadataTypeEnum::from(self.llvm_type(&loc_ty)?));
+            for capture in &sig.captured {
+                param_types.push(BasicMetadataTypeEnum::from(self.llvm_type(&capture.ty)?));
             }
             for p in &sig.parameters {
                 let llvm_ty = match self.llvm_type(&p.ty) {
@@ -1271,49 +1221,38 @@ impl<'ctx> Codegen<'ctx> {
         let previous_stack_ptrs = std::mem::take(&mut self.scope_stack_ptrs);
         let previous_defers = std::mem::take(&mut self.defer_stack);
         self.defer_stack.push(Vec::new());
-        let previous_context_ptr = self.current_context_ptr;
-        let previous_context_is_local = self.context_is_local;
-        let previous_caller_source_location = self.current_caller_source_location;
         let previous_return_type = self.current_function_return_type.take();
         if let Some(sig) = signature {
             self.current_function_return_type = Some((*sig.return_type).clone());
         }
         let stack_ptr = self.enter_scope()?;
 
-        let uses_ctx = signature.map(|s| s.uses_ctx).unwrap_or(false);
-        let uses_caller_location = signature.map(|s| s.uses_caller_location).unwrap_or(false);
         let mut param_idx = 0u32;
 
-        if uses_ctx {
-            let ctx_param = llvm_function
-                .get_nth_param(param_idx)
-                .ok_or_else(|| format!("missing '@ctx' parameter in '{}'", name))?
-                .into_pointer_value();
-            self.current_context_ptr = Some(ctx_param);
-            self.context_is_local = false;
-            param_idx += 1;
-        } else {
-            let ctx_ty = Checker::context_type();
-            let llvm_ctx_ty = self.llvm_type(&ctx_ty)?;
-            let ctx_alloca = self
-                .builder
-                .build_alloca(llvm_ctx_ty, "__ctx_storage")
-                .map_err(|e| e.to_string())?;
-            self.current_context_ptr = Some(ctx_alloca);
-            self.context_is_local = true;
-        }
-
-        if uses_caller_location {
-            let loc_param = llvm_function
-                .get_nth_param(param_idx)
-                .ok_or_else(|| format!("missing '@caller_source_location' parameter in '{}'", name))?;
-            self.current_caller_source_location = Some(loc_param);
-            param_idx += 1;
-        } else {
-            self.current_caller_source_location = None;
-        }
-
         if let Some(sig) = signature {
+            for (index, capture) in sig.captured.iter().enumerate() {
+                let llvm_ty = self.llvm_type(&capture.ty)?;
+                let param_val = llvm_function
+                    .get_nth_param(param_idx)
+                    .ok_or_else(|| format!("missing captured parameter {}", index))?;
+                param_idx += 1;
+
+                let alloca = self
+                    .builder
+                    .build_alloca(llvm_ty, &capture.name)
+                    .map_err(|e| e.to_string())?;
+                self.builder
+                    .build_store(alloca, param_val)
+                    .map_err(|e| e.to_string())?;
+                self.local_scopes.last_mut().unwrap().insert(
+                    capture.name.clone(),
+                    LocalVar {
+                        ty: capture.ty.clone(),
+                        alloca,
+                    },
+                );
+            }
+
             for (index, parameter) in sig.parameters.iter().enumerate() {
                 let ty = &parameter.ty;
                 let llvm_ty = self.llvm_type(ty)?;
@@ -1355,18 +1294,33 @@ impl<'ctx> Codegen<'ctx> {
                 Type::Symbol("none".to_string())
             };
 
-            self.run_all_defers()?;
-            self.exit_scope(stack_ptr)?;
+            let needs_terminator = self
+                .builder
+                .get_insert_block()
+                .map_or(false, |bb| bb.get_terminator().is_none());
+            if needs_terminator {
+                self.run_all_defers()?;
+                self.exit_scope(stack_ptr)?;
 
-            if ret_ty == Type::Never {
-                self.builder
-                    .build_unreachable()
-                    .map_err(|e| e.to_string())?;
+                if ret_ty == Type::Never {
+                    self.builder
+                        .build_unreachable()
+                        .map_err(|e| e.to_string())?;
+                } else if self.binding_type(&body_binding)? == Type::Symbol("none".to_string())
+                    && ret_ty != Type::Symbol("none".to_string())
+                {
+                    self.builder
+                        .build_unreachable()
+                        .map_err(|e| e.to_string())?;
+                } else {
+                    let return_val = self.binding_basic_value(&body_binding)?;
+                    self.builder
+                        .build_return(Some(&return_val))
+                        .map_err(|e| e.to_string())?;
+                }
             } else {
-                let return_val = self.binding_basic_value(&body_binding)?;
-                self.builder
-                    .build_return(Some(&return_val))
-                    .map_err(|e| e.to_string())?;
+                self.local_scopes.pop();
+                self.scope_stack_ptrs.pop();
             }
         } else {
             self.local_scopes.pop();
@@ -1377,9 +1331,6 @@ impl<'ctx> Codegen<'ctx> {
         self.local_scopes = previous_scopes;
         self.scope_stack_ptrs = previous_stack_ptrs;
         self.current_function_return_type = previous_return_type;
-        self.current_context_ptr = previous_context_ptr;
-        self.context_is_local = previous_context_is_local;
-        self.current_caller_source_location = previous_caller_source_location;
         Ok(())
     }
 
@@ -1396,18 +1347,6 @@ impl<'ctx> Codegen<'ctx> {
         let previous_stack_ptrs = std::mem::take(&mut self.scope_stack_ptrs);
         let previous_defers = std::mem::take(&mut self.defer_stack);
         self.defer_stack.push(Vec::new());
-        let previous_context_ptr = self.current_context_ptr;
-        let previous_context_is_local = self.context_is_local;
-        let previous_caller_source_location = self.current_caller_source_location;
-        self.current_caller_source_location = None;
-        let ctx_ty = Checker::context_type();
-        let llvm_ctx_ty = self.llvm_type(&ctx_ty)?;
-        let ctx_alloca = self
-            .builder
-            .build_alloca(llvm_ctx_ty, "__ctx_storage")
-            .map_err(|e| e.to_string())?;
-        self.current_context_ptr = Some(ctx_alloca);
-        self.context_is_local = true;
         let previous_return_type = self.current_function_return_type.take();
         if let Some(sig) = &main_def.signature {
             self.current_function_return_type = Some((*sig.return_type).clone());
@@ -1630,9 +1569,6 @@ impl<'ctx> Codegen<'ctx> {
         self.local_scopes = previous_scopes;
         self.scope_stack_ptrs = previous_stack_ptrs;
         self.current_function_return_type = previous_return_type;
-        self.current_context_ptr = previous_context_ptr;
-        self.context_is_local = previous_context_is_local;
-        self.current_caller_source_location = previous_caller_source_location;
         Ok(())
     }
 

@@ -6,119 +6,119 @@ mod mylib::io
 use std::*
 pub use mylib::raw as raw
 
-pub func Add(a: s32, b: s32) -> s32 {
+pub fun Add (a s32, b s32) s32 {
     a + b
 }
 
-pub func Write(fd: s32, buf: u8.&, len: u64) -> s64 from "write"
+pub fun Write (fd s32, buf u8.&, len u64) s64 from "write"
 
 ---
 
 (source_file
   (mod_declaration
-    name: (module_path
+    (module_path
       (identifier)
       (identifier)))
   (use_directive
-    path: (module_path
+    (module_path
       (identifier)))
   (use_directive
-    path: (module_path
+    (module_path
       (identifier)
       (identifier))
-    alias: (identifier))
-  (function_definition
-    name: (function_identifier)
-    parameters: (parameter_list
+    (identifier))
+  (function_declaration
+    (identifier)
+    (parameter_list
       (parameter
-        name: (identifier)
-        type: (primitive_type))
+        (identifier)
+        (primitive_type))
       (parameter
-        name: (identifier)
-        type: (primitive_type)))
-    return_type: (primitive_type)
-    body: (block
+        (identifier)
+        (primitive_type)))
+    (primitive_type)
+    (block
       (binary_expression
-        left: (identifier)
-        right: (identifier))))
-  (extern_function_declaration
-    name: (function_identifier)
-    parameters: (parameter_list
+        (identifier)
+        (identifier))))
+  (function_declaration
+    (identifier)
+    (parameter_list
       (parameter
-        name: (identifier)
-        type: (primitive_type))
+        (identifier)
+        (primitive_type))
       (parameter
-        name: (identifier)
-        type: (pointer_type
+        (identifier)
+        (pointer_type
           (primitive_type)))
       (parameter
-        name: (identifier)
-        type: (primitive_type)))
-    return_type: (primitive_type)
-    link_name: (string_literal)))
+        (identifier)
+        (primitive_type)))
+    (primitive_type)
+    (string_literal)))
 
 ==================
 Types
 ==================
 
-pub type String := Slice
-type Integer := s32 | s64 | u32 | u64
-type Node := {
-    val: s32,
-    next: Node.&
+pub type String Slice
+type Integer s32 or s64 or u32 or u64
+type Node {
+    val s32,
+    next Node.&
 }.&
-type ResizeableArray := {
-    arr: opaque.&,
-    len: usize
+type ResizeableArray {
+    arr opaque.&,
+    len usize
 }
 
 ---
 
 (source_file
   (type_definition
-    name: (type_identifier)
-    type: (type_identifier))
+    (type_identifier)
+    (type_identifier))
   (type_definition
-    name: (type_identifier)
-    type: (union_type
-      left: (union_type
-        left: (union_type
-          left: (primitive_type)
-          right: (primitive_type))
-        right: (primitive_type))
-      right: (primitive_type)))
+    (type_identifier)
+    (union_type
+      (union_type
+        (union_type
+          (primitive_type)
+          (primitive_type))
+        (primitive_type))
+      (primitive_type)))
   (type_definition
-    name: (type_identifier)
-    type: (pointer_type
+    (type_identifier)
+    (pointer_type
       (struct_type
         (struct_field_type
-          name: (identifier)
-          type: (primitive_type))
+          (identifier)
+          (primitive_type))
         (struct_field_type
-          name: (identifier)
-          type: (pointer_type
+          (identifier)
+          (pointer_type
             (type_identifier))))))
   (type_definition
-    name: (type_identifier)
-    type: (struct_type
+    (type_identifier)
+    (struct_type
       (struct_field_type
-        name: (identifier)
-        type: (pointer_type
+        (identifier)
+        (pointer_type
           (primitive_type)))
       (struct_field_type
-        name: (identifier)
-        type: (primitive_type)))))
+        (identifier)
+        (primitive_type)))))
 
 ==================
 pub const declarations, generic defs, and mutable pointers
 ==================
 
-pub const max_size: usize := 1024
-const default_limit := 10
-pub func Resize(vec: opaque.&, len: usize) -> opaque.& {
+pub const max_size usize  1024
+const default_limit 10
+pub fun Resize (vec opaque.&, len usize) opaque.& {
     Realloc(vec, len)
 }
-func Identity(x: u8.&mut) -> u8.& {
+fun Identity (x u8.&mut) u8.& {
     x
 }
 
@@ -126,38 +126,38 @@ func Identity(x: u8.&mut) -> u8.& {
 
 (source_file
   (const_declaration
-    name: (identifier)
-    type: (primitive_type)
-    value: (integer_literal))
+    (identifier)
+    (primitive_type)
+    (integer_literal))
   (const_declaration
-    name: (identifier)
-    value: (integer_literal))
-  (function_definition
-    name: (function_identifier)
-    parameters: (parameter_list
+    (identifier)
+    (integer_literal))
+  (function_declaration
+    (identifier)
+    (parameter_list
       (parameter
-        name: (identifier)
-        type: (pointer_type
+        (identifier)
+        (pointer_type
           (primitive_type)))
       (parameter
-        name: (identifier)
-        type: (primitive_type)))
-    return_type: (pointer_type
+        (identifier)
+        (primitive_type)))
+    (pointer_type
       (primitive_type))
-    body: (block
+    (block
       (call_expression
-        function: (function_identifier)
-        arguments: (argument_list
+        (function_identifier)
+        (argument_list
           (identifier)
           (identifier)))))
-  (function_definition
-    name: (function_identifier)
-    parameters: (parameter_list
+  (function_declaration
+    (identifier)
+    (parameter_list
       (parameter
-        name: (identifier)
-        type: (pointer_type
+        (identifier)
+        (pointer_type
           (primitive_type))))
-    return_type: (pointer_type
+    (pointer_type
       (primitive_type))
-    body: (block
+    (block
       (identifier))))

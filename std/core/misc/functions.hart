@@ -1,47 +1,44 @@
 mod std
 
-pub func Not(b: Bool) -> Bool {
+pub fun Not (b Bool) Bool {
       return match b {
             :true => :false
             :false => :true
       }
 }
 
-pub func And(a: Bool, b: Bool) -> Bool {
+pub fun And (a Bool, b Bool) Bool {
       return match a {
             :true => b
             :false => :false
       }
 }
 
-pub func Or(a: Bool, b: Bool) -> Bool {
+pub fun Or (a Bool, b Bool) Bool {
       return match a {
             :true => :true
             :false => b
       }
 }
 
-pub func Xor(a: Bool, b: Bool) -> Bool {
+pub fun Xor (a Bool, b Bool) Bool {
       return match a {
             :true => Not(b)
             :false => b
       }
 }
 
-pub func Nand(a: Bool, b: Bool) -> Bool { And(a, b).Not() }
+pub fun Nand (a Bool, b Bool) Bool { And(a, b).Not() }
 
-pub func Nor(a: Bool, b: Bool) -> Bool { Or(a, b).Not() }
+pub fun Nor (a Bool, b Bool) Bool { Or(a, b).Not() }
 
-pub func Xnor(a: Bool, b: Bool) -> Bool { Xor(a, b).Not() }
+pub fun Xnor (a Bool, b Bool) Bool { Xor(a, b).Not() }
 
-pub func Implies(a: Bool, b: Bool) -> Bool { Not(a).Or(b) }
+pub fun Implies (a Bool, b Bool) Bool { Not(a).Or(b) }
 
-pub func All(slice: Slice) -> Bool {
+pub fun All (slice Slice[Bool]) Bool {
       repeat slice.len using i {
-            item := slice[i]
-            mut sample: Bool := :false
-            value := AsTypeOf!(item.data, sample.&)
-            match value.* {
+            match slice[i] {
                   :false => return :false
                   :true => :none
             }
@@ -49,12 +46,9 @@ pub func All(slice: Slice) -> Bool {
       return :true
 }
 
-pub func Any(slice: Slice) -> Bool {
+pub fun Any (slice Slice[Bool]) Bool {
       repeat slice.len using i {
-            item := slice[i]
-            mut sample: Bool := :false
-            value := AsTypeOf!(item.data, sample.&)
-            match value.* {
+            match slice[i] {
                   :true => return :true
                   :false => :none
             }
@@ -62,52 +56,38 @@ pub func Any(slice: Slice) -> Bool {
       return :false
 }
 
-pub func PtrAddBytes(ptr: opaque.&, bytes: usize) -> opaque.& {
+pub fun PtrAddBytes (ptr opaque.&, bytes usize) opaque.& {
       return ((ptr as usize) + bytes) as opaque.&
 }
 
-pub func PtrSubBytes(ptr: opaque.&, bytes: usize) -> opaque.& {
+pub fun PtrSubBytes (ptr opaque.&, bytes usize) opaque.& {
       return ((ptr as usize) - bytes) as opaque.&
 }
 
-pub func PtrDiffBytes(a: opaque.&, b: opaque.&) -> usize {
+pub fun PtrDiffBytes (a opaque.&, b opaque.&) usize {
       return (a as usize) - (b as usize)
 }
 
-pub func PtrAdd(ptr: opaque.&, count: usize, element_size: usize) -> opaque.& {
+pub fun PtrAdd (ptr opaque.&, count usize, element_size usize) opaque.& {
       return ((ptr as usize) + (count * element_size)) as opaque.&
 }
 
-pub func PtrSub(ptr: opaque.&, count: usize, element_size: usize) -> opaque.& {
+pub fun PtrSub (ptr opaque.&, count usize, element_size usize) opaque.& {
       return ((ptr as usize) - (count * element_size)) as opaque.&
 }
 
-pub func Fill(slice: Slice, value: Box) -> :none {
-      repeat slice.len using i {
-            element := PtrAdd(slice.ptr, i, slice.info.*.size)
-            dst := (element as usize) as u8.&mut
-            src := value.data as u8.&
-            repeat value.info.*.size using byte {
-                  dst_byte := ((dst as usize) + byte) as u8.&mut
-                  src_byte := ((src as usize) + byte) as u8.&
-                  dst_byte.* := src_byte.*
-            }
-      }
-      return :none
-}
-
-pub func NulTerminate(@ctx, s: String) -> u8.& | :error {
-      raw := match HeapAlloc(s.len + 1) using res {
+pub fun NulTerminate (@ctx Context.&, s String) u8.& or :error {
+      raw = match HeapAlloc(s.len + 1) using res {
             :error => return res
             else => res
       }
-      buf := (raw as usize) as u8.&mut
+      buf = (raw as usize) as u8.&mut
       repeat s.len using i {
-            dst := ((buf as usize) + i) as u8.&mut
-            src := ((s.ptr as usize) + i) as u8.&
-            dst.* := src.*
+            dst = ((buf as usize) + i) as u8.&mut
+            src = ((s.ptr as usize) + i) as u8.&
+            dst.* = src.*
       }
-      end_ptr := ((buf as usize) + s.len) as u8.&mut
-      end_ptr.* := 0
+      end_ptr = ((buf as usize) + s.len) as u8.&mut
+      end_ptr.* = 0
       return buf as u8.&
 }

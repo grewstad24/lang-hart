@@ -408,10 +408,10 @@ fn infer_expr_type_internal(
             if let Some(prov) = scope.definitions.get(name) {
                 if let Some(sig) = &prov.item.signature {
                     return Some(Type::Function {
+                        captured: sig.captured.clone(),
                         parameters: sig.parameters.iter().map(|p| p.ty.clone()).collect(),
                         return_type: sig.return_type.clone(),
                         is_variadic: sig.is_variadic,
-                        uses_ctx: sig.uses_ctx,
                     });
                 } else if let Some(ct) = &prov.item.const_type {
                     return Some(ct.clone());
@@ -424,18 +424,18 @@ fn infer_expr_type_internal(
             }
             if let Some(ext) = scope.lookup_extern(name) {
                 return Some(Type::Function {
+                    captured: Vec::new(),
                     parameters: ext.signature.parameters.iter().map(|p| p.ty.clone()).collect(),
                     return_type: ext.signature.return_type.clone(),
                     is_variadic: ext.signature.is_variadic,
-                    uses_ctx: false,
                 });
             }
             if let Some(ext) = scope.extern_functions.get(name) {
                 return Some(Type::Function {
+                    captured: Vec::new(),
                     parameters: ext.item.signature.parameters.iter().map(|p| p.ty.clone()).collect(),
                     return_type: ext.item.signature.return_type.clone(),
                     is_variadic: ext.item.signature.is_variadic,
-                    uses_ctx: false,
                 });
             }
             if let Some(alias) = scope.lookup_type_alias(name) {
@@ -804,8 +804,6 @@ fn infer_expr_type_internal(
         Expression::Yield(inner) => infer_expr_type_internal(inner, local_types, scope, generated, visiting, depth + 1),
         Expression::Defer(_) => Some(Type::Symbol("none".to_string())),
         Expression::Break | Expression::Continue => Some(Type::Never),
-        Expression::Context => Some(crate::sema::Checker::context_type()),
-        Expression::CallerSourceLocation => Some(crate::sema::Checker::source_location_type()),
         Expression::Src { .. } => Some(crate::sema::Checker::source_location_type()),
         Expression::Discard(inner) => {
             let mut unspanned = crate::syntax::unspanned_expression(inner);
@@ -845,6 +843,12 @@ fn infer_expr_type_internal(
                 }
                 if fn_name == "SizeOf!" {
                     return Some(Type::USize);
+                }
+                if fn_name == "TypeInfo!" {
+                    return Some(Type::Pointer {
+                        element: Box::new(Type::Alias("TypeInfo".to_string())),
+                        is_mut: false,
+                    });
                 }
                 if let Some(g) = generated.iter().rev().find(|g| g.specialized_def.name == fn_name) {
                     if let Some(sig) = &g.specialized_def.signature {

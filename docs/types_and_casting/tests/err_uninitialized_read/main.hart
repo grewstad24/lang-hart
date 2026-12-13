@@ -1,5 +1,5 @@
-func Main() -> s32 {
-    mut x: s32
+fun Main () s32 {
+    mut x s32
     return x
 }
 

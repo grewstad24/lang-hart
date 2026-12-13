@@ -1,17 +1,17 @@
 use std::*
 use mylib::math
 
-func Main() -> s32 {
+fun Main () s32 {
     # Global qualified access without `use`: mylib::prelude::Cube
     # Short module binding via `use`: math::Square
     # Direct submodule brought in non-recursively by `use std::*`: libc::malloc / libc::free
-    # Private `func Helper()` And `const secret` in both `mylib::math` And `mylib::prelude` Must Not collide
-    p := libc::Malloc(4 as usize)
+    # Private `fun Helper = ()` And `const secret` in both `mylib::math` And `mylib::prelude` Must Not collide
+    p = libc::Malloc(4 as usize)
     libc::Free(p)
-    total := math::Square(6) + mylib::prelude::Cube(2) + math::MathTagged() + mylib::prelude::PreludeTagged()
-    # 36 + 8 + 110 + 220 = 374
+    total = math::Square(6) + mylib::prelude::Cube(2) + math::MathTagged() + mylib::prelude::PreludeTagged()
+    # 36 + 8 + 110 + 220 == 374
     return if {
-        total = 374 => 0
+        total == 374 => 0
         else => 1
     }
 }

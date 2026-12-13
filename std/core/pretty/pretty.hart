@@ -1,123 +1,232 @@
 mod std
 
-const style_red: String := "\u{1B}[31m"
-const style_bright_red: String := "\u{1B}[91m"
-const style_green: String := "\u{1B}[32m"
-const style_yellow: String := "\u{1B}[33m"
-const style_cyan: String := "\u{1B}[36m"
-const style_blue: String := "\u{1B}[34m"
-const style_dim: String := "\u{1B}[2m"
-const style_reset: String := "\u{1B}[0m"
+const pretty_reset String  "\u{1B}[0m"
+const pretty_num String  "\u{1B}[33m"
+const pretty_str String  "\u{1B}[32m"
+const pretty_sym String  "\u{1B}[36m"
+const pretty_dim String  "\u{1B}[90m"
+const pretty_key String  "\u{1B}[34m"
 
-func ReadS32(item: Box) -> s32 {
-      ptr := item.data as s32.&
-      return ptr.*
+fun PrintColor (@ctx Context.&, color String, text String) IoError or :none {
+      match PrintRaw(color) using err { IoError => return err else => :none }
+      match PrintRaw(text) using err { IoError => return err else => :none }
+      return PrintRaw(pretty_reset)
 }
 
-func ReadU32(item: Box) -> u32 {
-      ptr := item.data as u32.&
-      return ptr.*
+fun PrettyRead [T] (data opaque.&) T {
+      return (data as T.&).*
 }
 
-func ReadS64(item: Box) -> s64 {
-      ptr := item.data as s64.&
-      return ptr.*
+fun PrintUsize (@ctx Context.&, n usize) IoError or :none {
+      return PrintU64(n as u64)
 }
 
-func ReadU64(item: Box) -> u64 {
-      ptr := item.data as u64.&
-      return ptr.*
-}
-
-func ReadU8(item: Box) -> u8 {
-      ptr := item.data as u8.&
-      return ptr.*
-}
-
-func ReadBool(item: Box) -> Bool {
-      ptr := item.data as Bool.&
-      return ptr.*
-}
-
-func ReadString(item: Box) -> String {
-      ptr := item.data as String.&
-      return ptr.*
-}
-
-func PrintBestEffort(text: String) -> :none {
-      match Print(text) {
-            IoError => :none
-            else => :none
+fun TypeInfoSize (info TypeInfo.&) usize {
+      return match info.* using ti {
+            (:int, IntInfo) => ti.1.size
+            (:symbol, SymbolInfo) => ti.1.size
+            (:string, StringInfo) => ti.1.size
+            (:bool, BoolInfo) => ti.1.size
+            (:pointer, PointerInfo) => ti.1.size
+            (:array, ArrayInfo) => ti.1.size
+            (:struct, StructInfo) => ti.1.size
+            (:tuple, TupleInfo) => ti.1.size
+            (:union, UnionInfo) => ti.1.size
+            (:opaque, OpaqueInfo) => ti.1.size
+            (:never, NeverInfo) => ti.1.size
+            (:fun, FunInfo) => ti.1.size
       }
 }
 
-func InternalPprint(item: Box) -> :none | IoError {
-      info := item.info.*
-      return match info.kind {
-            :int => {
+fun PrintIndent (@ctx Context.&, indent usize) IoError or :none {
+      repeat indent {
+            match PrintRaw("  ") using err { IoError => return err else => :none }
+      }
+      return :none
+}
+
+fun PrintWithInfo (@ctx Context.&, data opaque.&, info TypeInfo.&, indent usize, cfg PrintCfg) IoError or :none {
+      return match info.* using ti {
+            (:int, IntInfo) => {
+                  ii = ti.1
+                  match PrintRaw(pretty_num) using err { IoError => return err else => :none }
+                  res = if {
+                        ii.is_signed == :true => if {
+                              ii.size == (1 as usize) => PrintS8(PrettyRead[s8](data))
+                              ii.size == (2 as usize) => PrintS16(PrettyRead[s16](data))
+                              ii.size == (4 as usize) => PrintS32(PrettyRead[s32](data))
+                              else => PrintS64(PrettyRead[s64](data))
+                        }
+                        else => if {
+                              ii.size == (1 as usize) => PrintU8(PrettyRead[u8](data))
+                              ii.size == (2 as usize) => PrintU16(PrettyRead[u16](data))
+                              ii.size == (4 as usize) => PrintU32(PrettyRead[u32](data))
+                              else => PrintU64(PrettyRead[u64](data))
+                        }
+                  }
+                  match res using err { IoError => return err else => :none }
+                  return PrintRaw(pretty_reset)
+            }
+            (:bool, BoolInfo) => match PrettyRead[Bool](data) {
+                  :true => PrintColor(pretty_sym, ":true")
+                  :false => PrintColor(pretty_sym, ":false")
+            }
+            (:string, StringInfo) => {
+                  match PrintRaw(pretty_str) using err { IoError => return err else => :none }
+                  match PrintRaw("\"") using err { IoError => return err else => :none }
+                  match PrintRaw(PrettyRead[String](data)) using err { IoError => return err else => :none }
+                  match PrintRaw("\"") using err { IoError => return err else => :none }
+                  return PrintRaw(pretty_reset)
+            }
+            (:symbol, SymbolInfo) => {
+                  si = ti.1
+                  match PrintRaw(pretty_sym) using err { IoError => return err else => :none }
+                  match PrintRaw(":") using err { IoError => return err else => :none }
+                  match PrintRaw(si.name) using err { IoError => return err else => :none }
+                  return PrintRaw(pretty_reset)
+            }
+            (:pointer, PointerInfo) => {
+                  match PrintRaw(pretty_dim) using err { IoError => return err else => :none }
+                  match PrintUsize((PrettyRead[opaque.&](data)) as usize) using err { IoError => return err else => :none }
+                  match PrintRaw(".&") using err { IoError => return err else => :none }
+                  return PrintRaw(pretty_reset)
+            }
+            (:array, ArrayInfo) => {
+                  ai = ti.1
                   if {
-                        info.size = 1 => {
-                              if { info.is_signed = :true => return PrintS8(ReadU8(item) as s8) }
-                              return PrintU8(ReadU8(item))
+                        ai.len == (0 as usize) => return PrintRaw("[]")
+                        else => :none
+                  }
+                  open = if { cfg.oneline == :true => "[" else => "[\n" }
+                  match PrintRaw(open) using err { IoError => return err else => :none }
+                  elem_info = ai.element
+                  elem_size = TypeInfoSize(elem_info)
+                  next_indent = indent + (1 as usize)
+                  repeat ai.len using i {
+                        if {
+                              i > (0 as usize) => if {
+                                    cfg.oneline == :true => match PrintRaw(", ") using err { IoError => return err else => :none }
+                                    else => match PrintNewline() using err { IoError => return err else => :none }
+                              }
+                              else => :none
                         }
-                        info.size = 2 => {
-                              if { info.is_signed = :true => return PrintS16(ReadS32(item) as s16) }
-                              return PrintU16(ReadU32(item) as u16)
+                        if {
+                              cfg.oneline == :false => match PrintIndent(next_indent) using err { IoError => return err else => :none }
+                              else => :none
                         }
-                        info.size = 4 => {
-                              if { info.is_signed = :true => return PrintS32(ReadS32(item)) }
-                              return PrintU32(ReadU32(item))
+                        elem_ptr = PtrAdd(data, i, elem_size)
+                        match PrintWithInfo(elem_ptr, elem_info, next_indent, cfg) using err { IoError => return err else => :none }
+                  }
+                  if {
+                        cfg.oneline == :false => {
+                              match PrintNewline() using err { IoError => return err else => :none }
+                              match PrintIndent(indent) using err { IoError => return err else => :none }
                         }
-                        info.size = 8 => {
-                              if { info.is_signed = :true => return PrintS64(ReadS64(item)) }
-                              return PrintU64(ReadU64(item))
+                        else => :none
+                  }
+                  return PrintRaw("]")
+            }
+            (:struct, StructInfo) => {
+                  si = ti.1
+                  if {
+                        si.field_count == (0 as usize) => return PrintRaw(".{}")
+                        else => :none
+                  }
+                  open = if { cfg.oneline == :true => ".{ " else => ".{\n" }
+                  match PrintRaw(open) using err { IoError => return err else => :none }
+                  field_size = SizeOf!(si.fields.*)
+                  next_indent = indent + (1 as usize)
+                  repeat si.field_count using i {
+                        if {
+                              i > (0 as usize) => if {
+                                    cfg.oneline == :true => match PrintRaw(", ") using err { IoError => return err else => :none }
+                                    else => match PrintNewline() using err { IoError => return err else => :none }
+                              }
+                              else => :none
                         }
-                        else => return Print("<integer>")
+                        if {
+                              cfg.oneline == :false => match PrintIndent(next_indent) using err { IoError => return err else => :none }
+                              else => :none
+                        }
+                        field_ptr = PtrAdd(si.fields as opaque.&, i, field_size)
+                        field = PrettyRead[FieldInfo](field_ptr)
+                        match PrintColor(pretty_key, field.name) using err { IoError => return err else => :none }
+                        match PrintRaw(" = ") using err { IoError => return err else => :none }
+                        val_ptr = PtrAddBytes(data, field.offset)
+                        match PrintWithInfo(val_ptr, field.info, next_indent, cfg) using err { IoError => return err else => :none }
+                  }
+                  return if {
+                        cfg.oneline == :true => PrintRaw(" }")
+                        else => {
+                              match PrintNewline() using err { IoError => return err else => :none }
+                              match PrintIndent(indent) using err { IoError => return err else => :none }
+                              yield PrintRaw("}")
+                        }
                   }
             }
-            :string => return Print(ReadString(item))
-            :bool => {
-                  return match ReadBool(item) {
-                        :true => {
-                              PrintBestEffort(style_green)
-                              PrintBestEffort("true")
-                              PrintBestEffort(style_reset)
+            (:tuple, TupleInfo) => {
+                  tpi = ti.1
+                  if {
+                        tpi.field_count == (0 as usize) => return PrintRaw(".()")
+                        else => :none
+                  }
+                  open = if { cfg.oneline == :true => ".(" else => ".(\n" }
+                  match PrintRaw(open) using err { IoError => return err else => :none }
+                  field_size = SizeOf!(tpi.fields.*)
+                  next_indent = indent + (1 as usize)
+                  repeat tpi.field_count using i {
+                        if {
+                              i > (0 as usize) => if {
+                                    cfg.oneline == :true => match PrintRaw(", ") using err { IoError => return err else => :none }
+                                    else => match PrintNewline() using err { IoError => return err else => :none }
+                              }
+                              else => :none
                         }
-                        :false => {
-                              PrintBestEffort(style_red)
-                              PrintBestEffort("false")
-                              PrintBestEffort(style_reset)
+                        if {
+                              cfg.oneline == :false => match PrintIndent(next_indent) using err { IoError => return err else => :none }
+                              else => :none
+                        }
+                        field_ptr = PtrAdd(tpi.fields as opaque.&, i, field_size)
+                        field = PrettyRead[FieldInfo](field_ptr)
+                        val_ptr = PtrAddBytes(data, field.offset)
+                        match PrintWithInfo(val_ptr, field.info, next_indent, cfg) using err { IoError => return err else => :none }
+                  }
+                  if {
+                        cfg.oneline == :true => if {
+                              tpi.field_count == (1 as usize) => match PrintRaw(",") using err { IoError => return err else => :none }
+                              else => :none
+                        }
+                        else => {
+                              match PrintNewline() using err { IoError => return err else => :none }
+                              match PrintIndent(indent) using err { IoError => return err else => :none }
                         }
                   }
+                  return PrintRaw(")")
             }
-            :pointer => {
-                  PrintBestEffort(style_cyan)
-                  PrintBestEffort("<pointer>")
-                  return Print(style_reset)
+            (:union, UnionInfo) => {
+                  ui = ti.1
+                  tag = (data as u8.&).* as usize
+                  return if {
+                        tag < ui.variant_count => {
+                              var_ptr_ptr = PtrAdd(ui.variants as opaque.&, tag, SizeOf!(ui.variants.*))
+                              var_info = PrettyRead[TypeInfo.&](var_ptr_ptr)
+                              payload_ptr = PtrAddBytes(data, 8 as usize)
+                              return PrintWithInfo(payload_ptr, var_info, indent, cfg)
+                        }
+                        else => PrintColor(pretty_dim, ui.name)
+                  }
             }
-            :symbol => return Print("<symbol>")
-            :struct => return Print("<struct>")
-            :tuple => return Print("<tuple>")
-            :array => return Print("<array>")
-            :union => return Print("<union>")
-            :opaque => return Print("<opaque>")
-            :never => return Print("<never>")
-            :func => return Print("<function>")
+            (:opaque, OpaqueInfo) => PrintColor(pretty_dim, "opaque")
+            (:never, NeverInfo) => PrintColor(pretty_dim, "never")
+            (:fun, FunInfo) => PrintColor(pretty_dim, "fun")
       }
 }
 
-pub func StdPrinter(@ctx, item: Box) -> IoError | :none {
-      result := InternalPprint(item)
-      match result {
-            IoError => return result
-            else => return PrintNewline()
-      }
+pub fun StdPrinter (@ctx Context.&, item String) IoError or :none {
+      return PrintString(item)
 }
 
-pub func DebugPrinter(@ctx, item: Box) -> IoError | :none {
-      return StdPrinter(item)
-}
-
-pub func Pprint(@ctx, item: Box) -> IoError | :none {
-      return @ctx.printer(item)
+pub fun Print [T] (@ctx Context.&, item T, cfg PrintCfg) IoError or :none {
+      info = TypeInfo![T]()
+      return PrintWithInfo(item.& as opaque.&, info.&, 0 as usize, cfg)
 }

@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use crate::syntax::{
-    Definition, ExternalFunction, LogicalModule, StructFieldType, Type, TypeAlias,
+    Definition, ExternalFunction, LogicalModule, Parameter, StructFieldType, Type, TypeAlias,
     format_error,
 };
 use super::{Checker, ModuleScope, SymbolProvenance, expression_span};
@@ -96,20 +96,27 @@ pub fn expand_type_aliases_with_map(ty: &Type, aliases: &HashMap<String, TypeAli
                 size: *size,
             },
             Type::Function {
+                captured,
                 parameters,
                 return_type,
                 is_variadic,
-                uses_ctx,
             } => {
+                let caps = captured
+                    .iter()
+                    .map(|c| Parameter {
+                        name: c.name.clone(),
+                        ty: expand(&c.ty, aliases, visited, true),
+                    })
+                    .collect();
                 let params = parameters
                     .iter()
-                    .map(|p| expand(p, aliases, visited, indirect))
+                    .map(|p| expand(p, aliases, visited, true))
                     .collect();
                 Type::Function {
+                    captured: caps,
                     parameters: params,
-                    return_type: Box::new(expand(return_type, aliases, visited, indirect)),
+                    return_type: Box::new(expand(return_type, aliases, visited, true)),
                     is_variadic: *is_variadic,
-                    uses_ctx: *uses_ctx,
                 }
             }
             other => other.clone(),

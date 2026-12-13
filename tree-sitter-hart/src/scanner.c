@@ -31,6 +31,23 @@ bool tree_sitter_hart_external_scanner_scan(void *payload, TSLexer *lexer, const
     } else if (c == '\n' || c == '}' || c == 0) {
       lexer->result_symbol = ARM_TERMINATOR;
       return true;
+    } else if (c == 'e') {
+      lexer->advance(lexer, false);
+      if (lexer->lookahead == 'l') {
+        lexer->advance(lexer, false);
+        if (lexer->lookahead == 's') {
+          lexer->advance(lexer, false);
+          if (lexer->lookahead == 'e') {
+            lexer->advance(lexer, false);
+            int32_t next = lexer->lookahead;
+            if (!((next >= 'a' && next <= 'z') || (next >= 'A' && next <= 'Z') || (next >= '0' && next <= '9') || next == '_')) {
+              lexer->result_symbol = ARM_TERMINATOR;
+              return true;
+            }
+          }
+        }
+      }
+      return false;
     } else {
       return false;
     }

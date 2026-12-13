@@ -1,6 +1,6 @@
-func Mutate(p: s32.&) -> :none {
-    p.* := 99
+fun Mutate (p s32.&) :none {
+    p.* = 99
 }
 
-func Main() -> :none {}
+fun Main () :none {}
 

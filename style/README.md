@@ -6,56 +6,90 @@ This guide defines the default conventions for writing idiomatic Hart code where
 
 ## 1. Formatting & Layout
 
-- **Indentation**: 6 spaces, no tabs (matching `.editorconfig`).
-- **Separators**:
-  - Multi-line blocks, structs, and parameter lists use newlines without trailing commas.
+- **Indentation**: 6 spaces in source files (matching `.editorconfig`); `Print` formats runtime output with 2-space soft tabs by default (`default_print_cfg`), or single-line with `.{ oneline = :true }`.
+- **Newlines stand in for commas everywhere**:
+  - Multi-line parameter lists, call arguments, arrays, structs, tuples, and generic parameter/argument lists omit trailing commas and separate items with newlines.
   - Single-line structs, tuples, arrays, and argument lists use `, ` between items:
     ```hart
-    point := { x: 1, y: 2 }
-    nums := [1, 2, 3]
+    point = .{ x = 1, y = 2 }
+    pair = .(1, "two")
+    empty_tup = .()
+    single_tup = .(1,)
+    nums = [1, 2, 3]
     ```
+- **Bindings, Compound Assignment & Equality**:
+  - `=` declares and assigns variables (`x = 1`, `mut y = 2`, `y = 3`). Local variables are always type-inferred.
+  - Prefer compound assignments (`+=`, `-=`, `*=`, `/=`, and `...=` for struct override updates) over repeating the target:
+    ```hart
+    count += 1
+    ctx ...= .{ log_level ...= .{ info = :false, warn = :false, error = :false } }
+    ```
+  - `==` is equality comparison.
+- **Positional top-level declarations** (`type`, `const`, `fun` do not use `=`):
+  ```hart
+  pub type ErrorWithReason [T] (:error, T)
+  pub const stdin File .{ fd = 0 }
+  pub fun Add (a s64, b s64) s64 { a + b }
+  ```
 
 ## 2. Naming
 
 | Construct | Convention | Examples |
 | :--- | :--- | :--- |
-| Types, Type Aliases & Type Params | `PascalCase` | `Context`, `Slice<T>`, `IoError`, `LogLevel` |
-| `pub func` / `func` (incl. `Main`) | `PascalCase` | `Main`, `Must`, `HeapAlloc`, `StdPrinter`, `ReadFile` |
-| `pub func` / `func ... from "c_sym"` | `PascalCase` (`from` C ABI) | `pub func Malloc(size: usize) -> opaque.&mut from "malloc"` |
-| Constants, Locals, Params, Fields | `snake_case` | `default_context`, `log_level`, `curr_ptr` |
+| Types, Type Aliases & Type Params | `PascalCase` | `Context`, `Slice[T]`, `IoError`, `LogLevel` |
+| `pub fun` / `fun` (incl. `Main`) | `PascalCase` | `Main`, `Must`, `HeapAlloc`, `StdPrinter`, `ReadFile` |
+| `pub fun` / `fun ... from "c_sym"` | `PascalCase` (`from` C ABI) | `pub fun Malloc (size usize) opaque.&mut from "malloc"` |
+| `pub const` / `const` | `snake_case` | `default_context`, `stdin`, `default_buffer_size` |
+| Locals, Params, Fields | `snake_case` | `log_level`, `curr_ptr`, `field_count` |
 | Atoms (Symbols) | `:snake_case` | `:none`, `:true`, `:false`, `:permission_denied` |
-| Modules & Namespaces | `snake_case` | `std`, `std_impl`, `std_libc`, `memory` |
+| Captured Variables | `@snake_case` | `@ctx`, `@src`, `@offset` |
+| Modules & Namespaces | `snake_case` | `std`, `std::libc`, `memory` |
 
 ### Function Naming Rule
 
 - **Cheap, pure, or getter-like functions** (close to a lookup or trivial computation in cost, with no side effects) are **named with nouns**:
   - Examples: `EmptyVec()`, `Min(a, b)`, `Max(a, b)`, `Abs(x)`, `PtrDiffBytes(a, b)`.
 - **Expensive, side-effecting, or non-trivial functions** (I/O, heap allocation, mutation, or multi-step work) are **named with verbs/procedures**:
-  - Examples: `ReadFile(path)`, `ReadAll(file)`, `NulTerminate(s)`, `VecInit(s)`, `HeapAlloc(size)`, `Fill(slice, val)`, `Log(msg)`, `Print(x)`.
+  - Examples: `ReadFile(path)`, `ReadAll(file)`, `NulTerminate(s)`, `HeapAlloc(size)`, `Log(msg)`, `Print(x, default_print_cfg)`.
 
-## 3. Functions, Visibility, Polymorphism, & `@ctx`
+## 3. Functions, Visibility, Generics & Captured Variables
 
 - **Visibility uses an explicit `pub` modifier** (private by default):
-  - **Public:** `pub type`, `pub const`, `pub use`, `pub func`
-  - **Private:** `type`, `const`, `use`, `func`
-- **Explicit types & polymorphism**: Annotate parameter types explicitly; use `: _` only when a parameter is intentionally polymorphic (`Func min(a: _, b: _)`, `Func must(@ctx, val: _)`).
-- **Explicit `@ctx` and `@caller_source_location` in signatures**: Functions that read/pass `@ctx` or capture caller location declare `@ctx` and/or `@caller_source_location` in their parameter list (`Func log(@ctx, @caller_source_location, item: _)`).
-- **Context callbacks**: `Context` handlers (`StdPrinter`, `StdLogger`, etc.) use `func(@ctx, ...)` directly without raw `Context.&` pointers.
+  - **Public:** `pub type`, `pub const`, `pub use`, `pub fun`
+  - **Private:** `type`, `const`, `use`, `fun`
+- **Generics (`[...]`)**:
+  - Generic types (`type Box [T] { val T }`) require explicit type arguments (`Box[s64]`).
+  - Generic functions (`fun Must [T, E] (...) T`) infer omitted type arguments from call arguments (`Must(res)`), or allow partial inference with `_` (`Must[_, String](res)`, `Must[_, _](res)`).
+- **General `@`-captured variables**:
+  - Any `@snake_case` variable in a function signature or `fun(...)` type must be explicitly typed; the name is part of the signature and type.
+  - Captured variables are **not** implicitly initialized — the caller must have each captured `@name` initialized in scope, or override it at the call site with `@name <value>`.
+- **Conventional capture names**:
+  - `@ctx Context.&`: Active runtime capabilities (logger, allocator, printer, panic handler, file/stream I/O).
+  - `@src SourceLocation`: Call-site source location (`Src!()`) for logging, diagnostics, and `Must` / `Panic`.
 
 ## 4. Context (`@ctx`) & Struct Updates
 
-- **Initialize `@ctx` once** at the start of `Main`; `func(@ctx, ...)` handlers inherit `@ctx` automatically.
-- **Prefer struct spread** over line-by-line field mutation when overriding `@ctx` or deriving a new struct:
+- **Initialize `@ctx` and `@src` at the start of `Main`**:
   ```hart
-  @ctx := { ...default_context, printer: debugPrinter }
-  @ctx := { ...@ctx, log_level: { ...@ctx.log_level, info: :false } }
+  ctx = default_context
+  @ctx = ctx.&
+  @src = Src!()
   ```
+- **Prefer struct spread** when deriving a modified `Context` (cast `as Context` so nested atom fields coerce cleanly), and pass it via `@ctx <ptr>` override:
+  ```hart
+  quiet_ctx = .{
+        ...default_context
+        log_level = .{ info = :false, warn = :false, error = :false }
+  } as Context
+  Log(@ctx quiet_ctx.&, "quiet")
+  ```
+- **Route capabilities through `@ctx` wrappers**: Use `Print` (`@ctx.*.printer`), `Log*` (`@ctx.*.logger`), `Panic` / `Must` (`@ctx.*.panic`), `Heap*` (`@ctx.*.heap_*`), and `OpenFile` / `ReadFile` / `WriteFile` (`@ctx.*.(open|close|read|write|seek)`) rather than calling C FFI directly.
 
 ## 5. Blocks, Implicit `return`, and `yield`
 
 - **Single-line helpers**: Omit `return` when the body is a single expression with no trailing newline before `}`:
   ```hart
-  _func add(a: _, b: _) { a + b }
+  fun Add (a s64, b s64) s64 { a + b }
   ```
 - **Multi-line functions**: Always write explicit `return expr`.
 - **Multi-line value blocks**: Always use explicit `yield expr`.
@@ -63,55 +97,48 @@ This guide defines the default conventions for writing idiomatic Hart code where
 ## 6. Calls & UFCS
 
 - **Use UFCS** (`receiver.fn(args)`) **only** for:
-  1. **Ceremonial / post-processing functions** like `must()`:
+  1. **Ceremonial / post-processing functions** like `Must()`:
      ```hart
-     print("hello").must()
+     Print("hello", default_print_cfg).Must()
      ```
-  2. **Chaining a function's return value** as the first argument to another function:
+  2. **Chaining a function's return value** as the first argument to another function, or unary/receiver intrinsics (`x.SizeOf!()`, `x.TypeInfo!()`, `raw.AsTypeOf!(x.&mut)`):
      ```hart
-     v := vecInit([1, 2, 3]).must()
-     readFile(path).must().println().must()
+     info = item.TypeInfo!()
+     typed = raw.AsTypeOf!(x.&mut)
      ```
-- **Pass arguments directly to the first function in a pipeline** rather than chaining the initial input in with UFCS (e.g., `vecInit([1, 2, 3]).must()` and `readFile(path).must()`, not `[1, 2, 3].vecInit().must()` or `path.readFile().must()`).
-- **Use direct calls** (`fn(args)`) everywhere else—do not use UFCS on plain variables, literals, or standalone actions:
-  ```hart
-  log("started")
-  pprint(user).must()
-  v := vecInit([1, 2, 3]).must()
-  ```
+- **Pass arguments directly to the first function in a pipeline** rather than chaining the initial input in with UFCS (e.g. `ReadFile(path).Must()`, not `path.ReadFile().Must()`).
+- **Use direct calls** (`Fn(args)`) everywhere else — do not use UFCS on plain variables or literals for ordinary functions (`Log("started")`, `Print(user, default_print_cfg).Must()`).
 
-## 7. Control Flow
+## 7. Control Flow & Operators
 
 - **`match`**: Use for union/sum-type discrimination (enforces exhaustiveness).
-- **`if`**: Use for all `Bool` conditions and value comparisons (`if { code = 0 => ..., else => ... }`).
+- **`if`**: Use for `Bool` conditions and value comparisons (`if { code == 0 => ..., else => ... }`).
 - **Loops**:
-  - Use `for item in iterable` (or `for iterable` when the element is unused) to iterate over arrays and slices.
-  - Use `repeat count [using i]` for counted loops.
-  - Use `while cond [using i]` for positive conditions, and `until cond [using i]` when the natural condition is negated (preferring `until cond` over `while Not(cond)`).
+  - `for item in iterable` (or `for iterable` when unused) over arrays and slices.
+  - `repeat count [using i]` for counted loops.
+  - `while cond [using i]` / `until cond [using i]` (prefer `until cond` over `while Not(cond)`).
+- **No mixed-operator precedence**: Same-operator chaining (`a + b + c`) is left-to-right; mixing different operators requires explicit parentheses (`(a * b) + c`).
 
 ## 8. Error Handling
 
-- **Recover or propagate** fallible results with `match`:
+- **Represent fallible results** with `ErrorWithReason[T]` (`.(:error, T)`), `Error[E]` (`ErrorWithReason[E] or :error`), and `Result[T, E]` (`T or Error[E]`).
+- **Recover or propagate** with `match`:
   ```hart
-  file := match openFile(path, :read) using res {
+  file = match OpenFile(path, :read) using res {
         IoError => return res
         else => res
   }
   ```
-- **Panic on unrecoverable failure** by calling `must()` in postfix UFCS form (`expr.must()`).
+- **Panic on unrecoverable failure** with postfix `expr.Must()`.
 
 ## 9. Modules & `use`
 
-- Place `mod <path>` at the top of each file belonging to a named module (e.g. `mod mylib::math`), followed by `Use` and `_use` statements.
-- Use `_use std::*` at the top of application files to bring the standard library into scope.
-- Prefer qualified `mod::item` (or `_use mod::sub` to bind `sub::item`) when calling into external modules rather than glob-importing everything, except for `_use std::*` and `Use ...::*` preludes.
-- Keep module-internal helpers private (`_func`, `_type`, `_const`, `_externFunc`), and use capitalized keywords (`Func`, `Type`, `Const`, `ExternFunc`) only for the intended public API.
+- Place `mod <path>` at the top of each file belonging to a named module (e.g. `mod mylib::math`), followed by `pub use` and `use` statements.
+- Use `use std::*` at the top of application files to bring `std/core` into scope; keep `use std::libc::*` confined to low-level FFI modules.
+- Prefer qualified `mod::Item` (or `use mod::sub`) over wildcard imports for third-party/application modules.
 
-## 10. Standard Library (`stdcore`)
+## 10. Standard Library (`std/core`)
 
-- **Context setup**: Initialize `@ctx := default_context` at the start of `Main`.
-- **Imports**: Use `_use std::*` in application files; keep `_use std::libc::*` confined to low-level FFI modules.
-- **Error propagation**: Reusable `stdcore` and library functions must propagate errors (`:error` / `IoError`) upwards to their callers rather than calling `must()` internally.
-- **`must()` convention**: Ideally call `must()` with postfix UFCS (`print("ok").must()`, `heapAlloc(n).must()`) rather than prefix `must(print("ok"))`.
-- **Memory cleanup**: Pair `heapAlloc`, `heapNew`, and `vecInit` allocations with `defer heapDealloc(...)` (or explicit `heapDealloc`) when ownership does not outlive the scope.
-
+- Default integer type in `std/core` APIs is `s64`.
+- Reusable `std/core` and library functions propagate errors upwards (`:error` / `ErrorWithReason[T]` / `IoError`) rather than calling `Must()` internally.
+- Pair `HeapAlloc` and `HeapNew` allocations with `defer HeapDealloc(...)` (or explicit `HeapDealloc`) when ownership does not outlive the scope.

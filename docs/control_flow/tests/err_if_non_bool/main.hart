@@ -1,5 +1,5 @@
-func Main() -> :none {
-    x := if {
+fun Main () :none {
+    x = if {
         42 => 1
         else => 2
     }

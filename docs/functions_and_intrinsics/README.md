@@ -45,23 +45,33 @@ By convention, UFCS should only be used for:
 
 For the first function in a pipeline, always pass arguments directly rather than chaining the initial value in (e.g. `readFile(path).must()`, not `path.readFile().must()`).
 
-## Implicit Context (`@ctx`)
+## Captured Variables (`@...`) and Style Conventions
 
-`@ctx` is a language-level implicit variable of type `Context` (defined in `std/core`).
-- `@ctx` must be initialized before it is read or before any `def` is called (typically `@ctx := default_context` at the start of `main`).
-- Individual capabilities can be overridden using struct spread, e.g. `@ctx := { ...default_context, printer: debugPrinter }` or `@ctx := { ...@ctx, printer: debugPrinter }` (or field assignment `@ctx.printer := debugPrinter`).
-- Inside `func`, `@ctx` is not automatically inherited from callers; functions that need `Context` take `ctx: *Context` and set `@ctx := ctx.*` (as `stdPrinter`, `debugPrinter`, `stdLogger`, and `stdPanic` do).
+Any `@`-prefixed `snake_case` variable (e.g. `@ctx`, `@src`, `@offset`) is a general **captured variable**:
+
+- **Explicitly typed in signatures**: Functions declare captured parameters with their types, e.g. `fun Log (@ctx Context.&, @src SourceLocation, item String) :none` or `fun(@ctx Context.&, String) :none`. The parameter name is part of the signature and type.
+- **Not implicitly initialized**: Captured variables are regular scoped bindings declared by the caller (e.g. `@ctx = default_context.&`, `@src = Src!()`). Calling a function without every captured `@name` initialized in scope (or overridden at the call site) is a compile error.
+- **Call-site overrides**: Any captured parameter can be overridden for a single call using `@name <value>`, e.g. `LogError(@ctx my_ctx.&, @src Src!(), "failed")`.
+
+### Conventional Capture Names (Style)
+
+To keep stdlib and application code uniform and composable without excess `@name` overrides, always use these conventional names and types:
+
+| Capture | Type | Purpose |
+| :--- | :--- | :--- |
+| `@ctx` | `Context.&` | Active runtime capabilities (logger, allocator, printer, panic handler, file/stream I/O). |
+| `@src` | `SourceLocation` | Call-site source location (`Src!()`) for logging, diagnostics, and `Must` / error reporting. |
+
+When overriding a single capability in `@ctx`, create a local `Context` copy with struct spread (e.g. `my_ctx = .{ ...default_context, printer = MyPrinter }`) and pass `@ctx my_ctx.&` (or bind `@ctx = my_ctx.&` in the local scope).
 
 ## Compiler Intrinsics
 
 | Intrinsic | Availability | Description |
 | :--- | :--- | :--- |
 | `SizeOf!(expr)` | Anywhere | Returns the size in bytes of `expr`'s type as `usize`. |
-| `AsTypeOf!(expr, target)` | Anywhere | Reinterprets/casts `expr` to the type of `target` (commonly used to type `*mut opaque` from `heapAlloc`). |
-| `@caller_line_number` | Inside `def` only | Expands to the call-site line number (`u64`). Using it in `func` is a compile error. |
-| `@caller_file_name` | Inside `def` only | Expands to the call-site file path (`String`). |
-| `@this_line_number` | Anywhere | Expands to the current source line number (`u64`). |
-| `@this_file_name` | Anywhere | Expands to the current source file path (`String`). |
+| `AsTypeOf!(expr, target)` | Anywhere | Reinterprets/casts `expr` to the type of `target` (commonly used to type `opaque.&mut` from `HeapAlloc`). |
+| `Src!()` | Anywhere | Expands to the current `SourceLocation` (`{ line u64, file String }`). |
+| `TypeInfo![T]()` | Anywhere | Returns a `TypeInfo.&` describing `T` at compile time. |
 
 ## Tests
 

@@ -1,7 +1,7 @@
-func Bad() -> (s32.&, s32) {
-    x := 42
-    return (x.&, 10)
+fun Bad () (s32.&, s32) {
+    x = 42
+    return .(x.&, 10)
 }
 
-func Main() -> :none {}
+fun Main () :none {}
 

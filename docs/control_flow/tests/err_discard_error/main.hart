@@ -1,8 +1,8 @@
-func Fallible() -> s32 | :error {
+fun Fallible () s32 or :error {
     return :error
 }
 
-func Main() -> :none {
+fun Main () :none {
     Fallible()
 }
 

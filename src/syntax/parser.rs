@@ -6,6 +6,7 @@ pub struct Parser {
     tokens: Vec<Token>,
     spans: Vec<Span>,
     cursor: usize,
+    pending_struct_spread: Option<Expression>,
 }
 
 impl Parser {
@@ -22,6 +23,7 @@ impl Parser {
             tokens,
             spans,
             cursor: 0,
+            pending_struct_spread: None,
         }
     }
 
@@ -31,6 +33,7 @@ impl Parser {
             tokens,
             spans,
             cursor: 0,
+            pending_struct_spread: None,
         }
     }
 
@@ -115,6 +118,10 @@ impl Parser {
             Token::Match => {
                 self.advance();
                 Ok("match".to_string())
+            }
+            Token::Never => {
+                self.advance();
+                Ok("never".to_string())
             }
             Token::Using => {
                 self.advance();
@@ -381,24 +388,33 @@ impl Parser {
                     let directive = self.parse_use_directive(is_pub)?;
                     uses.push(directive);
                 }
-                Token::Func => {
-                    match self.parse_fn_or_extern(is_pub, declaration_span)? {
-                        ParsedFn::Definition(def) => definitions.push(def),
-                        ParsedFn::External(ext) => extern_functions.push(ext),
-                    }
-                }
                 Token::TypeKeyword => {
                     self.advance(); // consume 'type'
                     self.skip_newlines();
                     let name = self.expect_identifier()?;
                     check_pascal_case(&declaration_span, "type name", &name)?;
                     self.skip_newlines();
-                    self.expect(Token::ColonEqual)?;
-                    self.skip_newlines();
+                    let mut type_parameters = Vec::new();
+                    if self.is(Token::LBracket) {
+                        self.advance();
+                        self.skip_newlines();
+                        while !self.is(Token::RBracket) && !self.is(Token::Eof) {
+                            let tp = self.expect_identifier()?;
+                            type_parameters.push(tp);
+                            self.skip_newlines();
+                            if self.is(Token::Comma) {
+                                self.advance();
+                                self.skip_newlines();
+                            }
+                        }
+                        self.expect(Token::RBracket)?;
+                        self.skip_newlines();
+                    }
                     let target = self.parse_type()?;
                     self.consume_optional_newline();
                     type_aliases.push(TypeAlias {
                         name,
+                        type_parameters,
                         target,
                         span: declaration_span,
                         is_pub,
@@ -410,17 +426,23 @@ impl Parser {
                     let name = self.expect_identifier()?;
                     check_snake_case(&declaration_span, "constant name", &name)?;
                     self.skip_newlines();
-                    let const_ty = if self.is(Token::Colon) {
-                        self.advance();
-                        self.skip_newlines();
-                        let ty = self.parse_type()?;
-                        self.skip_newlines();
-                        Some(ty)
+                    let saved_pos = self.cursor;
+                    let const_ty = if let Ok(ty) = self.parse_type() {
+                        if !self.is(Token::Newline)
+                            && !self.is(Token::Eof)
+                            && !self.is(Token::RBrace)
+                            && !(matches!(ty, Type::Alias(_)) && self.is(Token::LParen))
+                        {
+                            self.skip_newlines();
+                            Some(ty)
+                        } else {
+                            self.cursor = saved_pos;
+                            None
+                        }
                     } else {
+                        self.cursor = saved_pos;
                         None
                     };
-                    self.expect(Token::ColonEqual)?;
-                    self.skip_newlines();
                     let value = self.parse_expression()?;
                     self.consume_optional_newline();
                     definitions.push(Definition {
@@ -429,14 +451,49 @@ impl Parser {
                         const_type: const_ty,
                         value,
                         is_polymorphic: false,
+                        type_parameters: Vec::new(),
                         is_pub,
                     });
+                }
+                Token::Func => {
+                    let fn_span = self.current_span().clone();
+                    self.advance(); // consume 'func'
+                    self.skip_newlines();
+                    let name = self.expect_identifier()?;
+                    check_pascal_case(&fn_span, "function name", &name)?;
+                    self.skip_newlines();
+                    let mut type_params = Vec::new();
+                    if self.is(Token::LBracket) {
+                        self.advance();
+                        self.skip_newlines();
+                        while !self.is(Token::RBracket) && !self.is(Token::Eof) {
+                            let tp = self.expect_identifier()?;
+                            type_params.push(tp);
+                            self.skip_newlines();
+                            if self.is(Token::Comma) {
+                                self.advance();
+                                self.skip_newlines();
+                            }
+                        }
+                        self.expect(Token::RBracket)?;
+                        self.skip_newlines();
+                    }
+                    match self.parse_fn_or_extern_named(name, is_pub, fn_span)? {
+                        ParsedFn::Definition(mut def) => {
+                            if !type_params.is_empty() {
+                                def.is_polymorphic = true;
+                                def.type_parameters = type_params;
+                            }
+                            definitions.push(def);
+                        }
+                        ParsedFn::External(ext) => extern_functions.push(ext),
+                    }
                 }
                 token => {
                     return Err(format_error(
                         self.current_span(),
                         &format!(
-                            "unexpected token at top level: {}. Declarations must start with 'mod', 'use', 'func', 'type', or 'const' (optionally preceded by 'pub')",
+                            "unexpected token at top level: {}. Declarations must start with 'mod', 'use', 'fun', 'type', or 'const' (optionally preceded by 'pub')",
                             token
                         ),
                     ));
@@ -460,22 +517,23 @@ impl Parser {
         })
     }
 
-    fn parse_fn_or_extern(
+    fn parse_fn_or_extern_named(
         &mut self,
+        name: String,
         is_pub: bool,
         declaration_span: Span,
     ) -> Result<ParsedFn, String> {
         let fn_span = self.current_span().clone();
-        self.advance(); // consume 'func' or 'pubFunc'
-        let name = self.expect_identifier()?;
-        check_pascal_case(&fn_span, "function name", &name)?;
-        self.skip_newlines();
+        if self.is(Token::Func) {
+            self.advance();
+            self.skip_newlines();
+        }
 
         self.expect(Token::LParen)?;
         self.skip_newlines();
         let mut parameters = Vec::new();
-        let mut uses_ctx = false;
-        let mut uses_caller_location = false;
+        let mut captured = Vec::new();
+        let is_polymorphic = false;
         let mut is_variadic = false;
         while !self.is(Token::RParen) && !self.is(Token::Eof) {
             if self.is(Token::DotDotDot) {
@@ -486,48 +544,21 @@ impl Parser {
             }
             if self.is(Token::At) {
                 self.advance();
-                let tag = self.expect_identifier()?;
-                if tag == "ctx" {
-                    if uses_ctx {
-                        return Err(format_error(
-                            self.current_span(),
-                            "duplicate '@ctx' in function signature",
-                        ));
-                    }
-                    uses_ctx = true;
-                } else if tag == "caller_source_location" {
-                    if uses_caller_location {
-                        return Err(format_error(
-                            self.current_span(),
-                            "duplicate '@caller_source_location' in function signature",
-                        ));
-                    }
-                    uses_caller_location = true;
-                } else {
+                let raw_name = self.expect_identifier()?;
+                check_snake_case(&self.current_span(), "captured variable name", &raw_name)?;
+                let cap_name = format!("@{}", raw_name);
+                if captured.iter().any(|p: &Parameter| p.name == cap_name) {
                     return Err(format_error(
                         self.current_span(),
-                        &format!(
-                            "unexpected '@{}' in function signature, expected '@ctx' or '@caller_source_location'",
-                            tag
-                        ),
+                        &format!("duplicate '{}' in function signature", cap_name),
                     ));
                 }
+                self.skip_newlines();
+                let ty = self.parse_type()?;
+                captured.push(Parameter { name: cap_name, ty });
             } else {
                 let param_name = self.expect_field_name()?;
                 check_snake_case(&self.current_span(), "parameter name", &param_name)?;
-                self.skip_newlines();
-                if self.is(Token::Colon) {
-                    self.advance();
-                } else {
-                    return Err(format_error(
-                        self.current_span(),
-                        &format!(
-                            "expected ':' after parameter name '{}', found {}",
-                            param_name,
-                            self.peek()
-                        ),
-                    ));
-                }
                 self.skip_newlines();
                 let ty = self.parse_type()?;
                 parameters.push(Parameter {
@@ -544,17 +575,16 @@ impl Parser {
         self.expect(Token::RParen)?;
 
         self.skip_newlines();
-        if !self.is(Token::Arrow) {
+        let return_type = if !self.is(Token::From) {
+            self.parse_type()?
+        } else {
             return Err(format_error(
                 self.current_span(),
-                "expected '->' followed by return type",
+                "expected return type",
             ));
-        }
-        self.advance();
-        self.skip_newlines();
-        let return_type = self.parse_type()?;
+        };
 
-        let is_polymorphic = false;
+        // is_polymorphic may have been set by inferred parameters
 
         self.skip_newlines();
         if self.is(Token::From) {
@@ -582,18 +612,17 @@ impl Parser {
                 }
             };
             self.consume_optional_newline();
-            if is_polymorphic || uses_ctx || uses_caller_location {
+            if is_polymorphic || !captured.is_empty() {
                 return Err(format_error(
                     &fn_span,
-                    "external 'from' functions cannot take '@ctx', '@caller_source_location', or type parameters",
+                    "external 'from' functions cannot take captured '@' variables or type parameters",
                 ));
             }
             let signature = Signature {
+                captured: Vec::new(),
                 parameters,
                 return_type: Box::new(return_type),
                 is_variadic,
-                uses_ctx: false,
-                uses_caller_location: false,
             };
             return Ok(ParsedFn::External(ExternalFunction {
                 name,
@@ -611,21 +640,20 @@ impl Parser {
             ));
         }
 
-        if name == "Main" && (is_polymorphic || uses_ctx || uses_caller_location) {
+        if name == "Main" && (is_polymorphic || !captured.is_empty()) {
             return Err(format_error(
                 self.current_span(),
-                "entry point 'Main' must have explicit parameter and return types, no type parameters, and cannot take '@ctx' or '@caller_source_location'",
+                "entry point 'Main' must have explicit parameter and return types, no type parameters, and cannot capture '@' variables",
             ));
         }
 
         let body = self.parse_block()?;
 
         let signature = Signature {
+            captured,
             parameters,
             return_type: Box::new(return_type),
             is_variadic: false,
-            uses_ctx,
-            uses_caller_location,
         };
 
         Ok(ParsedFn::Definition(Definition {
@@ -634,6 +662,7 @@ impl Parser {
             const_type: None,
             value: body,
             is_polymorphic,
+            type_parameters: Vec::new(),
             is_pub,
         }))
     }
@@ -650,12 +679,13 @@ impl Parser {
     fn parse_assignment(&mut self) -> Result<Expression, String> {
         let expression = self.parse_infix()?;
 
-        if self.is(Token::ColonEqual) {
+        if self.is(Token::Equal) {
             let assign_span = self.current_span().clone();
             self.advance();
             self.skip_newlines();
             if let Expression::Identifier(name) = unspanned_expression(&expression) {
-                check_snake_case(&assign_span, "variable name", name)?;
+                let raw = name.strip_prefix('@').unwrap_or(name);
+                check_snake_case(&assign_span, "variable name", raw)?;
             }
             let value = self.parse_assignment()?;
             return Ok(Expression::Assign {
@@ -681,6 +711,20 @@ impl Parser {
                     operator: op,
                     right: Box::new(value),
                 }),
+            });
+        }
+
+        if self.is(Token::DotDotDotEqual) {
+            self.advance();
+            self.skip_newlines();
+            let prev_spread = self.pending_struct_spread.replace(expression.clone());
+            let value_res = self.parse_assignment();
+            self.pending_struct_spread = prev_spread;
+            let value = value_res?;
+            let new_value = desugar_override_rhs(expression.clone(), value)?;
+            return Ok(Expression::Assign {
+                target: Box::new(expression),
+                value: Box::new(new_value),
             });
         }
 
@@ -720,7 +764,7 @@ impl Parser {
                     | Token::Minus
                     | Token::Slash
                     | Token::Percent
-                    | Token::Equal
+                    | Token::EqualEqual
                     | Token::NotEqual
                     | Token::Less
                     | Token::LessEqual
@@ -738,7 +782,7 @@ impl Parser {
                 Token::Star => InfixOp::Binary(BinaryOperator::Multiply),
                 Token::Slash => InfixOp::Binary(BinaryOperator::Divide),
                 Token::Percent => InfixOp::Binary(BinaryOperator::Modulo),
-                Token::Equal => InfixOp::Comparison(ComparisonOperator::Equal),
+                Token::EqualEqual => InfixOp::Comparison(ComparisonOperator::Equal),
                 Token::NotEqual => InfixOp::Comparison(ComparisonOperator::NotEqual),
                 Token::Less => InfixOp::Comparison(ComparisonOperator::Less),
                 Token::LessEqual => InfixOp::Comparison(ComparisonOperator::LessEqual),
@@ -789,33 +833,78 @@ impl Parser {
     fn parse_postfix(&mut self, mut expression: Expression) -> Result<Expression, String> {
         loop {
             if self.is(Token::Newline) {
-                match self.peek_non_newline() {
-                    Token::Dot | Token::As => {
-                        self.skip_newlines();
-                    }
-                    _ => break,
-                }
+                break;
             }
 
             match self.peek().clone() {
                 Token::LParen => {
                     self.advance();
-                    let arguments = self.parse_argument_list(Token::RParen)?;
+                    let (arguments, overrides) = self.parse_call_arguments(Token::RParen)?;
                     expression = Expression::Call {
                         target: Box::new(expression),
+                        type_arguments: Vec::new(),
                         arguments,
+                        overrides,
                     };
                 }
                 Token::LBracket => {
+                    let saved_pos = self.cursor;
+                    let mut parsed_generic_call = None;
                     self.advance();
                     self.skip_newlines();
-                    let index = self.parse_expression()?;
-                    self.skip_newlines();
-                    self.expect(Token::RBracket)?;
-                    expression = Expression::Index {
-                        expression: Box::new(expression),
-                        index: Box::new(index),
-                    };
+                    let mut type_args = Vec::new();
+                    let mut ok = true;
+                    while !self.is(Token::RBracket) && !self.is(Token::Eof) {
+                        match self.parse_type() {
+                            Ok(ty) => type_args.push(ty),
+                            Err(_) => {
+                                ok = false;
+                                break;
+                            }
+                        }
+                        self.skip_newlines();
+                        if self.is(Token::Comma) {
+                            self.advance();
+                            self.skip_newlines();
+                        }
+                    }
+                    if ok && !type_args.is_empty() && self.is(Token::RBracket) {
+                        self.advance();
+                        if self.is(Token::LParen) {
+                            self.advance();
+                            let (arguments, overrides) = self.parse_call_arguments(Token::RParen)?;
+                            if matches!(&expression, Expression::Identifier(n) if n == "TypeInfo!") {
+                                if type_args.len() != 1 || !arguments.is_empty() || !overrides.is_empty() {
+                                    return Err(format_error(
+                                        self.current_span(),
+                                        "TypeInfo! requires exactly 1 type argument and no runtime arguments: TypeInfo![T]()",
+                                    ));
+                                }
+                                parsed_generic_call = Some(Expression::TypeInfo(type_args.into_iter().next().unwrap()));
+                            } else {
+                                parsed_generic_call = Some(Expression::Call {
+                                    target: Box::new(expression.clone()),
+                                    type_arguments: type_args,
+                                    arguments,
+                                    overrides,
+                                });
+                            }
+                        }
+                    }
+                    if let Some(call_expr) = parsed_generic_call {
+                        expression = call_expr;
+                    } else {
+                        self.cursor = saved_pos;
+                        self.advance();
+                        self.skip_newlines();
+                        let index = self.parse_expression()?;
+                        self.skip_newlines();
+                        self.expect(Token::RBracket)?;
+                        expression = Expression::Index {
+                            expression: Box::new(expression),
+                            index: Box::new(index),
+                        };
+                    }
                 }
                 Token::Dot => {
                     self.advance();
@@ -824,21 +913,16 @@ impl Parser {
                         expression = Expression::Dereference(Box::new(expression));
                     } else if self.is(Token::Ampersand) {
                         self.advance();
-                        if matches!(self.peek(), Token::Identifier(name) if name == "box") {
+                        let is_mut = if self.is(Token::Mut) {
                             self.advance();
-                            expression = Expression::BoxValue(Box::new(expression));
+                            true
                         } else {
-                            let is_mut = if self.is(Token::Mut) {
-                                self.advance();
-                                true
-                            } else {
-                                false
-                            };
-                            expression = Expression::AddressOf {
-                                expression: Box::new(expression),
-                                is_mut,
-                            };
-                        }
+                            false
+                        };
+                        expression = Expression::AddressOf {
+                            expression: Box::new(expression),
+                            is_mut,
+                        };
                     } else if self.is(Token::At) {
                         self.advance();
                         let tag = self.expect_identifier()?;
@@ -880,6 +964,81 @@ impl Parser {
 
         Ok(expression)
     }
+    fn parse_call_arguments(
+        &mut self,
+        closing_token: Token,
+    ) -> Result<(Vec<Expression>, Vec<CallOverride>), String> {
+        let mut arguments = Vec::new();
+        let mut overrides = Vec::new();
+        self.skip_newlines();
+
+        while !self.is(closing_token.clone()) && !self.is(Token::Eof) {
+            let is_override = if self.is(Token::At)
+                && matches!(self.tokens.get(self.cursor + 1), Some(Token::Identifier(_)))
+            {
+                let after = self.tokens.get(self.cursor + 2);
+                !matches!(
+                    after,
+                    None
+                        | Some(Token::Comma)
+                        | Some(Token::RParen)
+                        | Some(Token::RBracket)
+                        | Some(Token::Newline)
+                        | Some(Token::Eof)
+                        | Some(Token::Dot)
+                        | Some(Token::LBracket)
+                        | Some(Token::LParen)
+                        | Some(Token::Equal)
+                        | Some(Token::EqualEqual)
+                        | Some(Token::NotEqual)
+                        | Some(Token::Less)
+                        | Some(Token::LessEqual)
+                        | Some(Token::Greater)
+                        | Some(Token::GreaterEqual)
+                        | Some(Token::Plus)
+                        | Some(Token::Minus)
+                        | Some(Token::Star)
+                        | Some(Token::Slash)
+                        | Some(Token::Percent)
+                        | Some(Token::PlusEqual)
+                        | Some(Token::MinusEqual)
+                        | Some(Token::StarEqual)
+                        | Some(Token::SlashEqual)
+                        | Some(Token::DotDotDotEqual)
+                        | Some(Token::As)
+                )
+            } else {
+                false
+            };
+
+            if is_override {
+                self.advance(); // consume '@'
+                let raw_name = self.expect_identifier()?;
+                check_snake_case(self.current_span(), "captured variable name", &raw_name)?;
+                self.skip_newlines();
+                let value = self.parse_expression()?;
+                overrides.push(CallOverride {
+                    name: format!("@{}", raw_name),
+                    value,
+                });
+            } else {
+                arguments.push(self.parse_expression()?);
+            }
+
+            while self.is(Token::Comma) || self.is(Token::Newline) {
+                self.advance();
+            }
+            self.skip_newlines();
+
+            if self.is(closing_token.clone()) {
+                break;
+            }
+        }
+
+        self.expect(closing_token)?;
+        Ok((arguments, overrides))
+    }
+
     fn parse_argument_list(&mut self, closing_token: Token) -> Result<Vec<Expression>, String> {
         let mut arguments = Vec::new();
         self.skip_newlines();
@@ -942,54 +1101,6 @@ impl Parser {
         self.is_identifier_like_at(self.cursor)
     }
 
-    fn is_struct_literal_start(&self) -> bool {
-        let mut idx = self.cursor;
-        while idx < self.tokens.len() && self.tokens[idx] == Token::Newline {
-            idx += 1;
-        }
-        if idx < self.tokens.len() {
-            match &self.tokens[idx] {
-                Token::Identifier(_)
-                | Token::Mut
-                | Token::If
-                | Token::Else
-                | Token::Match
-                | Token::Using
-                | Token::Defer
-                | Token::Return
-                | Token::Yield
-                | Token::Break
-                | Token::Continue
-                | Token::As
-                | Token::Repeat
-                | Token::While
-                | Token::Until
-                | Token::For
-                | Token::Mod
-                | Token::TypeOpaque
-                | Token::TypeS8
-                | Token::TypeS16
-                | Token::TypeS32
-                | Token::TypeS64
-                | Token::TypeU8
-                | Token::TypeU16
-                | Token::TypeU32
-                | Token::TypeU64
-                | Token::TypeUSize
-                | Token::TypeSSize => {
-                    idx += 1;
-                    while idx < self.tokens.len() && self.tokens[idx] == Token::Newline {
-                        idx += 1;
-                    }
-                    return idx < self.tokens.len() && self.tokens[idx] == Token::Colon;
-                }
-                Token::DotDotDot => return true,
-                _ => {}
-            }
-        }
-        false
-    }
-
     fn parse_primary(&mut self) -> Result<Expression, String> {
         match self.peek().clone() {
             Token::Integer(value) => {
@@ -1004,6 +1115,36 @@ impl Parser {
                 self.advance();
                 let operand = self.parse_unary()?;
                 Ok(Expression::Spread(Box::new(operand)))
+            }
+            Token::Dot => {
+                self.advance();
+                self.skip_newlines();
+                if self.is(Token::LBrace) {
+                    self.advance();
+                    self.skip_newlines();
+                    let implicit_spread = self.pending_struct_spread.take();
+                    let fields = self.parse_struct_fields(Token::RBrace, implicit_spread)?;
+                    Ok(Expression::Struct(fields))
+                } else if self.is(Token::LParen) {
+                    self.advance();
+                    self.skip_newlines();
+                    let mut elements = Vec::new();
+                    while !self.is(Token::RParen) && !self.is(Token::Eof) {
+                        elements.push(self.parse_expression()?);
+                        let had_sep = self.is(Token::Comma) || self.is(Token::Newline);
+                        while self.is(Token::Comma) || self.is(Token::Newline) {
+                            self.advance();
+                        }
+                        if !had_sep {
+                            break;
+                        }
+                    }
+                    self.expect(Token::RParen)?;
+                    Ok(Expression::Tuple(elements))
+                } else {
+                    let name = self.expect_field_name()?;
+                    Ok(Expression::Symbol(name))
+                }
             }
             Token::Symbol(name) => {
                 self.advance();
@@ -1033,6 +1174,18 @@ impl Parser {
                             expression: Box::new(expr),
                             target: Box::new(target),
                         });
+                    } else if name == "TypeInfo" {
+                        self.skip_newlines();
+                        self.expect(Token::LBracket)?;
+                        self.skip_newlines();
+                        let ty = self.parse_type()?;
+                        self.skip_newlines();
+                        self.expect(Token::RBracket)?;
+                        self.skip_newlines();
+                        self.expect(Token::LParen)?;
+                        self.skip_newlines();
+                        self.expect(Token::RParen)?;
+                        return Ok(Expression::TypeInfo(ty));
                     } else if name == "Src" {
                         self.skip_newlines();
                         self.expect(Token::LParen)?;
@@ -1061,45 +1214,17 @@ impl Parser {
             }
             Token::At => {
                 self.advance();
-                let tag = self.expect_identifier()?;
-                if tag == "ctx" {
-                    return Ok(Expression::Context);
-                } else if tag == "caller_source_location" {
-                    return Ok(Expression::CallerSourceLocation);
-                }
-                return Err(format!(
-                    "unknown intrinsic variable '@{}', expected '@ctx' or '@caller_source_location'",
-                    tag
-                ));
+                let raw_name = self.expect_identifier()?;
+                check_snake_case(self.current_span(), "captured variable name", &raw_name)?;
+                Ok(Expression::Identifier(format!("@{}", raw_name)))
             }
             Token::LParen => {
                 self.advance();
                 self.skip_newlines();
-
-                if self.is(Token::RParen) {
-                    self.advance();
-                    Ok(Expression::Tuple(Vec::new()))
-                } else {
-                    let first = self.parse_expression()?;
-                    self.skip_newlines();
-                    if self.is(Token::Comma) {
-                        let mut elements = vec![first];
-                        while self.is(Token::Comma) {
-                            self.advance();
-                            self.skip_newlines();
-                            if self.is(Token::RParen) {
-                                break;
-                            }
-                            elements.push(self.parse_expression()?);
-                            self.skip_newlines();
-                        }
-                        self.expect(Token::RParen)?;
-                        Ok(Expression::Tuple(elements))
-                    } else {
-                        self.expect(Token::RParen)?;
-                        Ok(first)
-                    }
-                }
+                let inner = self.parse_expression()?;
+                self.skip_newlines();
+                self.expect(Token::RParen)?;
+                Ok(inner)
             }
             Token::LBracket => {
                 self.advance();
@@ -1126,56 +1251,37 @@ impl Parser {
             Token::LBrace => {
                 self.advance();
                 self.skip_newlines();
-
-                if self.is_struct_literal_start() {
-                    let fields = self.parse_struct_fields(Token::RBrace)?;
-                    Ok(Expression::Struct(fields))
-                } else {
-                    self.parse_block_body()
-                }
+                self.parse_block_body()
             }
             Token::If => self.parse_if_expression(),
             Token::Match => self.parse_match_expression(),
             Token::Mut => {
                 let mut_span = self.current_span().clone();
                 self.advance();
-                let name = self.expect_identifier()?;
-                check_snake_case(&mut_span, "variable name", &name)?;
-                if self.is(Token::Colon) {
+                let name = if self.is(Token::At) {
                     self.advance();
-                    self.skip_newlines();
-                    let ty = self.parse_type()?;
-                    let value = if self.is(Token::ColonEqual) {
-                        self.advance();
-                        self.skip_newlines();
-                        Some(Box::new(self.parse_expression()?))
-                    } else {
-                        None
-                    };
-                    Ok(Expression::Var {
-                        name,
-                        ty: Some(ty),
-                        value,
-                    })
-                } else if self.is(Token::ColonEqual) {
-                    self.advance();
-                    self.skip_newlines();
-                    let value = self.parse_expression()?;
-                    Ok(Expression::Var {
-                        name,
-                        ty: None,
-                        value: Some(Box::new(value)),
-                    })
+                    let raw_name = self.expect_identifier()?;
+                    check_snake_case(&mut_span, "captured variable name", &raw_name)?;
+                    format!("@{}", raw_name)
                 } else {
-                    Err(format_error(
+                    let n = self.expect_identifier()?;
+                    check_snake_case(&mut_span, "variable name", &n)?;
+                    n
+                };
+                if self.is(Token::Colon) {
+                    return Err(format_error(
                         self.current_span(),
-                        &format!(
-                            "expected ':' or ':=' after 'mut {}', found {}",
-                            name,
-                            self.peek()
-                        ),
-                    ))
+                        "explicit type annotations are not allowed on variables; use type inference with '='",
+                    ));
                 }
+                self.expect(Token::Equal)?;
+                self.skip_newlines();
+                let value = self.parse_expression()?;
+                Ok(Expression::Var {
+                    name,
+                    ty: None,
+                    value: Some(Box::new(value)),
+                })
             }
             Token::Defer => {
                 self.advance();
@@ -1281,8 +1387,10 @@ impl Parser {
     pub fn parse_struct_fields(
         &mut self,
         closing_token: Token,
+        implicit_spread: Option<Expression>,
     ) -> Result<Vec<StructFieldInit>, String> {
         let mut fields = Vec::new();
+        let mut last_spread = implicit_spread;
         self.skip_newlines();
 
         while !self.is(closing_token.clone()) && !self.is(Token::Eof) {
@@ -1294,17 +1402,69 @@ impl Parser {
             if self.is(Token::DotDotDot) {
                 self.advance();
                 let value = self.parse_expression()?;
+                last_spread = Some(value.clone());
                 fields.push(StructFieldInit { name: None, value });
             } else {
                 let name = self.expect_field_name()?;
                 check_snake_case(&self.current_span(), "field name", &name)?;
                 self.skip_newlines();
-                self.expect(Token::Colon)?;
-                self.skip_newlines();
 
-                let value = self.parse_expression()?;
+                let value = if self.is(Token::Equal) {
+                    self.advance();
+                    self.skip_newlines();
+                    self.parse_expression()?
+                } else if let Some(op) = match self.peek() {
+                    Token::PlusEqual => Some(BinaryOperator::Add),
+                    Token::MinusEqual => Some(BinaryOperator::Subtract),
+                    Token::StarEqual => Some(BinaryOperator::Multiply),
+                    Token::SlashEqual => Some(BinaryOperator::Divide),
+                    _ => None,
+                } {
+                    let base = last_spread.as_ref().ok_or_else(|| {
+                        format!(
+                            "compound field assignment for '{}' requires a preceding '...base' spread in struct literal",
+                            name
+                        )
+                    })?;
+                    self.advance();
+                    self.skip_newlines();
+                    let rhs = self.parse_expression()?;
+                    Expression::Binary {
+                        left: Box::new(Expression::Member {
+                            expression: Box::new(base.clone()),
+                            field: name.clone(),
+                        }),
+                        operator: op,
+                        right: Box::new(rhs),
+                    }
+                } else if self.is(Token::DotDotDotEqual) {
+                    let base = last_spread.as_ref().ok_or_else(|| {
+                        format!(
+                            "override field assignment '...=' for '{}' requires a preceding '...base' spread in struct literal",
+                            name
+                        )
+                    })?;
+                    let base_field = Expression::Member {
+                        expression: Box::new(base.clone()),
+                        field: name.clone(),
+                    };
+                    self.advance();
+                    self.skip_newlines();
+                    let prev_spread = self.pending_struct_spread.replace(base_field.clone());
+                    let rhs_res = self.parse_expression();
+                    self.pending_struct_spread = prev_spread;
+                    desugar_override_rhs(base_field, rhs_res?)?
+                } else {
+                    return Err(format_error(
+                        self.current_span(),
+                        "expected '=', '+=', '-=', '*=', '/=', or '...=' after struct field name",
+                    ));
+                };
 
-                fields.push(StructFieldInit { name: Some(name), value });
+                fields.push(StructFieldInit {
+                    name: Some(name),
+                    value,
+                });
             }
 
             self.skip_newlines();
@@ -1429,25 +1589,27 @@ impl Parser {
         self.expect(Token::For)?;
         self.skip_newlines();
 
-        let saved_cursor = self.cursor;
-        let binder = if let Token::Identifier(name) = self.peek().clone() {
-            let name_span = self.current_span().clone();
+        let first_span = self.current_span().clone();
+        let first = self.parse_expression()?;
+        self.skip_newlines();
+
+        let (binder, iterable) = if self.is(Token::In) {
+            let name = match crate::syntax::unspanned_expression(&first) {
+                Expression::Identifier(name) => name.clone(),
+                _ => {
+                    return Err(format_error(
+                        &first_span,
+                        "expected identifier before 'in' in 'for' loop",
+                    ));
+                }
+            };
+            check_snake_case(&first_span, "binding name", &name)?;
             self.advance();
             self.skip_newlines();
-            if self.is(Token::In) {
-                self.advance();
-                self.skip_newlines();
-                check_snake_case(&name_span, "binding name", &name)?;
-                Some(name)
-            } else {
-                self.cursor = saved_cursor;
-                None
-            }
+            (Some(name), self.parse_expression()?)
         } else {
-            None
+            (None, first)
         };
-
-        let iterable = self.parse_expression()?;
         self.skip_newlines();
 
         let body = self.parse_block()?;
@@ -1466,10 +1628,10 @@ impl Parser {
             idx += 1;
         }
 
-        if idx < self.tokens.len() && self.tokens[idx] == Token::Pipe {
+        if idx < self.tokens.len() && self.tokens[idx] == Token::Or {
             self.skip_newlines();
             let mut variants = vec![first];
-            while self.is(Token::Pipe) {
+            while self.is(Token::Or) {
                 self.advance();
                 self.skip_newlines();
                 variants.push(self.parse_single_type()?);
@@ -1477,7 +1639,7 @@ impl Parser {
                 while next_idx < self.tokens.len() && self.tokens[next_idx] == Token::Newline {
                     next_idx += 1;
                 }
-                if next_idx < self.tokens.len() && self.tokens[next_idx] == Token::Pipe {
+                if next_idx < self.tokens.len() && self.tokens[next_idx] == Token::Or {
                     self.skip_newlines();
                 }
             }
@@ -1495,10 +1657,8 @@ impl Parser {
                 Ok(Type::Never)
             }
             Token::Identifier(first) if first == "_" => {
-                return Err(format_error(
-                    self.current_span(),
-                    "'_' inferred types are not supported; use explicit type parameters like '<T>'",
-                ));
+                self.advance();
+                Ok(Type::Inferred)
             }
             Token::Identifier(first) => {
                 self.advance();
@@ -1513,7 +1673,32 @@ impl Parser {
                 } else {
                     first
                 };
-                Ok(Type::Alias(name))
+                if self.is(Token::LBracket) {
+                    self.advance();
+                    self.skip_newlines();
+                    let mut type_arguments = Vec::new();
+                    while !self.is(Token::RBracket) && !self.is(Token::Eof) {
+                        type_arguments.push(self.parse_type()?);
+                        self.skip_newlines();
+                        if self.is(Token::Comma) {
+                            self.advance();
+                            self.skip_newlines();
+                        }
+                    }
+                    self.expect(Token::RBracket)?;
+                    Ok(Type::Generic {
+                        name,
+                        type_arguments,
+                    })
+                } else {
+                    Ok(Type::Alias(name))
+                }
+            }
+            Token::Dot => {
+                self.advance();
+                self.skip_newlines();
+                let name = self.expect_field_name()?;
+                Ok(Type::Symbol(name))
             }
             Token::Symbol(name) => {
                 self.advance();
@@ -1584,24 +1769,35 @@ impl Parser {
             Token::LParen => {
                 self.advance();
                 self.skip_newlines();
-
-                let mut types = Vec::new();
                 if self.is(Token::RParen) {
                     self.advance();
-                    return Ok(Type::Tuple(types));
+                    return Ok(Type::Tuple(Vec::new()));
                 }
                 let first = self.parse_type()?;
-                self.skip_newlines();
-                if self.is(Token::Comma) {
-                    types.push(first);
-                    while self.is(Token::Comma) {
+                let has_comma = self.is(Token::Comma);
+                let has_newline = self.is(Token::Newline);
+                if has_comma || has_newline {
+                    while self.is(Token::Comma) || self.is(Token::Newline) {
                         self.advance();
-                        self.skip_newlines();
-                        if self.is(Token::RParen) {
+                    }
+                    if self.is(Token::RParen) {
+                        self.advance();
+                        if has_comma {
+                            return Ok(Type::Tuple(vec![first]));
+                        } else {
+                            return Ok(first);
+                        }
+                    }
+                    let mut types = vec![first];
+                    while !self.is(Token::RParen) && !self.is(Token::Eof) {
+                        types.push(self.parse_type()?);
+                        let had_sep = self.is(Token::Comma) || self.is(Token::Newline);
+                        while self.is(Token::Comma) || self.is(Token::Newline) {
+                            self.advance();
+                        }
+                        if !had_sep {
                             break;
                         }
-                        types.push(self.parse_type()?);
-                        self.skip_newlines();
                     }
                     self.expect(Token::RParen)?;
                     Ok(Type::Tuple(types))
@@ -1618,14 +1814,6 @@ impl Parser {
                 while !self.is(Token::RBrace) && !self.is(Token::Eof) {
                     let field_name = self.expect_field_name()?;
                     check_snake_case(&self.current_span(), "field name", &field_name)?;
-                    if self.is(Token::Colon) {
-                        self.advance();
-                    } else {
-                        return Err(format!(
-                            "expected ':' after field name, found {}",
-                            self.peek()
-                        ));
-                    }
                     self.skip_newlines();
                     let ty = self.parse_type()?;
                     fields.push(StructFieldType {
@@ -1645,9 +1833,9 @@ impl Parser {
                 self.advance();
                 self.expect(Token::LParen)?;
                 self.skip_newlines();
+                let mut captured = Vec::new();
                 let mut parameters = Vec::new();
                 let mut is_variadic = false;
-                let mut uses_ctx = false;
                 while !self.is(Token::RParen) && !self.is(Token::Eof) {
                     if self.is(Token::DotDotDot) {
                         self.advance();
@@ -1657,21 +1845,18 @@ impl Parser {
                     }
                     if self.is(Token::At) {
                         self.advance();
-                        let tag = self.expect_identifier()?;
-                        if tag == "ctx" {
-                            if uses_ctx {
-                                return Err(format_error(
-                                    self.current_span(),
-                                    "duplicate '@ctx' in function type",
-                                ));
-                            }
-                            uses_ctx = true;
-                        } else {
+                        let raw_name = self.expect_identifier()?;
+                        check_snake_case(self.current_span(), "captured variable name", &raw_name)?;
+                        let cap_name = format!("@{}", raw_name);
+                        if captured.iter().any(|p: &Parameter| p.name == cap_name) {
                             return Err(format_error(
                                 self.current_span(),
-                                &format!("unexpected '@{}' in function type, expected '@ctx'", tag),
+                                &format!("duplicate '{}' in function type", cap_name),
                             ));
                         }
+                        self.skip_newlines();
+                        let ty = self.parse_type()?;
+                        captured.push(Parameter { name: cap_name, ty });
                         self.skip_newlines();
                         while self.is(Token::Comma) {
                             self.advance();
@@ -1679,20 +1864,7 @@ impl Parser {
                         }
                         continue;
                     }
-                    let mut lookahead = self.cursor + 1;
-                    while lookahead < self.tokens.len() && self.tokens[lookahead] == Token::Newline {
-                        lookahead += 1;
-                    }
-                    let is_named = self.tokens.get(lookahead) == Some(&Token::Colon);
-                    let ty = if is_named {
-                        let _ = self.expect_field_name()?;
-                        self.skip_newlines();
-                        self.advance(); // consume ':'
-                        self.skip_newlines();
-                        self.parse_type()?
-                    } else {
-                        self.parse_type()?
-                    };
+                    let ty = self.parse_type()?;
                     parameters.push(ty);
                     self.skip_newlines();
                     while self.is(Token::Comma) {
@@ -1702,25 +1874,27 @@ impl Parser {
                 }
                 self.expect(Token::RParen)?;
                 self.skip_newlines();
-                let return_type = if self.is(Token::Arrow) {
-                    self.advance();
-                    self.skip_newlines();
+                let return_type = if !self.is(Token::Comma)
+                    && !self.is(Token::RParen)
+                    && !self.is(Token::RBrace)
+                    && !self.is(Token::Newline)
+                {
                     self.parse_type()?
                 } else {
                     Type::Symbol("none".to_string())
                 };
                 Ok(Type::Function {
+                    captured,
                     parameters,
                     return_type: Box::new(return_type),
                     is_variadic,
-                    uses_ctx,
                 })
             }
             token => return Err(format!("expected type, found {}", token)),
         };
         let mut ty = ty_res?;
 
-        while self.is(Token::Dot) {
+        while self.is(Token::Dot) && self.tokens.get(self.cursor + 1) == Some(&Token::Ampersand) {
             self.advance();
             self.expect(Token::Ampersand)?;
             let is_mut = if self.is(Token::Mut) {
@@ -1736,5 +1910,33 @@ impl Parser {
         }
 
         Ok(ty)
+    }
+}
+
+fn desugar_override_rhs(base: Expression, value: Expression) -> Result<Expression, String> {
+    let mut spread_fields = vec![StructFieldInit {
+        name: None,
+        value: base,
+    }];
+    match unspanned_expression(&value) {
+        Expression::Struct(fields) => {
+            spread_fields.extend(fields.clone());
+            Ok(Expression::Struct(spread_fields))
+        }
+        Expression::Cast {
+            expression: inner,
+            ty,
+        } => {
+            if let Expression::Struct(fields) = unspanned_expression(inner) {
+                spread_fields.extend(fields.clone());
+                Ok(Expression::Cast {
+                    expression: Box::new(Expression::Struct(spread_fields)),
+                    ty: ty.clone(),
+                })
+            } else {
+                Err("right-hand side of '...=' must be a struct literal".to_string())
+            }
+        }
+        _ => Err("right-hand side of '...=' must be a struct literal".to_string()),
     }
 }

@@ -1,9 +1,9 @@
-func Check(u: s32 | :error | :none) -> s32 {
+fun Check (u s32 or :error or :none) s32 {
     return match u using v {
         :error => 0
         s32 => v
     }
 }
 
-func Main() -> :none {}
+fun Main () :none {}
 

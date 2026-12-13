@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use crate::syntax::{StructFieldType, Type};
+use crate::syntax::{Parameter, StructFieldType, Type};
 use super::{Checker, ModuleScope};
 
 impl<'a> Checker<'a> {
@@ -130,6 +130,13 @@ impl<'a> Checker<'a> {
             err_sym("not_found"),
             err_sym("interrupted"),
             err_sym("io_error"),
+            err_sym("bad_fd"),
+            err_sym("would_block"),
+            err_sym("out_of_memory"),
+            err_sym("access_denied"),
+            err_sym("already_exists"),
+            err_sym("not_a_directory"),
+            err_sym("is_a_directory"),
             err_sym("invalid_argument"),
             err_sym("no_space"),
             err_sym("broken_pipe"),
@@ -179,11 +186,17 @@ impl<'a> Checker<'a> {
                         log_level_variants,
                         log_level_struct.clone(),
                         Self::source_location_type(),
-                        Self::generic_type(),
+                        Self::string_type(),
                     ],
                     return_type: Box::new(Type::Symbol("none".to_string())),
                     is_variadic: false,
-                    uses_ctx: true,
+                    captured: vec![Parameter {
+                        name: "@ctx".to_string(),
+                        ty: Type::Pointer {
+                            element: Box::new(Type::Alias("Context".to_string())),
+                            is_mut: false,
+                        },
+                    }],
                 },
             },
             StructFieldType {
@@ -202,7 +215,13 @@ impl<'a> Checker<'a> {
                         },
                     ])),
                     is_variadic: false,
-                    uses_ctx: true,
+                    captured: vec![Parameter {
+                        name: "@ctx".to_string(),
+                        ty: Type::Pointer {
+                            element: Box::new(Type::Alias("Context".to_string())),
+                            is_mut: false,
+                        },
+                    }],
                 },
             },
             StructFieldType {
@@ -223,7 +242,13 @@ impl<'a> Checker<'a> {
                         },
                     ])),
                     is_variadic: false,
-                    uses_ctx: true,
+                    captured: vec![Parameter {
+                        name: "@ctx".to_string(),
+                        ty: Type::Pointer {
+                            element: Box::new(Type::Alias("Context".to_string())),
+                            is_mut: false,
+                        },
+                    }],
                 },
             },
             StructFieldType {
@@ -235,25 +260,43 @@ impl<'a> Checker<'a> {
                     }],
                     return_type: Box::new(Type::Symbol("none".to_string())),
                     is_variadic: false,
-                    uses_ctx: true,
+                    captured: vec![Parameter {
+                        name: "@ctx".to_string(),
+                        ty: Type::Pointer {
+                            element: Box::new(Type::Alias("Context".to_string())),
+                            is_mut: false,
+                        },
+                    }],
                 },
             },
             StructFieldType {
                 name: "printer".to_string(),
                 ty: Type::Function {
-                    parameters: vec![Self::generic_type()],
+                    parameters: vec![Self::string_type()],
                     return_type: Box::new(with_io_err(Type::Symbol("none".to_string()))),
                     is_variadic: false,
-                    uses_ctx: true,
+                    captured: vec![Parameter {
+                        name: "@ctx".to_string(),
+                        ty: Type::Pointer {
+                            element: Box::new(Type::Alias("Context".to_string())),
+                            is_mut: false,
+                        },
+                    }],
                 },
             },
             StructFieldType {
                 name: "panic".to_string(),
                 ty: Type::Function {
-                    parameters: vec![Self::generic_type()],
+                    parameters: vec![Self::string_type()],
                     return_type: Box::new(Type::Never),
                     is_variadic: false,
-                    uses_ctx: true,
+                    captured: vec![Parameter {
+                        name: "@ctx".to_string(),
+                        ty: Type::Pointer {
+                            element: Box::new(Type::Alias("Context".to_string())),
+                            is_mut: false,
+                        },
+                    }],
                 },
             },
             StructFieldType {
@@ -262,7 +305,13 @@ impl<'a> Checker<'a> {
                     parameters: vec![Self::string_type(), open_mode_variants],
                     return_type: Box::new(with_io_err(Type::S32)),
                     is_variadic: false,
-                    uses_ctx: true,
+                    captured: vec![Parameter {
+                        name: "@ctx".to_string(),
+                        ty: Type::Pointer {
+                            element: Box::new(Type::Alias("Context".to_string())),
+                            is_mut: false,
+                        },
+                    }],
                 },
             },
             StructFieldType {
@@ -271,7 +320,13 @@ impl<'a> Checker<'a> {
                     parameters: vec![Type::S32],
                     return_type: Box::new(with_io_err(Type::Symbol("none".to_string()))),
                     is_variadic: false,
-                    uses_ctx: true,
+                    captured: vec![Parameter {
+                        name: "@ctx".to_string(),
+                        ty: Type::Pointer {
+                            element: Box::new(Type::Alias("Context".to_string())),
+                            is_mut: false,
+                        },
+                    }],
                 },
             },
             StructFieldType {
@@ -287,7 +342,13 @@ impl<'a> Checker<'a> {
                     ],
                     return_type: Box::new(with_io_err(Type::USize)),
                     is_variadic: false,
-                    uses_ctx: true,
+                    captured: vec![Parameter {
+                        name: "@ctx".to_string(),
+                        ty: Type::Pointer {
+                            element: Box::new(Type::Alias("Context".to_string())),
+                            is_mut: false,
+                        },
+                    }],
                 },
             },
             StructFieldType {
@@ -303,7 +364,13 @@ impl<'a> Checker<'a> {
                     ],
                     return_type: Box::new(with_io_err(Type::USize)),
                     is_variadic: false,
-                    uses_ctx: true,
+                    captured: vec![Parameter {
+                        name: "@ctx".to_string(),
+                        ty: Type::Pointer {
+                            element: Box::new(Type::Alias("Context".to_string())),
+                            is_mut: false,
+                        },
+                    }],
                 },
             },
             StructFieldType {
@@ -312,7 +379,13 @@ impl<'a> Checker<'a> {
                     parameters: vec![Type::S32, Type::S64, seek_whence_variants],
                     return_type: Box::new(with_io_err(Type::U64)),
                     is_variadic: false,
-                    uses_ctx: true,
+                    captured: vec![Parameter {
+                        name: "@ctx".to_string(),
+                        ty: Type::Pointer {
+                            element: Box::new(Type::Alias("Context".to_string())),
+                            is_mut: false,
+                        },
+                    }],
                 },
             },
         ])
@@ -363,7 +436,7 @@ impl<'a> Checker<'a> {
             block_yield_stack: Vec::new(),
             counter: 0,
             current_definition_name: None,
-            current_definition_uses_caller_location: false,
+            specialized_definitions: Vec::new(),
         };
 
         checker.predeclare_scope_signatures();
@@ -420,9 +493,6 @@ impl<'a> Checker<'a> {
     pub fn slice_element_type(&self, ty: &Type) -> Result<Type, String> {
         let resolved = self.resolve_type(ty)?;
         if let Type::Struct(fields) = &resolved {
-            if fields.len() == 3 && fields[0].name == "ptr" && fields[2].name == "info" {
-                return Ok(Self::generic_type());
-            }
             if fields.len() == 2 && fields[0].name == "ptr" {
                 let pointer = self.resolve_type(&fields[0].ty)?;
                 if let Type::Pointer { element, .. } = pointer {
@@ -575,22 +645,27 @@ impl<'a> Checker<'a> {
                 format!("14_tuple_({})", inner)
             }
             Type::Function {
+                captured,
                 parameters,
                 return_type,
                 is_variadic,
-                uses_ctx,
             } => {
+                let caps = captured
+                    .iter()
+                    .map(|c| format!("{}:{}", c.name, Self::canonical_type_key_depth(&c.ty, depth + 1)))
+                    .collect::<Vec<_>>()
+                    .join(",");
                 let params = parameters
                     .iter()
                     .map(|p| Self::canonical_type_key_depth(p, depth + 1))
                     .collect::<Vec<_>>()
                     .join(",");
                 format!(
-                    "15_fn_({})_{}_{}_{}",
+                    "15_fn_({})_({})_{}_{}",
+                    caps,
                     params,
                     Self::canonical_type_key_depth(return_type, depth + 1),
                     is_variadic,
-                    uses_ctx
                 )
             }
             Type::Union(variants) => {
@@ -600,6 +675,14 @@ impl<'a> Checker<'a> {
                     .collect::<Vec<_>>()
                     .join("|");
                 format!("16_union_{}", inner)
+            }
+            Type::Generic { name, type_arguments } => {
+                let args = type_arguments
+                    .iter()
+                    .map(|a| Self::canonical_type_key_depth(a, depth + 1))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                format!("17_generic_{}[{}]", name, args)
             }
         }
     }
@@ -617,6 +700,18 @@ impl<'a> Checker<'a> {
                         "{}: error: unknown type '{}'",
                         self.current_file_path, name
                     ));
+                }
+                Ok(())
+            }
+            Type::Generic { name, type_arguments } => {
+                if self.scope.lookup_type_alias(name).is_none() {
+                    return Err(format!(
+                        "{}: error: unknown type '{}'",
+                        self.current_file_path, name
+                    ));
+                }
+                for arg in type_arguments {
+                    self.validate_user_type(arg)?;
                 }
                 Ok(())
             }
@@ -673,6 +768,32 @@ impl<'a> Checker<'a> {
                 visited.remove(name);
                 Ok(resolved)
             }
+            Type::Generic { name, type_arguments } => {
+                let alias = self
+                    .scope
+                    .lookup_type_alias(name)
+                    .or_else(|| self.scope.home_type_aliases.get(name).map(|p| &p.item))
+                    .ok_or_else(|| {
+                        format!("{}: error: unknown type '{}'", self.current_file_path, name)
+                    })?
+                    .clone();
+                if alias.type_parameters.len() != type_arguments.len() {
+                    return Err(format!(
+                        "{}: error: generic type '{}' expects {} type arguments, found {}",
+                        self.current_file_path,
+                        name,
+                        alias.type_parameters.len(),
+                        type_arguments.len()
+                    ));
+                }
+                let mut subs = HashMap::new();
+                for (tp, ta) in alias.type_parameters.iter().zip(type_arguments.iter()) {
+                    let resolved_ta = self.resolve_type_inner(ta, visited, false)?;
+                    subs.insert(tp.clone(), resolved_ta);
+                }
+                let instantiated = crate::sema::checker::substitute_type_ast(&alias.target, &subs);
+                self.resolve_type_inner(&instantiated, visited, indirect)
+            }
             Type::Struct(fields) => {
                 let resolved_fields = fields
                     .iter()
@@ -701,21 +822,30 @@ impl<'a> Checker<'a> {
                 size: *size,
             }),
             Type::Function {
+                captured,
                 parameters,
                 return_type,
                 is_variadic,
-                uses_ctx,
             } => {
+                let caps = captured
+                    .iter()
+                    .map(|c| {
+                        Ok(crate::syntax::Parameter {
+                            name: c.name.clone(),
+                            ty: self.resolve_type_inner(&c.ty, visited, true)?,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, String>>()?;
                 let params = parameters
                     .iter()
                     .map(|p| self.resolve_type_inner(p, visited, true))
                     .collect::<Result<Vec<_>, _>>()?;
                 let ret = self.resolve_type_inner(return_type, visited, true)?;
                 Ok(Type::Function {
+                    captured: caps,
                     parameters: params,
                     return_type: Box::new(ret),
                     is_variadic: *is_variadic,
-                    uses_ctx: *uses_ctx,
                 })
             }
             Type::Union(variants) => {
@@ -848,6 +978,12 @@ impl<'a> Checker<'a> {
                 if let Some(name) = self.match_composite_alias(ty) {
                     return name;
                 }
+                if elements.is_empty() {
+                    return "()".to_string();
+                }
+                if elements.len() == 1 {
+                    return format!("({},)", self.display_type_inner(&elements[0], depth + 1));
+                }
                 let inner = elements
                     .iter()
                     .map(|e| self.display_type_inner(e, depth + 1))
@@ -861,23 +997,23 @@ impl<'a> Checker<'a> {
                 }
                 let inner = fields
                     .iter()
-                    .map(|f| format!("{}: {}", f.name, self.display_type_inner(&f.ty, depth + 1)))
+                    .map(|f| format!("{} {}", f.name, self.display_type_inner(&f.ty, depth + 1)))
                     .collect::<Vec<_>>()
                     .join(", ");
                 format!("{{ {} }}", inner)
             }
             Type::Function {
+                captured,
                 parameters,
                 return_type,
                 is_variadic,
-                uses_ctx,
             } => {
                 if let Some(name) = self.match_composite_alias(ty) {
                     return name;
                 }
                 let mut parts = Vec::new();
-                if *uses_ctx {
-                    parts.push("@ctx".to_string());
+                for c in captured {
+                    parts.push(format!("{} {}", c.name, self.display_type_inner(&c.ty, depth + 1)));
                 }
                 for p in parameters {
                     parts.push(self.display_type_inner(p, depth + 1));
@@ -886,7 +1022,7 @@ impl<'a> Checker<'a> {
                     parts.push("...".to_string());
                 }
                 format!(
-                    "func({}) -> {}",
+                    "fun({}) {}",
                     parts.join(", "),
                     self.display_type_inner(return_type, depth + 1)
                 )
@@ -935,7 +1071,7 @@ impl<'a> Checker<'a> {
                     .map(|v| self.display_type_inner(v, depth + 1))
                     .collect();
                 parts.extend(folded_names);
-                parts.join(" | ")
+                parts.join(" or ")
             }
             _ => format!("{}", ty),
         }
@@ -1085,10 +1221,11 @@ impl<'a> Checker<'a> {
                     elems1.len() == elems2.len()
                         && elems1.iter().zip(elems2.iter()).all(|(a, b)| equivalent(a, b, aliases, visited, self_t1, self_t2))
                 }
-                (Type::Function { parameters: p1, return_type: r1, is_variadic: v1, uses_ctx: c1 },
-                 Type::Function { parameters: p2, return_type: r2, is_variadic: v2, uses_ctx: c2 }) => {
+                (Type::Function { captured: c1, parameters: p1, return_type: r1, is_variadic: v1 },
+                 Type::Function { captured: c2, parameters: p2, return_type: r2, is_variadic: v2 }) => {
                     v1 == v2
-                        && c1 == c2
+                        && c1.len() == c2.len()
+                        && c1.iter().zip(c2.iter()).all(|(a, b)| a.name == b.name && equivalent(&a.ty, &b.ty, aliases, visited, self_t1, self_t2))
                         && p1.len() == p2.len()
                         && p1.iter().zip(p2.iter()).all(|(a, b)| equivalent(a, b, aliases, visited, self_t1, self_t2))
                         && equivalent(r1, r2, aliases, visited, self_t1, self_t2)
@@ -1627,20 +1764,21 @@ impl<'a> Checker<'a> {
                 ) => s1 == s2 && compatible(e1, e2, aliases, visited, self_p, self_e),
                 (
                     Type::Function {
+                        captured: c1,
                         parameters: p1,
                         return_type: r1,
                         is_variadic: v1,
-                        uses_ctx: c1,
                     },
                     Type::Function {
+                        captured: c2,
                         parameters: p2,
                         return_type: r2,
                         is_variadic: v2,
-                        uses_ctx: c2,
                     },
                 ) => {
                     *v1 == *v2
-                        && *c1 == *c2
+                        && c1.len() == c2.len()
+                        && c1.iter().zip(c2.iter()).all(|(a, b)| a.name == b.name && compatible(&a.ty, &b.ty, aliases, visited, self_p, self_e))
                         && p1.len() == p2.len()
                         && p1
                             .iter()
@@ -1900,20 +2038,21 @@ impl<'a> Checker<'a> {
                 }
                 (
                     Type::Function {
+                        captured: c1,
                         parameters: p1,
                         return_type: r1,
                         is_variadic: v1,
-                        uses_ctx: c1,
                     },
                     Type::Function {
+                        captured: c2,
                         parameters: p2,
                         return_type: r2,
                         is_variadic: v2,
-                        uses_ctx: c2,
                     },
                 ) => {
                     return v1 == v2
-                        && c1 == c2
+                        && c1.len() == c2.len()
+                        && c1.iter().zip(c2.iter()).all(|(a, b)| a.name == b.name && supported(&a.ty, &b.ty, aliases, visited, self_s, self_t))
                         && p1.len() == p2.len()
                         && p1
                             .iter()

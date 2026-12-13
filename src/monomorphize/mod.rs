@@ -148,21 +148,28 @@ pub fn substitute_type(ty: &Type, substitutions: &HashMap<String, Type>) -> Type
             Type::Union(new_variants)
         }
         Type::Function {
+            captured,
             parameters,
             return_type,
             is_variadic,
-            uses_ctx,
         } => {
+            let new_caps = captured
+                .iter()
+                .map(|c| crate::syntax::Parameter {
+                    name: c.name.clone(),
+                    ty: substitute_type(&c.ty, substitutions),
+                })
+                .collect();
             let new_params = parameters
                 .iter()
                 .map(|p| substitute_type(p, substitutions))
                 .collect();
             let new_ret = substitute_type(return_type, substitutions);
             Type::Function {
+                captured: new_caps,
                 parameters: new_params,
                 return_type: Box::new(new_ret),
                 is_variadic: *is_variadic,
-                uses_ctx: *uses_ctx,
             }
         }
         other => other.clone(),
@@ -211,13 +218,16 @@ pub fn substitute_expression(expr: &mut Expression, substitutions: &HashMap<Stri
             substitute_expression(left, substitutions);
             substitute_expression(right, substitutions);
         }
-        Expression::Call { target, type_arguments, arguments } => {
+        Expression::Call { target, type_arguments, arguments, overrides } => {
             substitute_expression(target, substitutions);
             for ta in type_arguments {
                 *ta = substitute_type(ta, substitutions);
             }
             for arg in arguments {
                 substitute_expression(arg, substitutions);
+            }
+            for ov in overrides {
+                substitute_expression(&mut ov.value, substitutions);
             }
         }
         Expression::Index { expression, index } => {
@@ -307,8 +317,6 @@ pub fn substitute_expression(expr: &mut Expression, substitutions: &HashMap<Stri
         | Expression::Symbol(_)
         | Expression::Break
         | Expression::Continue
-        | Expression::Context
-        | Expression::CallerSourceLocation
         | Expression::Src { .. } => {}
     }
 }
@@ -411,7 +419,7 @@ fn scan_and_rewrite_expression(
         Expression::Spanned { expression, .. } => {
             scan_and_rewrite_expression(expression, scope, generated, changed)?;
         }
-        Expression::Call { target, type_arguments, arguments } => {
+        Expression::Call { target, type_arguments, arguments, overrides } => {
             if let Expression::Member { expression: receiver, field } = target.as_mut() {
                 if is_function_in_scope(field, scope, &HashMap::<String, ()>::new())
                     && !receiver_has_field(receiver, field, &HashMap::new(), scope, generated)
@@ -424,6 +432,7 @@ fn scan_and_rewrite_expression(
                         target: Box::new(Expression::Identifier(field_name)),
                         type_arguments: type_arguments.clone(),
                         arguments: new_args,
+                        overrides: overrides.clone(),
                     };
                     *changed = true;
                     return scan_and_rewrite_expression(expr, scope, generated, changed);
@@ -433,6 +442,9 @@ fn scan_and_rewrite_expression(
             // First rewrite inner arguments and target
             for arg in arguments.iter_mut() {
                 scan_and_rewrite_expression(arg, scope, generated, changed)?;
+            }
+            for ov in overrides.iter_mut() {
+                scan_and_rewrite_expression(&mut ov.value, scope, generated, changed)?;
             }
             scan_and_rewrite_expression(target, scope, generated, changed)?;
 
@@ -572,8 +584,6 @@ fn scan_and_rewrite_expression(
         | Expression::Symbol(_)
         | Expression::Break
         | Expression::Continue
-        | Expression::Context
-        | Expression::CallerSourceLocation
         | Expression::Src { .. } => {}
     }
     Ok(())
@@ -801,13 +811,16 @@ fn concretize_expression(
             concretize_expression(left, templates, generated, changed)?;
             concretize_expression(right, templates, generated, changed)?;
         }
-        Expression::Call { target, type_arguments, arguments } => {
+        Expression::Call { target, type_arguments, arguments, overrides } => {
             concretize_expression(target, templates, generated, changed)?;
             for ta in type_arguments {
                 concretize_type(ta, templates, generated, changed)?;
             }
             for arg in arguments {
                 concretize_expression(arg, templates, generated, changed)?;
+            }
+            for ov in overrides {
+                concretize_expression(&mut ov.value, templates, generated, changed)?;
             }
         }
         Expression::Index { expression, index } => {
@@ -897,8 +910,6 @@ fn concretize_expression(
         | Expression::Identifier(_)
         | Expression::Break
         | Expression::Continue
-        | Expression::Context
-        | Expression::CallerSourceLocation
         | Expression::Src { .. } => {}
     }
     Ok(())

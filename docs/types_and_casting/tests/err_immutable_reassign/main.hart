@@ -1,5 +1,5 @@
-func Main() -> :none {
-    x := 10
-    x := 20
+fun Main () :none {
+    x = 10
+    x = 20
 }
 

@@ -1,29 +1,34 @@
 use std::*
 
-func Malloc(size: usize) -> opaque.&mut from "malloc"
-func Free(ptr: opaque.&) -> :none from "free"
+fun Malloc (size usize) opaque.&mut from "malloc"
+fun Free (ptr opaque.&) :none from "free"
 
-func TakeMeta(src: SourceLocation, own: SourceLocation) -> :none {}
+fun TakeMeta (src SourceLocation, own SourceLocation) :none {}
 
-func AddOne(@ctx, @caller_source_location, x: s32) -> s32 {
-    TakeMeta(@caller_source_location, Src!())
+fun AddOne (@ctx Context, @src SourceLocation, x s32) s32 {
+    TakeMeta(@src, Src!())
     return x + 1
 }
 
-func Main() -> s32 {
-    @ctx := default_context
-    a := AddOne(41)
-    b := AddOne(100)
+fun AddOffset (@offset s32, x s32) s32 { @offset + x }
 
-    mut x := 42
-    sz := SizeOf!(x)
-    raw := Malloc(sz)
-    typed := raw.AsTypeOf!(x.&mut)
-    typed.* := a + (b as s32) + (sz as s32)
-    res := typed.*
+fun Main () s32 {
+    @ctx = default_context
+    @offset = 1
+    a = AddOne(@src Src!(), 41)
+    b = AddOne(@ctx default_context, @src Src!(), 100)
+    c = AddOffset(41)
+    d = AddOffset(@offset 100, 2)
+
+    mut x = 42
+    sz = SizeOf!(x)
+    raw = Malloc(sz)
+    typed = raw.AsTypeOf!(x.&mut)
+    typed.* = a + (b as s32) + c + (d as s32) + (sz as s32)
+    res = typed.*
     Free(raw)
     return if {
-        res = 147 => 0
+        res == 291 => 0
         else => 1
     }
 }

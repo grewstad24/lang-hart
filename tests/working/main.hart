@@ -1,6 +1,21 @@
 use std::*
 
-func Main() -> :none {
-      @ctx := default_context
-      Pprint("Hello, World!".&box)
+fun TestLog (@ctx Context.&, @src SourceLocation) :none {
+      Log("Info!")
+      LogWarn("Warning!")
+      LogError("Error!")
+}
+
+fun Main () :none {
+      mut ctx = default_context
+      @ctx = ctx.&
+
+      ctx ...= .{ log_level ...= .{ warn = :false, error = :false } }
+      TestLog(@src Src!())
+
+      ctx ...= .{ log_level ...= .{ warn = :true, error = :false } }
+      TestLog(@src Src!())
+
+      ctx ...= .{ log_level ...= .{ warn = :true, error = :true } }
+      TestLog(@src Src!())
 }

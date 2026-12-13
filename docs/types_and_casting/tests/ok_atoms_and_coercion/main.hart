@@ -1,26 +1,26 @@
 use std::*
 
-func TakeString(s: String) -> usize { s.len }
-func SumThree(a: s32, b: s32, c: s32) -> s32 { a + b + c }
-func ReadPtr(p: s32.&) -> s32 { p.* }
+fun TakeString (s String) usize { s.len }
+fun SumThree (a s32, b s32, c s32) s32 { a + b + c }
+fun ReadPtr (p s32.&) s32 { p.* }
 
-func Main() -> s32 {
-    atom_len := TakeString("hello")
-    small_u8 := 10 as u8
-    mut wide_u64: u64 := small_u8
-    small_s16 := -5 as s16
-    mut wide_s64: s64 := small_s16
+fun Main () s32 {
+    atom_len = TakeString("hello")
+    small_u8 = 10 as u8
+    mut wide_u64 = small_u8 as u64
+    small_s16 = -5 as s16
+    mut wide_s64 = small_s16 as s64
 
-    base := [10, 20]
-    extended := [...base, 30]
-    tuple := (1, 2)
-    tuple3 := (...tuple, 3)
-    call_sum := SumThree(...tuple3)
-    record := { a: 1, b: 20, c: 3 }
+    base = [10, 20]
+    extended = [...base, 30]
+    tuple = .(1, 2)
+    tuple3 = .(...tuple, 3)
+    call_sum = SumThree(...tuple3)
+    record = .{ a = 1, b = 20, c = 3 }
 
-    mut value := 7
-    pointer_value := ReadPtr(value.&)
-    total := (atom_len as s32) + (wide_u64 as s32) + (wide_s64 as s32)
+    mut value = 7
+    pointer_value = ReadPtr(value.&)
+    total = (atom_len as s32) + (wide_u64 as s32) + (wide_s64 as s32)
         + extended[1] + call_sum + record.a + record.b + record.c + pointer_value
-    return if { total = 63 => 0 else => 1 }
+    return if { total == 67 => 0 else => 1 }
 }

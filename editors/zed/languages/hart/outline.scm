@@ -1,8 +1,5 @@
-(function_definition
-  name: (function_identifier) @name) @item
-
-(extern_function_declaration
-  name: (function_identifier) @name) @item
+(function_declaration
+  name: (identifier) @name) @item
 
 (type_definition
   name: (type_identifier) @name) @item

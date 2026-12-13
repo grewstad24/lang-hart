@@ -1,4 +1,4 @@
-func Main() -> :none {
+fun Main () :none {
     break
 }
 

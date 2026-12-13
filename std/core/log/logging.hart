@@ -1,10 +1,6 @@
 mod std
 
-const log_red: String := "\u{1B}[91m"
-const log_yellow: String := "\u{1B}[33m"
-const log_reset: String := "\u{1B}[0m"
-
-func IsLogged(target: :info | :warn | :error | :never, min_level: LogLevel) -> Bool {
+fun IsLogged (target :info or :warn or :error or :never, min_level LogLevel) Bool {
       return match target {
             :info => min_level.info
             :warn => min_level.warn
@@ -13,46 +9,17 @@ func IsLogged(target: :info | :warn | :error | :never, min_level: LogLevel) -> B
       }
 }
 
-func LogPrint(text: String) -> :none {
-      match PrintString(text) {
-            IoError => :none
-            else => :none
-      }
-}
-
-func StdLogger(@ctx, level: :info | :warn | :error | :never, min_level: LogLevel, src: SourceLocation, item: Box) -> :none {
+fun StdLogger (@ctx Context.&, @src SourceLocation, level :info or :warn or :error or :never, item String) :none {
       if {
-            IsLogged(level, min_level) = :false => return :none
+            IsLogged(level, @ctx.*.log_level) == :false => return :none
       }
-      match level {
-            :error => {
-                  LogPrint(log_red)
-                  LogPrint("‼ error ")
-            }
-            :warn => {
-                  LogPrint(log_yellow)
-                  LogPrint("⚠ warn ")
-            }
-            :info => :none
-            :never => return :none
-      }
-      LogPrint(src.file)
-      LogPrint(":")
-      match PrintU64(src.line) { IoError => :none else => :none }
-      LogPrint(": ")
-      match level {
-            :error => LogPrint(log_reset)
-            :warn => LogPrint(log_reset)
-            else => :none
-      }
-      match Pprint(item) { else => :none }
+      Print(.(level, @src, item), .{ oneline = :true }).Discard()
+      PrintNewline().Discard()
       return :none
 }
 
-pub func Log(@ctx, @caller_source_location, item: Box) -> :none { LogWithSrc(:info, @caller_source_location, item) }
+pub fun Log (@ctx Context.&, @src SourceLocation, item String) :none { @ctx.*.logger(:info, item) }
 
-pub func LogWarn(@ctx, @caller_source_location, item: Box) -> :none { LogWithSrc(:warn, @caller_source_location, item) }
+pub fun LogWarn (@ctx Context.&, @src SourceLocation, item String) :none { @ctx.*.logger(:warn, item) }
 
-pub func LogError(@ctx, @caller_source_location, item: Box) -> :none { LogWithSrc(:error, @caller_source_location, item) }
-
-pub func LogWithSrc(@ctx, level: :info | :warn | :error | :never, src: SourceLocation, item: Box) -> :none { @ctx.logger(level, @ctx.log_level, src, item) }
+pub fun LogError (@ctx Context.&, @src SourceLocation, item String) :none { @ctx.*.logger(:error, item) }

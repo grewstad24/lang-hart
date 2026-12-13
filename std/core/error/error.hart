@@ -1,30 +1,39 @@
 mod std
 use std::libc::*
 
-func ErrnoToError() -> IoError {
-      err := ErrnoLocation().*
+fun ErrnoToError () IoError {
+      err = ErrnoLocation().*
       return if {
-            err = 1 => (:error, :permission_denied)
-            err = 2 => (:error, :not_found)
-            err = 4 => (:error, :interrupted)
-            err = 5 => (:error, :io_error)
-            err = 9 => (:error, :bad_fd)
-            err = 11 => (:error, :would_block)
-            err = 12 => (:error, :out_of_memory)
-            err = 13 => (:error, :access_denied)
-            err = 17 => (:error, :already_exists)
-            err = 20 => (:error, :not_a_directory)
-            err = 21 => (:error, :is_a_directory)
-            err = 22 => (:error, :invalid_argument)
-            err = 28 => (:error, :no_space)
-            err = 32 => (:error, :broken_pipe)
-            else => (:error, :unknown)
+            err == 1 => .(:error, :permission_denied)
+            err == 2 => .(:error, :not_found)
+            err == 4 => .(:error, :interrupted)
+            err == 5 => .(:error, :io_error)
+            err == 9 => .(:error, :bad_fd)
+            err == 11 => .(:error, :would_block)
+            err == 12 => .(:error, :out_of_memory)
+            err == 13 => .(:error, :access_denied)
+            err == 17 => .(:error, :already_exists)
+            err == 20 => .(:error, :not_a_directory)
+            err == 21 => .(:error, :is_a_directory)
+            err == 22 => .(:error, :invalid_argument)
+            err == 28 => .(:error, :no_space)
+            err == 32 => .(:error, :broken_pipe)
+            else => .(:error, :unknown)
       }
 }
 
-func StdPanic(@ctx, reason: Box) -> never {
+fun StdPanic (@ctx Context.&, @src SourceLocation, reason String) never {
       LogError(reason)
       Abort()
 }
 
-pub func Panic(@ctx, reason: Box) -> never { @ctx.panic(reason) }
+pub fun Panic (@ctx Context.&, @src SourceLocation, reason String) never { @ctx.*.panic(reason) }
+
+pub fun Must [T, E] (@ctx Context.&, @src SourceLocation, val Result[T, E]) T {
+      return match val using v {
+            Error[E] => Panic("must failed")
+            else => v
+      }
+}
+
+pub fun Discard [T] (val T) :none {}

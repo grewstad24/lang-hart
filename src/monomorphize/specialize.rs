@@ -140,22 +140,12 @@ fn scan_and_monomorphize_def(
                         }
                     }
                     Expression::Assign { target, value } => {
-                        match crate::syntax::unspanned_expression(target) {
-                            Expression::Identifier(name) => {
-                                if !local_types.contains_key(name) {
-                                    if let Some(t) = infer_expr_type_with_generated(value, local_types, scope, generated) {
-                                        local_types.insert(name.clone(), t);
-                                    }
+                        if let Expression::Identifier(name) = crate::syntax::unspanned_expression(target) {
+                            if !local_types.contains_key(name) {
+                                if let Some(t) = infer_expr_type_with_generated(value, local_types, scope, generated) {
+                                    local_types.insert(name.clone(), t);
                                 }
                             }
-                            Expression::Context => {
-                                if !local_types.contains_key("@ctx") {
-                                    if let Some(t) = infer_expr_type_with_generated(value, local_types, scope, generated) {
-                                        local_types.insert("@ctx".to_string(), t);
-                                    }
-                                }
-                            }
-                            _ => {}
                         }
                     }
                     _ => {}
@@ -163,7 +153,7 @@ fn scan_and_monomorphize_def(
             }
             *local_types = orig_locals;
         }
-        Expression::Call { target, type_arguments, arguments } => {
+        Expression::Call { target, type_arguments, arguments, overrides } => {
             if let Expression::Member { expression: receiver, field } = target.as_mut() {
                 if is_function_in_scope(field, scope, def_templates)
                     && !receiver_has_field(receiver, field, local_types, scope, generated)
@@ -176,6 +166,7 @@ fn scan_and_monomorphize_def(
                         target: Box::new(Expression::Identifier(field_name)),
                         type_arguments: type_arguments.clone(),
                         arguments: new_args,
+                        overrides: overrides.clone(),
                     };
                     *changed = true;
                     return scan_and_monomorphize_def(expr, scope, def_templates, local_types, generated, changed);
@@ -184,6 +175,9 @@ fn scan_and_monomorphize_def(
 
             for arg in arguments.iter_mut() {
                 scan_and_monomorphize_def(arg, scope, def_templates, local_types, generated, changed)?;
+            }
+            for ov in overrides.iter_mut() {
+                scan_and_monomorphize_def(&mut ov.value, scope, def_templates, local_types, generated, changed)?;
             }
             scan_and_monomorphize_def(target, scope, def_templates, local_types, generated, changed)?;
 
@@ -312,6 +306,9 @@ fn scan_and_monomorphize_def(
                             if !substitutions.is_empty() {
                                 for p in &mut spec_sig.parameters {
                                     p.ty = substitute_type(&p.ty, &substitutions);
+                                }
+                                for c in &mut spec_sig.captured {
+                                    c.ty = substitute_type(&c.ty, &substitutions);
                                 }
                                 *spec_sig.return_type =
                                     substitute_type(&spec_sig.return_type, &substitutions);
@@ -630,8 +627,6 @@ fn scan_and_monomorphize_def(
         | Expression::Symbol(_)
         | Expression::Break
         | Expression::Continue
-        | Expression::Context
-        | Expression::CallerSourceLocation
         | Expression::Src { .. } => {}
     }
     Ok(())

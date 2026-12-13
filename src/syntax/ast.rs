@@ -135,6 +135,10 @@ pub enum Type {
     SSize,
     Symbol(String),
     Alias(String),
+    Generic {
+        name: String,
+        type_arguments: Vec<Type>,
+    },
     Struct(Vec<StructFieldType>),
     Tuple(Vec<Type>),
     Inferred,
@@ -148,27 +152,32 @@ pub enum Type {
         size: usize,
     },
     Function {
+        captured: Vec<Parameter>,
         parameters: Vec<Type>,
         return_type: Box<Type>,
         is_variadic: bool,
-        uses_ctx: bool,
     },
     Union(Vec<Type>),
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Parameter {
     pub name: String,
     pub ty: Type,
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct CallOverride {
+    pub name: String,
+    pub value: Expression,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct Signature {
+    pub captured: Vec<Parameter>,
     pub parameters: Vec<Parameter>,
     pub return_type: Box<Type>,
     pub is_variadic: bool,
-    pub uses_ctx: bool,
-    pub uses_caller_location: bool,
 }
 
 pub type FunctionSignature = Signature;
@@ -211,10 +220,20 @@ impl fmt::Display for Type {
             Type::Alias(name) => {
                 if let Some((base, args)) = name.split_once("__") {
                     let arg_list = args.replace("__", ", ");
-                    write!(f, "{}<{}>", base, arg_list)
+                    write!(f, "{}[{}]", base, arg_list)
                 } else {
                     write!(f, "{}", name)
                 }
+            }
+            Type::Generic { name, type_arguments } => {
+                write!(f, "{}[", name)?;
+                for (i, arg) in type_arguments.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{}", arg)?;
+                }
+                write!(f, "]")
             }
             Type::Struct(fields) => {
                 write!(f, "{{ ")?;
@@ -222,7 +241,7 @@ impl fmt::Display for Type {
                     if i > 0 {
                         write!(f, ", ")?;
                     }
-                    write!(f, "{}: {}", field.name, field.ty)?;
+                    write!(f, "{} {}", field.name, field.ty)?;
                 }
                 write!(f, " }}")
             }
@@ -252,11 +271,14 @@ impl fmt::Display for Type {
                 }
             }
             Type::Array { element, size } => write!(f, "[{}]{}", size, element),
-            Type::Function { parameters, return_type, is_variadic, uses_ctx } => {
-                write!(f, "func(")?;
+            Type::Function { captured, parameters, return_type, is_variadic } => {
+                write!(f, "fun(")?;
                 let mut wrote_any = false;
-                if *uses_ctx {
-                    write!(f, "@ctx")?;
+                for cap in captured {
+                    if wrote_any {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{} {}", cap.name, cap.ty)?;
                     wrote_any = true;
                 }
                 for param in parameters {
@@ -272,12 +294,12 @@ impl fmt::Display for Type {
                     }
                     write!(f, "...")?;
                 }
-                write!(f, ") -> {}", return_type)
+                write!(f, ") {}", return_type)
             }
             Type::Union(variants) => {
                 for (i, variant) in variants.iter().enumerate() {
                     if i > 0 {
-                        write!(f, " | ")?;
+                        write!(f, " or ")?;
                     }
                     write!(f, "{}", variant)?;
                 }
@@ -313,13 +335,13 @@ impl fmt::Display for Expression {
             }
             Expression::Spread(expr) => write!(f, "...{}", expr),
             Expression::Struct(fields) => {
-                write!(f, "{{ ")?;
+                write!(f, ".{{ ")?;
                 for (i, field) in fields.iter().enumerate() {
                     if i > 0 {
                         write!(f, ", ")?;
                     }
                     if let Some(name) = &field.name {
-                        write!(f, "{}: {}", name, field.value)?;
+                        write!(f, "{} = {}", name, field.value)?;
                     } else {
                         write!(f, "...{}", field.value)?;
                     }
@@ -328,11 +350,11 @@ impl fmt::Display for Expression {
             }
             Expression::Tuple(elements) => {
                 if elements.is_empty() {
-                    write!(f, "()")
+                    write!(f, ".()")
                 } else if elements.len() == 1 {
-                    write!(f, "({},)", elements[0])
+                    write!(f, ".({},)", elements[0])
                 } else {
-                    write!(f, "(")?;
+                    write!(f, ".(")?;
                     for (i, elem) in elements.iter().enumerate() {
                         if i > 0 {
                             write!(f, ", ")?;
@@ -361,13 +383,22 @@ impl fmt::Display for Expression {
             Expression::Cast { expression, ty } => {
                 write!(f, "{} as {}", expression, ty)
             }
-            Expression::Call { target, arguments } => {
+            Expression::Call { target, arguments, overrides, .. } => {
                 write!(f, "{}(", target)?;
-                for (i, arg) in arguments.iter().enumerate() {
-                    if i > 0 {
+                let mut first = true;
+                for ov in overrides {
+                    if !first {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{} {}", ov.name, ov.value)?;
+                    first = false;
+                }
+                for arg in arguments {
+                    if !first {
                         write!(f, ", ")?;
                     }
                     write!(f, "{}", arg)?;
+                    first = false;
                 }
                 write!(f, ")")
             }
@@ -386,14 +417,11 @@ impl fmt::Display for Expression {
             Expression::Continue => write!(f, "continue"),
             Expression::If { .. } => write!(f, "if ..."),
             Expression::Match { target, .. } => write!(f, "match {}", target),
-            Expression::Let { name, value } => write!(f, "{} := {}", name, value),
-            Expression::Var { name, ty, value } => {
+            Expression::Let { name, value } => write!(f, "{} = {}", name, value),
+            Expression::Var { name, value, .. } => {
                 write!(f, "mut {}", name)?;
-                if let Some(t) = ty {
-                    write!(f, ": {}", t)?;
-                }
                 if let Some(v) = value {
-                    write!(f, " := {}", v)?;
+                    write!(f, " = {}", v)?;
                 }
                 Ok(())
             }
@@ -427,12 +455,11 @@ impl fmt::Display for Expression {
                 }
             }
             Expression::SizeOf(expr) => write!(f, "SizeOf!({})", expr),
-            Expression::BoxValue(expr) => write!(f, "{}.{}box", expr, '&'),
+            Expression::TypeInfo(ty) => write!(f, "TypeInfo![{}]()", ty),
             Expression::AsTypeOf { expression, target } => write!(f, "AsTypeOf!({}, {})", expression, target),
             Expression::Slice(expr) => write!(f, "({} as Slice)", expr),
-            Expression::Context => write!(f, "@ctx"),
-            Expression::CallerSourceLocation => write!(f, "@caller_source_location"),
             Expression::Src { .. } => write!(f, "Src!()"),
+            Expression::Function { .. } => write!(f, "fun(...) {{ ... }}"),
         }
     }
 }
@@ -523,7 +550,9 @@ pub enum Expression {
     },
     Call {
         target: Box<Expression>,
+        type_arguments: Vec<Type>,
         arguments: Vec<Expression>,
+        overrides: Vec<CallOverride>,
     },
 
     // Operators
@@ -593,12 +622,14 @@ pub enum Expression {
         expression: Box<Expression>,
         target: Box<Expression>,
     },
-    BoxValue(Box<Expression>),
     SizeOf(Box<Expression>),
+    TypeInfo(Type),
     Slice(Box<Expression>),
-    Context,
-    CallerSourceLocation,
     Src { line: u64, file: String },
+    Function {
+        signature: Signature,
+        body: Box<Expression>,
+    },
 }
 
 pub fn is_intrinsic_function(name: &str) -> bool {
@@ -606,7 +637,7 @@ pub fn is_intrinsic_function(name: &str) -> bool {
         name,
         "AsTypeOf!"
             | "SizeOf!"
-            | "@caller_source_location"
+            | "TypeInfo!"
             | "Src!"
     )
 }
@@ -659,6 +690,7 @@ pub struct Definition {
     pub const_type: Option<Type>,
     pub value: Expression,
     pub is_polymorphic: bool,
+    pub type_parameters: Vec<String>,
     pub is_pub: bool,
 }
 
@@ -679,6 +711,7 @@ pub(super) enum ParsedFn {
 #[derive(Debug, Clone, PartialEq)]
 pub struct TypeAlias {
     pub name: String,
+    pub type_parameters: Vec<String>,
     pub target: Type,
     pub span: Span,
     pub is_pub: bool,

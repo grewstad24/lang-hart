@@ -1,31 +1,31 @@
 mod std
 
-pub func AddS32(a: s32, b: s32) -> s32 { a + b }
-pub func SubS32(a: s32, b: s32) -> s32 { a - b }
-pub func MulS32(a: s32, b: s32) -> s32 { a * b }
-pub func DivS32(a: s32, b: s32) -> s32 { a / b }
+pub fun Add (a s64, b s64) s64 { a + b }
+pub fun Sub (a s64, b s64) s64 { a - b }
+pub fun Mul (a s64, b s64) s64 { a * b }
+pub fun Div (a s64, b s64) s64 { a / b }
 
-pub func MinS32(a: s32, b: s32) -> s32 {
+pub fun Min (a s64, b s64) s64 {
       return if {
             a < b => a
             else => b
       }
 }
 
-pub func MaxS32(a: s32, b: s32) -> s32 {
+pub fun Max (a s64, b s64) s64 {
       return if {
             a > b => a
             else => b
       }
 }
 
-pub func AbsS32(value: s32) -> s32 {
+pub fun Abs (value s64) s64 {
       return if {
             value < 0 => 0 - value
             else => value
       }
 }
 
-pub func ClampS32(value: s32, low: s32, high: s32) -> s32 {
-      return MinS32(MaxS32(value, low), high)
+pub fun Clamp (value s64, low s64, high s64) s64 {
+      return Min(Max(value, low), high)
 }

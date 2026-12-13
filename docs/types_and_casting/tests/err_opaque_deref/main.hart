@@ -1,6 +1,6 @@
-func Bad(p: opaque.&) -> :none {
-    v := p.*
+fun Bad (p opaque.&) :none {
+    v = p.*
 }
 
-func Main() -> :none {}
+fun Main () :none {}
 

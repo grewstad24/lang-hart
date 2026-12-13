@@ -1,101 +1,149 @@
 mod std
 
-pub type String := {
-      ptr: u8.&
-      len: usize
+pub type String {
+      ptr u8.&
+      len usize
 }
 
-pub type StringSlice := {
-      ptr: String.&
-      len: usize
+pub type Slice [T] {
+      ptr T.&
+      len usize
 }
 
-pub type Integer := SignedInteger | UnsignedInteger
+pub type Integer SignedInteger or UnsignedInteger
 
-pub type SignedInteger := s8 | s16 | s32 | s64 | ssize
+pub type SignedInteger s8 or s16 or s32 or s64 or ssize
 
-pub type UnsignedInteger := u8 | u16 | u32 | u64 | usize
+pub type UnsignedInteger u8 or u16 or u32 or u64 or usize
 
-pub type TypeKind :=
-      :int
-      | :symbol
-      | :string
-      | :bool
-      | :pointer
-      | :array
-      | :struct
-      | :tuple
-      | :union
-      | :opaque
-      | :never
-      | :func
+pub type Bool :true or :false
 
-pub type FieldInfo := {
-      name: String
-      offset: usize
-      info: TypeInfo.&
+pub type ErrorWithReason [T] (:error, T)
+
+pub type Error [E] ErrorWithReason[E] or :error
+
+pub type Result [T, E] T or Error[E]
+
+pub type FieldInfo {
+      name   String
+      offset usize
+      info   TypeInfo.&
 }
 
-pub type TypeInfo := {
-      kind: TypeKind
-      name: String
-      size: usize
-      align: usize
-      is_signed: Bool
-      is_mut: Bool
-      len: usize
-      element: TypeInfo.&
-      fields: FieldInfo.&
-      field_count: usize
+pub type IntInfo {
+      size      usize
+      align     usize
+      is_signed Bool
 }
 
-pub type Box := {
-      data: opaque.&
-      info: TypeInfo.&
+pub type SymbolInfo {
+      name  String
+      size  usize
+      align usize
 }
 
-pub type Generic := Box
-
-pub type Slice := {
-      ptr: opaque.&
-      len: usize
-      info: TypeInfo.&
+pub type StringInfo {
+      size  usize
+      align usize
 }
 
-pub type Record := {
-      len: usize
-      key: String.&
-      val: Box.&
-}.&
-
-pub type ErrorWithReason := (:error, Box)
-
-pub type Error := ErrorWithReason | :error
-
-pub type Bool := :true | :false
-
-pub type LogLevel := {
-      info: Bool
-      warn: Bool
-      error: Bool
+pub type BoolInfo {
+      size usize
+      align usize
 }
 
-pub type SourceLocation := {
-      line: u64
-      file: String
+pub type PointerInfo {
+      size    usize
+      align   usize
+      is_mut  Bool
+      element TypeInfo.&
 }
 
-pub type Context := {
-      logger: func(@ctx, :info | :warn | :error | :never, LogLevel, SourceLocation, Box) -> :none
-      log_level: LogLevel
-      heap_alloc: func(@ctx, usize) -> opaque.&mut | :error
-      heap_realloc: func(@ctx, opaque.&, usize) -> opaque.&mut | :error
-      heap_dealloc: func(@ctx, opaque.&) -> :none
-      printer: func(@ctx, Box) -> :none | IoError
-      panic: func(@ctx, Box) -> never
-      open: func(@ctx, String, OpenMode) -> s32 | IoError
-      close: func(@ctx, s32) -> :none | IoError
-      read: func(@ctx, s32, u8.&mut, usize) -> usize | IoError
-      write: func(@ctx, s32, u8.&, usize) -> usize | IoError
-      seek: func(@ctx, s32, s64, SeekWhence) -> u64 | IoError
+pub type ArrayInfo {
+      size    usize
+      align   usize
+      len     usize
+      element TypeInfo.&
+}
+
+pub type StructInfo {
+      name        String
+      size        usize
+      align       usize
+      fields      FieldInfo.&
+      field_count usize
+}
+
+pub type TupleInfo {
+      size        usize
+      align       usize
+      fields      FieldInfo.&
+      field_count usize
+}
+
+pub type UnionInfo {
+      name          String
+      size          usize
+      align         usize
+      variants      TypeInfo.&.&
+      variant_count usize
+}
+
+pub type OpaqueInfo {
+      size  usize
+      align usize
+}
+
+pub type NeverInfo {
+      size  usize
+      align usize
+}
+
+pub type FunInfo {
+      size  usize
+      align usize
+}
+
+pub type TypeInfo
+      (:int, IntInfo)
+      or (:symbol, SymbolInfo)
+      or (:string, StringInfo)
+      or (:bool, BoolInfo)
+      or (:pointer, PointerInfo)
+      or (:array, ArrayInfo)
+      or (:struct, StructInfo)
+      or (:tuple, TupleInfo)
+      or (:union, UnionInfo)
+      or (:opaque, OpaqueInfo)
+      or (:never, NeverInfo)
+      or (:fun, FunInfo)
+
+pub type LogLevel {
+      info  Bool
+      warn  Bool
+      error Bool
+}
+
+pub type SourceLocation {
+      line u64
+      file String
+}
+
+pub type PrintCfg {
+      oneline Bool
+}
+
+pub type Context {
+      logger       fun(@ctx Context.&, @src SourceLocation, :info or :warn or :error or :never, String) :none
+      log_level    LogLevel
+      heap_alloc   fun(@ctx Context.&, usize) opaque.&mut or :error
+      heap_realloc fun(@ctx Context.&, opaque.&, usize) opaque.&mut or :error
+      heap_dealloc fun(@ctx Context.&, opaque.&) :none
+      printer      fun(@ctx Context.&, String) :none or IoError
+      panic        fun(@ctx Context.&, @src SourceLocation, String) never
+      open         fun(@ctx Context.&, String, OpenMode) s32 or IoError
+      close        fun(@ctx Context.&, s32) :none or IoError
+      read         fun(@ctx Context.&, s32, u8.&mut, usize) usize or IoError
+      write        fun(@ctx Context.&, s32, u8.&, usize) usize or IoError
+      seek         fun(@ctx Context.&, s32, s64, SeekWhence) u64 or IoError
 }

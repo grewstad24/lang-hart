@@ -82,6 +82,6 @@ pub struct Checker<'a> {
     pub(super) block_yield_stack: Vec<Vec<Type>>,
     pub(super) counter: usize,
     pub current_definition_name: Option<String>,
-    pub current_definition_uses_caller_location: bool,
+    pub specialized_definitions: Vec<(String, crate::syntax::Definition)>,
 }
 

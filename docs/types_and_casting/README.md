@@ -9,7 +9,7 @@
 | `opaque` | Unsized/untyped pointee type (used as `*opaque` or `*mut opaque`; cannot be dereferenced) |
 | `never` | Bottom type for diverging expressions (`return`, `break`, `continue`, `abort()`, `panic()`); coerces to any type |
 
-Untyped integer literals default to `s32` unless contextually typed or explicitly cast.
+Untyped integer literals default to `s64` unless contextually typed or explicitly cast.
 
 ## Atoms (Symbols)
 

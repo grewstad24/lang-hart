@@ -1,53 +1,73 @@
 mod std
 use std::libc::*
 
-func CheckPrintfRet(ret: s32) -> :none | IoError {
+fun CheckPrintfRet (ret s32) :none or IoError {
       return if {
-            ret < 0 => (:error, :io_error)
+            ret < 0 => .(:error, :io_error)
             else => :none
       }
 }
 
-func PrintString(s: String) -> :none | IoError {
+fun PrintString (s String) :none or IoError {
       return CheckPrintfRet(Printf("%.*s\0".ptr, s.len as s32, s.ptr))
 }
 
-pub func PrintS32(value: s32) -> :none | IoError {
-      return CheckPrintfRet(Printf("%d\0".ptr, value))
+fun PrintRaw (@ctx Context.&, value String) :none or IoError {
+      return @ctx.*.printer(value)
 }
 
-pub func PrintU32(value: u32) -> :none | IoError {
-      return CheckPrintfRet(Printf("%u\0".ptr, value))
+fun PrintNewline (@ctx Context.&) :none or IoError {
+      return PrintRaw("\n")
 }
 
-pub func PrintS64(value: s64) -> :none | IoError {
-      return CheckPrintfRet(Printf("%lld\0".ptr, value))
-}
-
-pub func PrintU64(value: u64) -> :none | IoError {
-      return CheckPrintfRet(Printf("%llu\0".ptr, value))
-}
-pub func PrintS8(value: s8) -> :none | IoError { CheckPrintfRet(Printf("%d\0".ptr, value as s32)) }
-pub func PrintU8(value: u8) -> :none | IoError { CheckPrintfRet(Printf("%u\0".ptr, value as u32)) }
-pub func PrintS16(value: s16) -> :none | IoError { CheckPrintfRet(Printf("%d\0".ptr, value as s32)) }
-pub func PrintU16(value: u16) -> :none | IoError { CheckPrintfRet(Printf("%u\0".ptr, value as u32)) }
-
-pub func Print(value: String) -> :none | IoError { PrintString(value) }
-
-pub func PrintBox(@ctx, value: Box) -> :none | IoError { Pprint(value) }
-
-pub func PrintNewline() -> :none | IoError {
-      return CheckPrintfRet(Printf("\n\0".ptr))
-}
-
-pub func Println(value: String) -> :none | IoError {
-      match PrintString(value) using err {
+fun Println (@ctx Context.&, value String) :none or IoError {
+      match PrintRaw(value) using err {
             IoError => return err
             else => return PrintNewline()
       }
 }
 
-pub func PrintlnS32(value: s32) -> :none | IoError {
+fun PrintU64 (@ctx Context.&, value u64) :none or IoError {
+      if {
+            value == (0 as u64) => return PrintRaw("0")
+            else => :none
+      }
+      mut buf = [0 as u8, 0 as u8, 0 as u8, 0 as u8, 0 as u8, 0 as u8, 0 as u8, 0 as u8, 0 as u8, 0 as u8, 0 as u8, 0 as u8, 0 as u8, 0 as u8, 0 as u8, 0 as u8, 0 as u8, 0 as u8, 0 as u8, 0 as u8, 0 as u8, 0 as u8, 0 as u8, 0 as u8]
+      mut idx = 24 as usize
+      mut v = value
+      while v > (0 as u64) {
+            idx -= 1 as usize
+            digit = (v % (10 as u64)) as u8
+            (((buf.&mut as usize) + idx) as u8.&mut).* = (48 as u8) + digit
+            v = v / (10 as u64)
+      }
+      return PrintRaw(.{ ptr = ((buf.& as usize) + idx) as u8.&, len = (24 as usize) - idx })
+}
+
+fun PrintS64 (@ctx Context.&, value s64) :none or IoError {
+      if {
+            value < 0 => {
+                  match PrintRaw("-") using err {
+                        IoError => return err
+                        else => :none
+                  }
+                  if {
+                        value == -9223372036854775808 => return PrintRaw("9223372036854775808")
+                        else => return PrintU64((0 - value) as u64)
+                  }
+            }
+            else => return PrintU64(value as u64)
+      }
+}
+
+fun PrintS32 (@ctx Context.&, value s32) :none or IoError { return PrintS64(value as s64) }
+fun PrintU32 (@ctx Context.&, value u32) :none or IoError { return PrintU64(value as u64) }
+fun PrintS8 (@ctx Context.&, value s8) :none or IoError { return PrintS64(value as s64) }
+fun PrintU8 (@ctx Context.&, value u8) :none or IoError { return PrintU64(value as u64) }
+fun PrintS16 (@ctx Context.&, value s16) :none or IoError { return PrintS64(value as s64) }
+fun PrintU16 (@ctx Context.&, value u16) :none or IoError { return PrintU64(value as u64) }
+
+fun PrintlnS32 (@ctx Context.&, value s32) :none or IoError {
       match PrintS32(value) using err {
             IoError => return err
             else => return PrintNewline()

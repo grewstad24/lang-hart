@@ -10,35 +10,6 @@ use crate::syntax::{
 use super::{Binding, BlockContext, Codegen, LocalVar, LoopContext, block_contains_yield};
 
 impl<'ctx> Codegen<'ctx> {
-    pub(super) fn codegen_box_value(&mut self, expression: &Expression) -> Result<Binding<'ctx>, String> {
-        let value = self.codegen_expression(expression)?;
-        let value_type = self.binding_type(&value)?;
-        let value_llvm_type = self.llvm_type(&value_type)?;
-        let function = self.builder.get_insert_block()
-            .and_then(|block| block.get_parent())
-            .ok_or_else(|| ".&box cannot be evaluated outside a function".to_string())?;
-        let storage = self.create_entry_block_alloca(function, value_llvm_type, "boxed.value")?;
-        self.builder.build_store(storage, self.binding_basic_value(&value)?)
-            .map_err(|error| error.to_string())?;
-
-        let raw_pointer_type = self.context.ptr_type(AddressSpace::default());
-        let data_pointer = self.builder.build_pointer_cast(storage, raw_pointer_type, "boxed.data")
-            .map_err(|error| error.to_string())?;
-        let info_pointer = self.type_info_pointer(&value_type)?;
-        let boxed_type = self.llvm_type(&Checker::generic_type())?.into_struct_type();
-        let boxed_value = boxed_type.const_zero();
-        let boxed_value = self.builder.build_insert_value(boxed_value, data_pointer, 0, "boxed.data.field")
-            .map_err(|error| error.to_string())?.into_struct_value();
-        let boxed_value = self.builder.build_insert_value(boxed_value, info_pointer, 1, "boxed.info.field")
-            .map_err(|error| error.to_string())?.into_struct_value();
-
-        Ok(Binding::Struct {
-            ty: Checker::generic_type(),
-            value: boxed_value,
-            storage: None,
-        })
-    }
-
     pub(super) fn codegen_expression(&mut self, expression: &Expression) -> Result<Binding<'ctx>, String> {
         match expression {
             Expression::Spanned { expression, span } => {
@@ -64,33 +35,6 @@ impl<'ctx> Codegen<'ctx> {
             Expression::Struct(fields) => self.codegen_struct_literal(fields),
             Expression::Spread(inner) => self.codegen_expression(inner),
             Expression::Tuple(elements) => self.codegen_tuple_literal(elements),
-            Expression::Context => {
-                let ptr = self
-                    .current_context_ptr
-                    .ok_or_else(|| "missing @ctx in current function".to_string())?;
-                let ctx_ty = Checker::context_type();
-                let llvm_ty = self.llvm_type(&ctx_ty)?;
-                let loaded = self
-                    .builder
-                    .build_load(llvm_ty, ptr, "ctx_val")
-                    .map_err(|e| e.to_string())?
-                    .into_struct_value();
-                Ok(Binding::Struct {
-                    ty: ctx_ty,
-                    value: loaded,
-                    storage: Some(ptr),
-                })
-            }
-            Expression::CallerSourceLocation => {
-                let loc_val = self
-                    .current_caller_source_location
-                    .ok_or_else(|| "@caller_source_location used in function without '@caller_source_location' in signature".to_string())?;
-                Ok(Binding::Struct {
-                    ty: Checker::source_location_type(),
-                    value: loc_val.into_struct_value(),
-                    storage: None,
-                })
-            }
             Expression::Src { line, file } => {
                 let fields = vec![
                     crate::syntax::StructFieldInit {
@@ -216,11 +160,10 @@ impl<'ctx> Codegen<'ctx> {
 
                 if let Some((function, sig_opt)) = self.resolve_function(name) {
                     let sig = sig_opt.unwrap_or(Signature {
+                        captured: Vec::new(),
                         parameters: vec![],
                         return_type: Box::new(Type::Symbol("none".to_string())),
                         is_variadic: false,
-                        uses_ctx: false,
-                        uses_caller_location: false,
                     });
                     return Ok(Binding::Function {
                         signature: sig,
@@ -355,7 +298,14 @@ impl<'ctx> Codegen<'ctx> {
                 }
                 self.run_all_defers()?;
                 self.exit_current_scope()?;
-                self.build_return(&binding)?;
+                if self
+                    .builder
+                    .get_insert_block()
+                    .and_then(|bb| bb.get_terminator())
+                    .is_none()
+                {
+                    self.build_return(&binding)?;
+                }
                 Ok(self.symbol_binding("none"))
             }
             Expression::Yield(expr) => {
@@ -491,17 +441,6 @@ impl<'ctx> Codegen<'ctx> {
             Expression::Assign { target, value } => {
                 let current_binding = self.codegen_expression(value)?;
                 match unspanned_expression(target) {
-                    Expression::Context => {
-                        let ptr = self.ensure_context_is_local()?;
-                        let ctx_ty = Checker::context_type();
-                        let coerced_binding = self.coerce_to_type(current_binding, &ctx_ty)?;
-                        let val = self.binding_basic_value(&coerced_binding)?;
-                        self.builder
-                            .build_store(ptr, val)
-                            .map_err(|e| e.to_string())?;
-
-                        Ok(self.symbol_binding("none"))
-                    }
                     Expression::Identifier(name) => {
                         let (local_alloca, local_ty) = if let Some(local) = self.lookup_local(name) {
                             (local.alloca, local.ty.clone())
@@ -561,11 +500,6 @@ impl<'ctx> Codegen<'ctx> {
                         Ok(self.symbol_binding("none"))
                     }
                     Expression::Member { .. } => {
-                        if let Expression::Member { expression: base, .. } = unspanned_expression(target) {
-                            if matches!(unspanned_expression(base), Expression::Context) {
-                                self.ensure_context_is_local()?;
-                            }
-                        }
                         let dest_ptr_binding = self.codegen_address_of(target)?;
                         let Type::Pointer { element, .. } = self.binding_type(&dest_ptr_binding)? else {
                             return Err("expected pointer from address-of member in assignment".to_string());
@@ -1207,19 +1141,12 @@ impl<'ctx> Codegen<'ctx> {
                 let value = self.codegen_expression(expression)?;
                 self.codegen_cast(value, ty.clone())
             }
-            Expression::Call { target, arguments } => self.codegen_call(target, arguments),
+            Expression::Call { target, arguments, overrides, .. } => {
+                self.codegen_call(target, arguments, overrides)
+            }
             Expression::Index { expression, index } => self.codegen_index(expression, index),
             Expression::Member { expression, field } => self.codegen_member(expression, field),
             Expression::AddressOf { expression, is_mut } => {
-                if *is_mut {
-                    if let Expression::Context = unspanned_expression(expression) {
-                        self.ensure_context_is_local()?;
-                    } else if let Expression::Member { expression: base, .. } = unspanned_expression(expression) {
-                        if let Expression::Context = unspanned_expression(base) {
-                            self.ensure_context_is_local()?;
-                        }
-                    }
-                }
                 let binding = self.codegen_address_of(expression)?;
                 match binding {
                     Binding::Pointer {
@@ -1243,7 +1170,6 @@ impl<'ctx> Codegen<'ctx> {
                 }
             }
             Expression::Dereference(expression) => self.codegen_dereference(expression),
-            Expression::BoxValue(inner) => self.codegen_box_value(inner),
             Expression::SizeOf(inner) => {
                 let binding = self.codegen_expression(inner)?;
                 let ty = self.binding_type(&binding)?;
@@ -1251,6 +1177,24 @@ impl<'ctx> Codegen<'ctx> {
                 Ok(Binding::Integer {
                     ty: Type::USize,
                     value: self.ptr_sized_int_type().const_int(size, false),
+                })
+            }
+            Expression::TypeInfo(ty) => {
+                let info_ptr = self.type_info_pointer(ty)?;
+                let info_type = self
+                    .type_aliases
+                    .get("TypeInfo")
+                    .ok_or_else(|| "TypeInfo type is missing from standard library".to_string())?
+                    .clone();
+                let info_llvm_type = self.llvm_type(&info_type)?;
+                let loaded = self
+                    .builder
+                    .build_load(info_llvm_type, info_ptr, "typeinfo.val")
+                    .map_err(|e| e.to_string())?;
+                Ok(Binding::Struct {
+                    ty: Type::Alias("TypeInfo".to_string()),
+                    value: loaded.into_struct_value(),
+                    storage: None,
                 })
             }
             Expression::AsTypeOf { expression, target } => {
@@ -1262,6 +1206,9 @@ impl<'ctx> Codegen<'ctx> {
             Expression::Slice(expr) => {
                 let binding = self.codegen_expression(expr)?;
                 self.slice_binding(binding)
+            }
+            Expression::Function { .. } => {
+                Err("inline lambda expressions are not yet supported in codegen".to_string())
             }
         }
     }
@@ -1528,6 +1475,10 @@ impl<'ctx> Codegen<'ctx> {
             self.builder
                 .build_unreachable()
                 .map_err(|e| e.to_string())?;
+            let dead_bb = self
+                .context
+                .append_basic_block(current_fn, &format!("match.dead.{}", id));
+            self.builder.position_at_end(dead_bb);
             Ok(self.symbol_binding("none"))
         } else {
             let llvm_ty = self.llvm_type(&ty)?;
@@ -1823,6 +1774,10 @@ impl<'ctx> Codegen<'ctx> {
             self.builder
                 .build_unreachable()
                 .map_err(|e| e.to_string())?;
+            let dead_bb = self
+                .context
+                .append_basic_block(current_fn, &format!("match.dead.{}", id));
+            self.builder.position_at_end(dead_bb);
             Ok(self.symbol_binding("none"))
         } else {
             let llvm_ty = self.llvm_type(&ty)?;
@@ -2236,28 +2191,28 @@ impl<'ctx> Codegen<'ctx> {
         &mut self,
         target: &Expression,
         arguments: &[Expression],
+        overrides: &[crate::syntax::CallOverride],
     ) -> Result<Binding<'ctx>, String> {
-        let (function_ptr, ret_ty, fn_type, expected_param_types, uses_ctx, uses_caller_location) = match target {
+        let (function_ptr, ret_ty, fn_type, captured_params, expected_param_types) = match target {
             Expression::Identifier(name) => {
                 if let Some((func, sig_opt)) = self.resolve_function(name) {
-                    let (return_type, fn_type, param_types, u_ctx, u_loc) = if let Some(sig) = sig_opt {
+                    let (return_type, fn_type, captures, param_types) = if let Some(sig) = sig_opt {
                         let fn_ty = self.signature_to_function_type(Some(&sig))?;
                         let pts = sig.parameters.iter().map(|p| p.ty.clone()).collect();
-                        ((*sig.return_type).clone(), fn_ty, pts, sig.uses_ctx, sig.uses_caller_location)
+                        ((*sig.return_type).clone(), fn_ty, sig.captured, pts)
                     } else {
                         let ret = match func.get_type().get_return_type() {
                             Some(_) => Type::S32,
                             None => Type::Never,
                         };
-                        (ret, func.get_type(), Vec::new(), false, false)
+                        (ret, func.get_type(), Vec::new(), Vec::new())
                     };
                     Ok((
                         func.as_global_value().as_pointer_value(),
                         return_type,
                         fn_type,
+                        captures,
                         param_types,
-                        u_ctx,
-                        u_loc,
                     ))
                 } else if let Some(local) = self.lookup_local(name) {
                     let loaded = self
@@ -2267,11 +2222,11 @@ impl<'ctx> Codegen<'ctx> {
                         .into_pointer_value();
 
                     let (ret_ty, fn_type) = self.function_type_info(&local.ty)?;
-                    let (pts, u_ctx) = match &local.ty {
-                        Type::Function { parameters, uses_ctx, .. } => (parameters.clone(), *uses_ctx),
-                        _ => (Vec::new(), false),
+                    let (captures, pts) = match &local.ty {
+                        Type::Function { captured, parameters, .. } => (captured.clone(), parameters.clone()),
+                        _ => (Vec::new(), Vec::new()),
                     };
-                    Ok((loaded, ret_ty, fn_type, pts, u_ctx, false))
+                    Ok((loaded, ret_ty, fn_type, captures, pts))
                 } else if let Some(global_var) = self.resolve_global(name).cloned() {
                     let loaded = self
                         .builder
@@ -2284,11 +2239,11 @@ impl<'ctx> Codegen<'ctx> {
                         .into_pointer_value();
 
                     let (ret_ty, fn_type) = self.function_type_info(&global_var.ty)?;
-                    let (pts, u_ctx) = match &global_var.ty {
-                        Type::Function { parameters, uses_ctx, .. } => (parameters.clone(), *uses_ctx),
-                        _ => (Vec::new(), false),
+                    let (captures, pts) = match &global_var.ty {
+                        Type::Function { captured, parameters, .. } => (captured.clone(), parameters.clone()),
+                        _ => (Vec::new(), Vec::new()),
                     };
-                    Ok((loaded, ret_ty, fn_type, pts, u_ctx, false))
+                    Ok((loaded, ret_ty, fn_type, captures, pts))
                 } else {
                     Err(format!("unknown function or callable variable '{}'", name))
                 }
@@ -2303,39 +2258,32 @@ impl<'ctx> Codegen<'ctx> {
                             value.as_global_value().as_pointer_value(),
                             *signature.return_type,
                             fn_type,
+                            signature.captured,
                             pts,
-                            signature.uses_ctx,
-                            signature.uses_caller_location,
                         ))
                     }
                     Binding::Pointer { value, ty } => {
                         let (ret_ty, fn_type) = self.function_type_info(&ty)?;
-                        let (pts, u_ctx) = match &ty {
-                            Type::Function { parameters, uses_ctx, .. } => (parameters.clone(), *uses_ctx),
-                            _ => (Vec::new(), false),
+                        let (captures, pts) = match &ty {
+                            Type::Function { captured, parameters, .. } => (captured.clone(), parameters.clone()),
+                            _ => (Vec::new(), Vec::new()),
                         };
-                        Ok((value, ret_ty, fn_type, pts, u_ctx, false))
+                        Ok((value, ret_ty, fn_type, captures, pts))
                     }
                     _ => Err("called target is not callable".to_string()),
                 }
             }
         }?;
 
-        let mut argument_values = Vec::with_capacity(arguments.len() + 2);
-        if uses_ctx {
-            let ctx_ptr = self
-                .current_context_ptr
-                .ok_or_else(|| "missing @ctx when calling function requiring '@ctx'".to_string())?;
-            argument_values.push(ctx_ptr.into());
-        }
-        if uses_caller_location {
-            let (line, file) = if let Some(span) = &self.current_span {
-                (span.line as u64, span.file.clone())
+        let mut argument_values = Vec::with_capacity(captured_params.len() + arguments.len());
+        for capture in &captured_params {
+            let value = if let Some(override_value) = overrides.iter().find(|ov| ov.name == capture.name) {
+                self.codegen_expression(&override_value.value)?
             } else {
-                (0u64, String::new())
+                self.codegen_expression(&Expression::Identifier(capture.name.clone()))?
             };
-            let loc_binding = self.codegen_expression(&Expression::Src { line, file })?;
-            argument_values.push(self.binding_basic_value(&loc_binding)?.into());
+            let coerced = self.coerce_to_type(value, &capture.ty)?;
+            argument_values.push(self.binding_basic_value(&coerced)?.into());
         }
         for (i, argument) in arguments.iter().enumerate() {
             let binding = self.codegen_expression(argument)?;
@@ -2370,17 +2318,14 @@ impl<'ctx> Codegen<'ctx> {
     pub(super) fn function_type_info(&self, ty: &Type) -> Result<(Type, FunctionType<'ctx>), String> {
         match ty {
             Type::Function {
+                captured,
                 parameters,
                 return_type,
                 is_variadic,
-                uses_ctx,
-                ..
             } => {
-                let mut param_types = Vec::with_capacity(parameters.len() + if *uses_ctx { 1 } else { 0 });
-                if *uses_ctx {
-                    param_types.push(BasicMetadataTypeEnum::from(
-                        self.context.ptr_type(inkwell::AddressSpace::default()),
-                    ));
+                let mut param_types = Vec::with_capacity(captured.len() + parameters.len());
+                for capture in captured {
+                    param_types.push(BasicMetadataTypeEnum::from(self.llvm_type(&capture.ty)?));
                 }
                 for p in parameters {
                     let llvm_ty = self.llvm_type(p)?;
@@ -2420,49 +2365,24 @@ impl<'ctx> Codegen<'ctx> {
 
         let ty = self.binding_type(&binding)?;
         if self.is_slice_type(&ty)? {
+            let element = self.slice_element_type(&ty)?;
+            let element_llvm = self.llvm_type(&element)?;
             let slice_struct = self.binding_basic_value(&binding)?.into_struct_value();
             let ptr_val = self
                 .builder
                 .build_extract_value(slice_struct, 0, "sliceptr")
                 .map_err(|e| e.to_string())?
                 .into_pointer_value();
-            let info_ptr = self.builder
-                .build_extract_value(slice_struct, 2, "sliceinfo")
-                .map_err(|error| error.to_string())?
-                .into_pointer_value();
-            let info_type = self.type_aliases.get("TypeInfo")
-                .ok_or_else(|| "TypeInfo type is missing from standard library".to_string())?.clone();
-            let info_llvm_type = self.llvm_type(&info_type)?;
-            let info = self.builder.build_load(info_llvm_type, info_ptr, "slice.typeinfo")
-                .map_err(|error| error.to_string())?;
-            let info_struct = info.into_struct_value();
-            let info_fields = match self.resolve_alias_root(&info_type)? {
-                Type::Struct(fields) => fields,
-                _ => return Err("TypeInfo must resolve to a struct".to_string()),
+            let elem_ptr = unsafe {
+                self.builder
+                    .build_gep(element_llvm, ptr_val, &[index_i64], "slice.elem.ptr")
+                    .map_err(|e| e.to_string())?
             };
-            let size_index = info_fields.iter().position(|field| field.name == "size")
-                .ok_or_else(|| "TypeInfo has no size field".to_string())?;
-            let element_size = self.builder.build_extract_value(info_struct, size_index as u32, "slice.element.size")
-                .map_err(|error| error.to_string())?.into_int_value();
-            let byte_offset = self.builder.build_int_mul(index_i64, element_size, "slice.byte.offset")
-                .map_err(|error| error.to_string())?;
-            let base_address = self.builder.build_ptr_to_int(ptr_val, self.ptr_sized_int_type(), "slice.base.address")
-                .map_err(|error| error.to_string())?;
-            let element_address = self.builder.build_int_add(base_address, byte_offset, "slice.element.address")
-                .map_err(|error| error.to_string())?;
-            let element_data = self.builder.build_int_to_ptr(element_address, self.context.ptr_type(AddressSpace::default()), "slice.element.data")
-                .map_err(|error| error.to_string())?;
-            let boxed_type = self.llvm_type(&Checker::generic_type())?.into_struct_type();
-            let boxed_value = boxed_type.get_undef();
-            let boxed_value = self.builder.build_insert_value(boxed_value, element_data, 0, "slice.element.box.data")
-                .map_err(|error| error.to_string())?.into_struct_value();
-            let boxed_value = self.builder.build_insert_value(boxed_value, info_ptr, 1, "slice.element.box.info")
-                .map_err(|error| error.to_string())?.into_struct_value();
-            return Ok(Binding::Struct {
-                ty: Checker::generic_type(),
-                value: boxed_value,
-                storage: None,
-            });
+            let loaded = self
+                .builder
+                .build_load(element_llvm, elem_ptr, "slice.elem")
+                .map_err(|e| e.to_string())?;
+            return self.binding_from_basic_value(&element, loaded);
         }
 
         match ty {
@@ -2539,18 +2459,6 @@ impl<'ctx> Codegen<'ctx> {
 
     pub(super) fn codegen_address_of(&mut self, expression: &Expression) -> Result<Binding<'ctx>, String> {
         match unspanned_expression(expression) {
-            Expression::Context => {
-                let ptr = self
-                    .current_context_ptr
-                    .ok_or_else(|| "missing @ctx".to_string())?;
-                Ok(Binding::Pointer {
-                    ty: Type::Pointer {
-                        element: Box::new(Checker::context_type()),
-                        is_mut: true,
-                    },
-                    value: ptr,
-                })
-            }
             Expression::Dereference(pointer_expression) => {
                 let pointer = self.codegen_expression(pointer_expression)?;
                 if matches!(self.binding_type(&pointer)?, Type::Pointer { .. }) {
@@ -2583,17 +2491,17 @@ impl<'ctx> Codegen<'ctx> {
                 if let Some((func, sig)) = self.resolve_function(name) {
                     let fn_ty = if let Some(sig) = &sig {
                         Type::Function {
+                            captured: sig.captured.clone(),
                             parameters: sig.parameters.iter().map(|p| p.ty.clone()).collect(),
                             return_type: sig.return_type.clone(),
                             is_variadic: sig.is_variadic,
-                            uses_ctx: sig.uses_ctx,
                         }
                     } else {
                         Type::Function {
+                            captured: Vec::new(),
                             parameters: Vec::new(),
                             return_type: Box::new(Type::Never),
                             is_variadic: false,
-                            uses_ctx: false,
                         }
                     };
                     return Ok(Binding::Pointer {
@@ -2782,7 +2690,7 @@ impl<'ctx> Codegen<'ctx> {
     pub(super) fn slice_type(&self) -> StructType<'ctx> {
         let ptr_type = self.context.ptr_type(AddressSpace::default());
         let len_type = self.ptr_sized_int_type();
-        self.context.struct_type(&[ptr_type.into(), len_type.into(), ptr_type.into()], false)
+        self.context.struct_type(&[ptr_type.into(), len_type.into()], false)
     }
 
     pub(super) fn codegen_string_literal(&mut self, value: &[u8]) -> Result<Binding<'ctx>, String> {

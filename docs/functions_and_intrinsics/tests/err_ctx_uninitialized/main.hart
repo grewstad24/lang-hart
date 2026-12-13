@@ -1,8 +1,8 @@
 use std::*
 
-func NeedContext(@ctx) -> :none {}
+fun NeedContext (@ctx Context) :none {}
 
-func Main() -> :none {
+fun Main () :none {
     NeedContext()
 }
 

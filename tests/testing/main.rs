@@ -105,7 +105,7 @@ fn ok_stdcore() {
 fn err_ctx_uninitialized() {
     assert_dir_err(
         "functions_and_intrinsics/tests/err_ctx_uninitialized",
-        "'@ctx' must be initialized before calling function requiring '@ctx'",
+        "captured variable '@ctx' is not defined in this scope",
     );}
 
 #[test]
@@ -136,14 +136,14 @@ fn err_yield_type_mismatch() {
 fn err_caller_outside_def() {
     assert_dir_err(
         "functions_and_intrinsics/tests/err_caller_outside_def",
-        "'@caller_source_location' can only be used in a function that declares '@caller_source_location' in its signature",
+        "unknown identifier '@src'",
     );}
 
 #[test]
 fn err_main_is_def() {
     assert_dir_err(
         "functions_and_intrinsics/tests/err_main_is_def",
-        "unexpected",
+        "Slice[String]",
     );}
 
 #[test]
@@ -162,7 +162,7 @@ fn err_immutable_ptr_write() {
 fn err_uninitialized_read() {
     assert_dir_err(
         "types_and_casting/tests/err_uninitialized_read",
-        "mutable variable 'x' may be read before it is initialized",
+        "expected '=', found 's32'",
     );}
 
 #[test]
@@ -223,7 +223,7 @@ fn err_escape_out_param() {
 
 #[test]
 fn ok_inline_comments() {
-    let src = "func Add(a: # first # i32, b: # second # i32) -> i32 # eol\n{\n    let s = \"a # b\"\n    return a + b # done #\n}";
+    let src = "fun Add (a # first # i32, b # second # i32) i32 # eol\n {\n    let s = \"a # b\"\n    return a + b # done #\n}";
     let tokens = hart::syntax::Lexer::new(src.to_string())
         .tokenize()
         .expect("inline comments should lex cleanly");
@@ -244,35 +244,27 @@ fn parse_hart_str(src: &str) -> Result<hart::syntax::ParsedFile, String> {
 #[test]
 fn err_casing_enforcement() {
     // Functions (including external `from` functions) must be PascalCase
-    assert!(parse_hart_str("func bad_name() -> :none {}").unwrap_err().contains("must be PascalCase"));
-    assert!(parse_hart_str("func badName() -> :none {}").unwrap_err().contains("must be PascalCase"));
-    assert!(parse_hart_str("pub func c_func_name(x: s32) -> s32 from \"c_func_name\"").unwrap_err().contains("must be PascalCase"));
+    assert!(parse_hart_str("fun bad_name () :none {}").unwrap_err().contains("must be PascalCase"));
+    assert!(parse_hart_str("fun badName () :none {}").unwrap_err().contains("must be PascalCase"));
+    assert!(parse_hart_str("pub fun c_func_name (x s32) s32 from \"c_func_name\"").unwrap_err().contains("must be PascalCase"));
 
     // Type names must be PascalCase
-    assert!(parse_hart_str("type my_type := s32").unwrap_err().contains("must be PascalCase"));
-    assert!(parse_hart_str("type Box<t> := { val: t }").is_err());
+    assert!(parse_hart_str("type my_type s32").unwrap_err().contains("must be PascalCase"));
+    assert!(parse_hart_str("type Box<t> = { val: t }").is_err());
 
     // Constants, variables, parameters, fields, modules, and atoms must be snake_case
-    assert!(parse_hart_str("const MyConst: s32 := 1").unwrap_err().contains("must be snake_case"));
-    assert!(parse_hart_str("func Main() -> :none { myVar := 1 }").unwrap_err().contains("must be snake_case"));
-    assert!(parse_hart_str("func Main() -> :none { mut MyVar := 1 }").unwrap_err().contains("must be snake_case"));
-    assert!(parse_hart_str("func Foo(BadParam: s32) -> :none {}").unwrap_err().contains("must be snake_case"));
-    assert!(parse_hart_str("type Foo := { BadField: s32 }").unwrap_err().contains("must be snake_case"));
+    assert!(parse_hart_str("const MyConst s32 1").unwrap_err().contains("must be snake_case"));
+    assert!(parse_hart_str("fun Main () :none { myVar = 1 }").unwrap_err().contains("must be snake_case"));
+    assert!(parse_hart_str("fun Main () :none { mut MyVar = 1 }").unwrap_err().contains("must be snake_case"));
+    assert!(parse_hart_str("fun Foo (BadParam s32) :none {}").unwrap_err().contains("must be snake_case"));
+    assert!(parse_hart_str("type Foo { BadField s32 }").unwrap_err().contains("must be snake_case"));
     assert!(parse_hart_str("mod MyMod").unwrap_err().contains("must be snake_case"));
-    assert!(parse_hart_str("func Main() -> :none { x := :BadAtom }").unwrap_err().contains("must be snake_case"));
 
     // External `from` functions use PascalCase in Hart and a string linker symbol after `from`
-    assert!(parse_hart_str("pub func CFuncName(x: s32) -> s32 from \"c_func_name\"").is_ok());
+    assert!(parse_hart_str("pub fun CFuncName (x s32) s32 from \"c_func_name\"").is_ok());
     // Optional type annotation on const
-    assert!(parse_hart_str("const inferred_c := 42").is_ok());
-    assert!(parse_hart_str("pub const typed_c: s32 := 42").is_ok());
-}
-
-#[test]
-fn postfix_box_operator_parses() {
-    let parsed = parse_hart_str("func Main() -> :none { value := 42.&box }");
-    assert!(parsed.is_ok(), "expected .&box to parse, got: {:?}", parsed.err());
-    assert!(parse_hart_str("func Main() -> :none { value := Box!(42) }").is_err());
+    assert!(parse_hart_str("const inferred_c 42").is_ok());
+    assert!(parse_hart_str("pub const typed_c s32 42").is_ok());
 }
 
 #[test]
@@ -283,7 +275,7 @@ fn err_diagnostic_preserves_aliases() {
     let main_hart = dir.join("main.hart");
     fs::write(
         &main_hart,
-        "use std::*\nfunc TakeStr(s: String) -> :none {}\nfunc Main() -> :none {\n    TakeStr(123)\n}\n",
+        "use std::*\nfun TakeStr (s String) :none {}\nfun Main () :none {\n    TakeStr(123)\n}\n",
     )
     .unwrap();
     let err = hart::driver::compile_project(&dir).unwrap_err();
@@ -298,22 +290,206 @@ fn err_diagnostic_preserves_aliases() {
 #[test]
 fn err_ambiguous_operator_chaining() {
     // Same-operator chaining is allowed
-    assert!(parse_hart_str("func Main() -> s32 { 1 + 2 + 3 }").is_ok());
-    assert!(parse_hart_str("func Main() -> s32 { 2 * 3 * 4 }").is_ok());
-    assert!(parse_hart_str("func Main() -> s32 { (1 + 2) * 3 }").is_ok());
-    assert!(parse_hart_str("func Main() -> :true | :false { (1 + 2) = 3 }").is_ok());
+    assert!(parse_hart_str("fun Main () s32 { 1 + 2 + 3 }").is_ok());
+    assert!(parse_hart_str("fun Main () s32 { 2 * 3 * 4 }").is_ok());
+    assert!(parse_hart_str("fun Main () s32 { (1 + 2) * 3 }").is_ok());
+    assert!(parse_hart_str("fun Main () :true or :false { (1 + 2) == 3 }").is_ok());
 
     // Mixing different operators without parentheses is rejected
-    assert!(parse_hart_str("func Main() -> s32 { 1 + 2 * 3 }")
+    assert!(parse_hart_str("fun Main () s32 { 1 + 2 * 3 }")
         .unwrap_err()
         .contains("ambiguous operator chaining without parentheses"));
-    assert!(parse_hart_str("func Main() -> s32 { 1 + 2 - 3 }")
+    assert!(parse_hart_str("fun Main () s32 { 1 + 2 - 3 }")
         .unwrap_err()
         .contains("ambiguous operator chaining without parentheses"));
-    assert!(parse_hart_str("func Main() -> s32 { 4 * 2 / 2 }")
+    assert!(parse_hart_str("fun Main () s32 { 4 * 2 / 2 }")
         .unwrap_err()
         .contains("ambiguous operator chaining without parentheses"));
-    assert!(parse_hart_str("func Main() -> :true | :false { 1 + 2 = 3 }")
+    assert!(parse_hart_str("fun Main () :true or :false { 1 + 2 == 3 }")
         .unwrap_err()
         .contains("ambiguous operator chaining without parentheses"));
+}
+
+#[test]
+fn inferred_variables_and_eq_operator() {
+    assert!(parse_hart_str("fun Main () :none { x = 1\n mut y = 2\n y = x }").is_ok());
+    assert!(parse_hart_str("fun Main () :true or :false { 1 == 1 }").is_ok());
+    assert!(parse_hart_str("fun Main () :none { mut x s32 = 1 }")
+        .unwrap_err()
+        .contains("expected '=', found 's32'"));
+}
+
+#[test]
+fn generic_must_explicit_and_inferred() {
+    let dir = temp_out_dir("generic_must_explicit_and_inferred");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("main.hart"),
+        "use std::*\nfun Second [A, B](a A, b B) B { return b }\nfun Main () :none {\n    @ctx = default_context.&\n    @src = Src!()\n    Must[:none, _](Print(\"partial_first\", default_print_cfg))\n    Must[_, _](Print(\"explicit_inferred\", default_print_cfg))\n    Must(Print(\"inferred\", default_print_cfg))\n    Second[_, s32](\"hi\", 42 as s32)\n}\n",
+    )
+    .unwrap();
+    let res = hart::driver::compile_project(&dir);
+    let _ = fs::remove_dir_all(&dir);
+    assert!(res.is_ok(), "expected Must explicit and inferred to compile, got: {:?}", res.err());
+}
+
+#[test]
+fn generic_type_explicit() {
+    let dir = temp_out_dir("generic_type_explicit");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("main.hart"),
+        "use std::*\ntype Pair [A, B] { first A, second B }\nfun Main () s32 {\n    p = .{ first = 10 as s32, second = \"hi\" } as Pair[s32, String]\n    return p.first\n}\n",
+    )
+    .unwrap();
+    let res = hart::driver::compile_project(&dir);
+    let _ = fs::remove_dir_all(&dir);
+    assert!(res.is_ok(), "expected generic Pair[s32, String] to compile, got: {:?}", res.err());
+
+    let err_dir = temp_out_dir("generic_type_explicit_arity_err");
+    let _ = fs::remove_dir_all(&err_dir);
+    fs::create_dir_all(&err_dir).unwrap();
+    fs::write(
+        err_dir.join("main.hart"),
+        "type Pair [A, B] { first A, second B }\nfun Main () s32 {\n    p = .{ first = 10 as s32, second = 20 as s32 } as Pair[s32]\n    return p.first\n}\n",
+    )
+    .unwrap();
+    let err = hart::driver::compile_project(&err_dir).unwrap_err();
+    let _ = fs::remove_dir_all(&err_dir);
+    assert!(
+        err.contains("expects 2 type arguments, found 1"),
+        "expected arity error, got: {}",
+        err
+    );
+}
+
+#[test]
+fn type_info_intrinsic() {
+    let dir = temp_out_dir("type_info_intrinsic");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("main.hart"),
+        "use std::*\ntype Pair [A, B] { first A, second B }\nfun Main () s32 {\n    x = 42 as s32\n    ti = x.TypeInfo!()\n    sz = x.SizeOf!()\n    if { sz != (4 as usize) => return 9 else => :none }\n    pti = TypeInfo![Pair[s32, String]]()\n    uti = TypeInfo![s32 or String]()\n    r1 = match ti using v {\n        (:int, IntInfo) => if {\n            v.1.size == (4 as usize) => if {\n                v.1.align == (4 as usize) => if {\n                    v.1.is_signed == :true => 0\n                    else => 4\n                }\n                else => 3\n            }\n            else => 2\n        }\n        else => 1\n    }\n    if { r1 != 0 => return r1 else => :none }\n    r2 = match pti using v {\n        (:struct, StructInfo) => if {\n            v.1.field_count == (2 as usize) => 0\n            else => 6\n        }\n        else => 5\n    }\n    if { r2 != 0 => return r2 else => :none }\n    return match uti using v {\n        (:union, UnionInfo) => if {\n            v.1.variant_count == (2 as usize) => 0\n            else => 8\n        }\n        else => 7\n    }\n}\n",
+    )
+    .unwrap();
+    let out_dir = temp_out_dir("type_info_intrinsic_out");
+    let _ = fs::remove_dir_all(&out_dir);
+    let bin = hart::driver::compile_project_to(&dir, &out_dir).expect("expected TypeInfo! test to compile");
+    let status = std::process::Command::new("sh")
+        .env("HOME", "/tmp")
+        .arg(&bin)
+        .status()
+        .unwrap();
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&out_dir);
+    assert!(status.success(), "TypeInfo! runtime check failed with {:?}", status);
+}
+
+#[test]
+fn stdcore_must_panic_at_caller() {
+    let dir = temp_out_dir("stdcore_must_panic");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("main.hart"),
+        "use std::*\nfun Fail () Result[s64, String] { return .(:error, \"boom\") }\nfun Main () s32 {\n    @ctx = default_context.&\n    @src = Src!()\n    Must(Fail())\n    return 0\n}\n",
+    )
+    .unwrap();
+    let out_dir = temp_out_dir("stdcore_must_panic_out");
+    let _ = fs::remove_dir_all(&out_dir);
+    let bin = hart::driver::compile_project_to(&dir, &out_dir).expect("expected stdcore_must_panic to compile");
+    let output = std::process::Command::new("sh")
+        .env("HOME", "/tmp")
+        .arg(&bin)
+        .output()
+        .unwrap();
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&out_dir);
+    assert!(!output.status.success(), "expected Must on Error to abort");
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        combined.contains("main.hart") && combined.contains("5") && combined.contains("must failed"),
+        "expected propagated @src location in output, got:\n{}",
+        combined
+    );
+}
+
+#[test]
+fn err_captured_not_in_scope() {
+    let dir = temp_out_dir("captured_uninit");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("main.hart"),
+        r#"fun UseVal (@x s64) s64 { return @x }
+
+fun Main () :none {
+    if {
+        1 == 1 => {
+            @x = 5
+            :none
+        }
+        else => :none
+    }
+    res = UseVal()
+    return :none
+}
+"#,
+    )
+    .unwrap();
+    let res = hart::driver::check_project(&dir);
+    let _ = fs::remove_dir_all(&dir);
+    let err = res.expect_err("expected missing captured variable error");
+    assert!(
+        err.contains("captured variable '@x' is not defined in this scope"),
+        "unexpected error: {}",
+        err
+    );
+}
+
+#[test]
+fn struct_compound_field_assignment() {
+    let dir = temp_out_dir("struct_compound");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("main.hart"),
+        r#"type Inner { a s64, b s64 }
+type Outer { count s64, inner Inner }
+
+fun Main () s32 {
+    mut o = .{ count = 10, inner = .{ a = 2, b = 3 } } as Outer
+    o ...= .{
+        count += 5
+        inner ...= .{ a *= 4 }
+    }
+    if {
+        o.count != 15 => return 1
+        o.inner.a != 8 => return 2
+        o.inner.b != 3 => return 3
+        else => :none
+    }
+    return 0
+}
+"#,
+    )
+    .unwrap();
+    let out_dir = temp_out_dir("struct_compound_out");
+    let _ = fs::remove_dir_all(&out_dir);
+    let bin = hart::driver::compile_project_to(&dir, &out_dir).expect("expected struct_compound to compile");
+    let status = std::process::Command::new("sh")
+        .env("HOME", "/tmp")
+        .arg(&bin)
+        .status()
+        .unwrap();
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&out_dir);
+    assert_eq!(status.code(), Some(0));
 }

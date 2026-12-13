@@ -1,38 +1,225 @@
 use std::*
 
-func Main() -> s32 {
-    @ctx := default_context
-    boxed := 42.&box
-    boxed_ptr := boxed.data as s32.&
+type Point {
+    x s64
+    y s64
+}
+
+fun MakeOk (v s64) Result[s64, String] {
+    return v
+}
+
+fun StreamChunk (chunk String) :none {
     if {
-        boxed_ptr.* != 42 => return 1
-        boxed.info.*.size != 4 => return 2
-        boxed.info.*.align != 4 => return 3
+        chunk.len == (0 as usize) => return :none
+        else => return :none
+    }
+}
+
+fun SilentPrinter (@ctx Context.&, item String) :none or IoError {
+    if {
+        item.len == (0 as usize) => return :none
+        else => return :none
+    }
+}
+
+fun Main () s32 {
+    @ctx = default_context.&
+    @src = Src!()
+
+    # 1. Boolean logic
+    if {
+        Not(:true) != :false => return 10
+        Not(:false) != :true => return 11
+        And(:true, :false) != :false => return 12
+        And(:true, :true) != :true => return 13
+        Or(:false, :true) != :true => return 14
+        Or(:false, :false) != :false => return 15
+        Xor(:true, :true) != :false => return 16
+        Xor(:true, :false) != :true => return 17
+        Nand(:true, :true) != :false => return 18
+        Nor(:false, :false) != :true => return 19
+        Xnor(:true, :true) != :true => return 20
+        Implies(:true, :false) != :false => return 21
+        Implies(:false, :false) != :true => return 22
         else => :none
     }
 
-    printed := Pprint(boxed)
-    match printed {
-        IoError => return 4
+    bools_all = [:true as Bool, :true as Bool, :true as Bool]
+    bools_mixed = [:true, :false, :true]
+    bools_none = [:false as Bool, :false as Bool]
+    if {
+        All(bools_all as Slice[Bool]) != :true => return 23
+        All(bools_mixed as Slice[Bool]) != :false => return 24
+        Any(bools_mixed as Slice[Bool]) != :true => return 25
+        Any(bools_none as Slice[Bool]) != :false => return 26
         else => :none
     }
 
-    path := "/tmp/hart_box_stdcore_test.txt"
-    write_result := WriteFile(path, "box runtime")
-    match write_result {
-        IoError => return 5
+    # 2. Math helpers
+    if {
+        Add(10, 5) != 15 => return 30
+        Sub(10, 5) != 5 => return 31
+        Mul(6, 7) != 42 => return 32
+        Div(42, 6) != 7 => return 33
+        Min(3, 9) != 3 => return 34
+        Max(3, 9) != 9 => return 35
+        Abs(-12) != 12 => return 36
+        Abs(12) != 12 => return 37
+        Clamp(-5, 0, 10) != 0 => return 38
+        Clamp(5, 0, 10) != 5 => return 39
+        Clamp(25, 0, 10) != 10 => return 40
         else => :none
     }
-    read_result := ReadFile(path)
-    content := match read_result {
-        IoError => return 6
-        :error => return 7
-        else => read_result
-    }
+
+    # 3. Pointer arithmetic
+    arr = [10 as s64, 20 as s64, 30 as s64, 40 as s64]
+    p0 = arr.& as opaque.&
+    elem_sz = SizeOf!(arr[0])
+    p2 = PtrAdd(p0, 2 as usize, elem_sz)
+    p1 = PtrSub(p2, 1 as usize, elem_sz)
     if {
-        content.len != 11 => return 8
+        (p2 as s64.&).* != 30 => return 41
+        (p1 as s64.&).* != 20 => return 42
+        PtrDiffBytes(p2, p0) != ((2 as usize) * elem_sz) => return 43
+        (PtrSubBytes(PtrAddBytes(p0, elem_sz), elem_sz) as usize) != (p0 as usize) => return 44
+        else => :none
+    }
+
+    # 4. Heap allocation, HeapNew, EmptyVec, NulTerminate
+    raw = Must(HeapAlloc(16 as usize))
+    raw2 = Must(HeapRealloc(raw, 32 as usize))
+    HeapDealloc(raw2)
+
+    boxed = Must(HeapNew[s64](99))
+    if {
+        boxed.* != 99 => return 45
+        else => :none
+    }
+    HeapDealloc(boxed as opaque.&)
+
+    empty_v = EmptyVec[s32]()
+    if {
+        empty_v.len != (0 as usize) => return 46
+        empty_v.cap != (0 as usize) => return 47
+        else => :none
+    }
+
+    cstr = Must(NulTerminate("abc"))
+    if {
+        (PtrAddBytes(cstr as opaque.&, 3 as usize) as u8.&).* != (0 as u8) => return 48
+        else => :none
+    }
+    HeapDealloc(cstr as opaque.&)
+
+    # 5. Must on Result[T, E] and partial [_] inference
+    if {
+        Must(MakeOk(77)) != 77 => return 49
+        Must[_, String](MakeOk(88)) != 88 => return 50
+        else => :none
+    }
+
+    # 6. Print (integers, strings, atoms, bools, ptrs, arrays, structs, tuples, unions)
+    pt = .{ x = 10, y = 20 } as Point
+    t0 = .()
+    t1 = .(7,)
+    t2 = .(1, "two", :three)
+    u_val = 42 as s64 or String
+    Must(Print(-8 as s8, default_print_cfg))
+    Must(Print(8 as u8, default_print_cfg))
+    Must(Print(-16 as s16, default_print_cfg))
+    Must(Print(16 as u16, default_print_cfg))
+    Must(Print(-32 as s32, default_print_cfg))
+    Must(Print(32 as u32, default_print_cfg))
+    Must(Print(-64, default_print_cfg))
+    Must(Print(64 as u64, default_print_cfg))
+    Must(Print("hi", default_print_cfg))
+    Must(Print(:ok, default_print_cfg))
+    Must(Print(:true, default_print_cfg))
+    Must(Print(pt.&, default_print_cfg))
+    Must(Print([1, 2, 3], default_print_cfg))
+    Must(Print(pt, default_print_cfg))
+    Must(Print(pt, .{ oneline = :true }))
+    Must(Print(t0, default_print_cfg))
+    Must(Print(t1, .{ oneline = :true }))
+    Must(Print(t2, .{ oneline = :true }))
+    Must(Print(u_val, default_print_cfg))
+
+    # 7. Logging & Printing with overridden @ctx
+    quiet_ctx = .{
+        ...default_context
+        log_level = .{ info = :false, warn = :false, error = :false }
+        printer = SilentPrinter.&
+    } as Context
+    Must(Print(@ctx quiet_ctx.&, "silenced print", default_print_cfg))
+    Must(Print(@ctx quiet_ctx.&, .(1, "silenced"), .{ oneline = :true }))
+    mut silent_ctx = default_context
+    silent_ctx ...= .{
+        log_level ...= .{ info = :false, warn = :false, error = :false }
+        printer = SilentPrinter.&
+    } as Context
+    Log(@ctx silent_ctx.&, "info msg")
+    LogWarn(@ctx quiet_ctx.&, "warn msg")
+    LogError(@ctx quiet_ctx.&, "error msg")
+    Log(@ctx quiet_ctx.&, @src @src, "src msg")
+
+    # 8. File & stream I/O
+    path = "/tmp/hart_box_stdcore_test.txt"
+    path_copy = "/tmp/hart_box_stdcore_copy.txt"
+    Must(WriteFile(path, "box "))
+    Must(AppendToFile(path, "runtime!"))
+    content = Must(ReadFile(path))
+    if {
+        content.len != (12 as usize) => return 60
         else => :none
     }
     HeapDealloc(content.ptr as opaque.&)
+
+    # OpenFile + SeekFile + ReadBytes
+    f = Must(OpenFile(path, :read))
+    end_pos = Must(SeekFile(f, 0, :end))
+    if {
+        end_pos != (12 as u64) => return 61
+        else => :none
+    }
+    Must(SeekFile(f, 0, :start))
+    mut buf = [0 as u8, 0 as u8, 0 as u8, 0 as u8]
+    n_read = Must(ReadBytes(f, buf[0].&mut, 4 as usize))
+    if {
+        n_read != (4 as usize) => return 62
+        else => :none
+    }
+    Must(CloseFile(f))
+
+    # CopyStream
+    src_f = Must(OpenFile(path, :read))
+    dst_f = Must(OpenFile(path_copy, :write))
+    Must(CopyStream(src_f, dst_f, 4 as usize))
+    Must(CloseFile(src_f))
+    Must(CloseFile(dst_f))
+    copied = Must(ReadFile(path_copy))
+    if {
+        copied.len != (12 as usize) => return 63
+        else => :none
+    }
+    HeapDealloc(copied.ptr as opaque.&)
+
+    # StreamFile
+    stream_f = Must(OpenFile(path, :read))
+    Must(StreamFile(stream_f, 4 as usize, StreamChunk.&))
+    Must(CloseFile(stream_f))
+
+    # OpenFile error path
+    missing = OpenFile("/tmp/hart_definitely_missing_file_98765.txt", :read)
+    missing_ok = match missing {
+        (:error, :not_found) => 0
+        IoError => 1
+        else => 2
+    }
+    if {
+        missing_ok != 0 => return 64
+        else => :none
+    }
+
     return 0
 }

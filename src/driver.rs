@@ -12,7 +12,7 @@ use inkwell::targets::{CodeModel, FileType, InitializationConfig, RelocMode, Tar
 use crate::codegen::Codegen;
 use crate::sema::{Checker, ModuleResolver};
 use crate::syntax::{
-    CompiledModule, Definition, Expression, ExternalFunction, IfArm, Lexer, LogicalModule,
+    CallOverride, CompiledModule, Definition, Expression, ExternalFunction, IfArm, Lexer, LogicalModule,
     MatchArm, Parameter, Parser, Signature, SourceFile, StructFieldInit, Type, TypeAlias,
     UseDirective, format_error,
 };
@@ -221,13 +221,20 @@ fn canonicalize_signature(sig: &Signature, checker: &Checker) -> Result<Signatur
         });
     }
 
+    let mut resolved_captured = Vec::with_capacity(sig.captured.len());
+    for cap in &sig.captured {
+        resolved_captured.push(Parameter {
+            name: cap.name.clone(),
+            ty: canonicalize_type(&cap.ty, checker)?,
+        });
+    }
+
     let resolved_ret = canonicalize_type(sig.return_type.as_ref(), checker)?;
     Ok(Signature {
+        captured: resolved_captured,
         parameters: resolved_params,
         return_type: Box::new(resolved_ret),
         is_variadic: sig.is_variadic,
-        uses_ctx: sig.uses_ctx,
-        uses_caller_location: sig.uses_caller_location,
     })
 }
 
@@ -293,14 +300,23 @@ fn canonicalize_expression(expr: &Expression, checker: &Checker) -> Result<Expre
             expression: Box::new(canonicalize_expression(expression, checker)?),
             ty: canonicalize_type(ty, checker)?,
         }),
-        Expression::Call { target, arguments } => {
+        Expression::Call { target, type_arguments, arguments, overrides } => {
             let mut resolved_args = Vec::with_capacity(arguments.len());
             for arg in arguments {
                 resolved_args.push(canonicalize_expression(arg, checker)?);
             }
+            let mut resolved_overrides = Vec::with_capacity(overrides.len());
+            for ov in overrides {
+                resolved_overrides.push(CallOverride {
+                    name: ov.name.clone(),
+                    value: canonicalize_expression(&ov.value, checker)?,
+                });
+            }
             Ok(Expression::Call {
                 target: Box::new(canonicalize_expression(target, checker)?),
+                type_arguments: type_arguments.clone(),
                 arguments: resolved_args,
+                overrides: resolved_overrides,
             })
         }
         Expression::Index { expression, index } => Ok(Expression::Index {
@@ -440,19 +456,42 @@ fn canonicalize_expression(expr: &Expression, checker: &Checker) -> Result<Expre
                 arms: resolved_arms,
             })
         }
-        Expression::BoxValue(expr) => Ok(Expression::BoxValue(Box::new(canonicalize_expression(expr, checker)?))),
         Expression::SizeOf(expr) => Ok(Expression::SizeOf(Box::new(canonicalize_expression(expr, checker)?))),
+        Expression::TypeInfo(ty) => Ok(Expression::TypeInfo(canonicalize_type(ty, checker)?)),
         Expression::AsTypeOf { expression, target } => Ok(Expression::AsTypeOf {
             expression: Box::new(canonicalize_expression(expression, checker)?),
             target: Box::new(canonicalize_expression(target, checker)?),
         }),
         Expression::Slice(expr) => Ok(Expression::Slice(Box::new(canonicalize_expression(expr, checker)?))),
-        Expression::Context => Ok(Expression::Context),
-        Expression::CallerSourceLocation => Ok(Expression::CallerSourceLocation),
         Expression::Src { line, file } => Ok(Expression::Src {
             line: *line,
             file: file.clone(),
         }),
+        Expression::Function { signature, body } => {
+            let mut captured = Vec::with_capacity(signature.captured.len());
+            for cap in &signature.captured {
+                captured.push(Parameter {
+                    name: cap.name.clone(),
+                    ty: canonicalize_type(&cap.ty, checker)?,
+                });
+            }
+            let mut params = Vec::with_capacity(signature.parameters.len());
+            for p in &signature.parameters {
+                params.push(Parameter {
+                    name: p.name.clone(),
+                    ty: canonicalize_type(&p.ty, checker)?,
+                });
+            }
+            Ok(Expression::Function {
+                signature: Signature {
+                    captured,
+                    parameters: params,
+                    return_type: Box::new(canonicalize_type(&signature.return_type, checker)?),
+                    is_variadic: signature.is_variadic,
+                },
+                body: Box::new(canonicalize_expression(body, checker)?),
+            })
+        }
     }
 }
 
@@ -461,9 +500,8 @@ pub fn check_project(project_dir: &Path) -> Result<(), String> {
     let local_std = PathBuf::from("std");
     if local_std.is_dir() {
         search_dirs.push(local_std);
-    }
-    if let Some(hart_home) = get_hart_home_dir() {
-        if hart_home.is_dir() && !search_dirs.iter().any(|dir| dir == &hart_home) {
+    } else if let Some(hart_home) = get_hart_home_dir() {
+        if hart_home.is_dir() {
             search_dirs.push(hart_home);
         }
     }
@@ -500,6 +538,7 @@ pub fn check_project(project_dir: &Path) -> Result<(), String> {
         }
     }
 
+    let mut pending_specialized: Vec<(String, Definition)> = Vec::new();
     for (module, scope) in modules.iter_mut().zip(module_scopes.iter()) {
         let mut checker = Checker::new(scope);
         checker.resolved_definitions.clone_from(&global_resolved_definitions);
@@ -508,6 +547,18 @@ pub fn check_project(project_dir: &Path) -> Result<(), String> {
         }
         for (k, v) in checker.resolved_definitions {
             global_resolved_definitions.insert(k, v);
+        }
+        pending_specialized.extend(checker.specialized_definitions);
+    }
+    for (orig_file, spec_def) in pending_specialized {
+        for module in modules.iter_mut() {
+            for file in &mut module.source_files {
+                if file.file_path == orig_file {
+                    if !file.definitions.iter().any(|d| d.name == spec_def.name) {
+                        file.definitions.push(spec_def.clone());
+                    }
+                }
+            }
         }
     }
 
@@ -526,9 +577,8 @@ pub fn compile_project_to(project_dir: &Path, output_dir: &Path) -> Result<PathB
     let local_std = PathBuf::from("std");
     if local_std.is_dir() {
         search_dirs.push(local_std);
-    }
-    if let Some(hart_home) = get_hart_home_dir() {
-        if hart_home.is_dir() && !search_dirs.iter().any(|dir| dir == &hart_home) {
+    } else if let Some(hart_home) = get_hart_home_dir() {
+        if hart_home.is_dir() {
             search_dirs.push(hart_home);
         }
     }
@@ -554,6 +604,9 @@ pub fn compile_project_to(project_dir: &Path, output_dir: &Path) -> Result<PathB
         for (module, scope) in modules.iter().zip(module_scopes.iter()) {
             let checker = Checker::new(scope);
             for (name, prov) in &scope.type_aliases {
+                if !prov.item.type_parameters.is_empty() {
+                    continue;
+                }
                 if module.source_files.iter().any(|f| f.file_path == prov.originating_file) || !module.uses.is_empty() {
                     if let Ok(target) = canonicalize_type(&prov.item.target, &checker) {
                         shared_canonical_targets.entry((prov.originating_file.clone(), name.clone())).or_insert(target);
@@ -561,6 +614,9 @@ pub fn compile_project_to(project_dir: &Path, output_dir: &Path) -> Result<PathB
                 }
             }
             for (name, prov) in &scope.home_type_aliases {
+                if !prov.item.type_parameters.is_empty() {
+                    continue;
+                }
                 if module.source_files.iter().any(|f| f.file_path == prov.originating_file) || !module.uses.is_empty() {
                     if let Ok(target) = canonicalize_type(&prov.item.target, &checker) {
                         shared_canonical_targets.entry((prov.originating_file.clone(), name.clone())).or_insert(target);
@@ -623,6 +679,7 @@ pub fn compile_project_to(project_dir: &Path, output_dir: &Path) -> Result<PathB
         }
     }
 
+    let mut pending_specialized: Vec<(String, Definition)> = Vec::new();
     for (module, scope) in modules.iter_mut().zip(module_scopes.iter()) {
         let mut checker = Checker::new(scope);
         checker.resolved_definitions.clone_from(&global_resolved_definitions);
@@ -631,6 +688,18 @@ pub fn compile_project_to(project_dir: &Path, output_dir: &Path) -> Result<PathB
         }
         for (k, v) in checker.resolved_definitions {
             global_resolved_definitions.insert(k, v);
+        }
+        pending_specialized.extend(checker.specialized_definitions);
+    }
+    for (orig_file, spec_def) in pending_specialized {
+        for module in modules.iter_mut() {
+            for file in &mut module.source_files {
+                if file.file_path == orig_file {
+                    if !file.definitions.iter().any(|d| d.name == spec_def.name) {
+                        file.definitions.push(spec_def.clone());
+                    }
+                }
+            }
         }
     }
     println!("  [4/6] Type check                 ({})", format_duration(step_start.elapsed()));
@@ -656,6 +725,9 @@ pub fn compile_project_to(project_dir: &Path, output_dir: &Path) -> Result<PathB
         let mut seen_def_names: HashSet<String> = HashSet::new();
 
         for (alias_name, prov) in &scope.type_aliases {
+            if !prov.item.type_parameters.is_empty() {
+                continue;
+            }
             let mut resolved_alias = prov.item.clone();
             if let Ok(target) = canonicalize_type(&prov.item.target, &checker) {
                 resolved_alias.target = target;
@@ -706,7 +778,7 @@ pub fn compile_project_to(project_dir: &Path, output_dir: &Path) -> Result<PathB
                     if let Some(sig) = &resolved_sig {
                         if sig.parameters.len() > 1 {
                             return Err(format!(
-                                "{}: error: entry point 'Main' accepts either no arguments or a single argument typed 'StringSlice'",
+                                "{}: error: entry point 'Main' accepts either no arguments or a single argument typed 'Slice[String]'",
                                 file.file_path
                             ));
                         }
@@ -718,7 +790,7 @@ pub fn compile_project_to(project_dir: &Path, output_dir: &Path) -> Result<PathB
                                     .unwrap_or(false);
                             if !is_slice_of_string {
                                 return Err(format!(
-                                    "{}: error: entry point 'Main' parameter must be typed 'StringSlice', found {}",
+                                    "{}: error: entry point 'Main' parameter must be typed 'Slice[String]', found {}",
                                     file.file_path, param.ty
                                 ));
                             }
@@ -743,6 +815,7 @@ pub fn compile_project_to(project_dir: &Path, output_dir: &Path) -> Result<PathB
                         const_type: None,
                         value: resolved_value,
                         is_polymorphic: false,
+                        type_parameters: Vec::new(),
                         is_pub: def.is_pub,
                     });
                     continue;
@@ -764,6 +837,7 @@ pub fn compile_project_to(project_dir: &Path, output_dir: &Path) -> Result<PathB
                     const_type: resolved_const_ty,
                     value: resolved_value,
                     is_polymorphic: false,
+                    type_parameters: Vec::new(),
                     is_pub: def.is_pub,
                 });
             }

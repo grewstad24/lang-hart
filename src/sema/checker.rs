@@ -348,6 +348,14 @@ impl<'a> Checker<'a> {
                 continue;
             }
             if let Some(sig) = &prov.item.signature {
+                let mut captured_params = Vec::new();
+                for c in &sig.captured {
+                    let res_ty = self.resolve_type(&c.ty).unwrap_or_else(|_| c.ty.clone());
+                    captured_params.push(Parameter {
+                        name: c.name.clone(),
+                        ty: res_ty,
+                    });
+                }
                 let mut param_types = Vec::new();
                 for p in &sig.parameters {
                     let res_ty = self.resolve_type(&p.ty).unwrap_or_else(|_| p.ty.clone());
@@ -357,10 +365,10 @@ impl<'a> Checker<'a> {
                     .resolve_type(&sig.return_type)
                     .unwrap_or_else(|_| *sig.return_type.clone());
                 let fn_ty = Type::Function {
+                    captured: captured_params,
                     parameters: param_types,
                     return_type: Box::new(expected_return),
                     is_variadic: sig.is_variadic,
-                    uses_ctx: sig.uses_ctx,
                 };
                 self.resolved_definitions.insert(name.clone(), fn_ty);
             }
@@ -371,6 +379,9 @@ impl<'a> Checker<'a> {
         self.current_file_path = file.file_path.clone();
 
         for alias in &mut file.type_aliases {
+            if !alias.type_parameters.is_empty() {
+                continue;
+            }
             let mut visited = HashSet::from([alias.name.clone()]);
             alias.target = self
                 .resolve_type_inner(&alias.target, &mut visited, false)
@@ -445,20 +456,20 @@ impl<'a> Checker<'a> {
                     },
                 );
             }
-            let resolved_ctx_ty = if self.scope.lookup_type_alias("Context").is_some() {
-                Type::Alias("Context".to_string())
-            } else {
-                Self::context_type()
-            };
-            self.local_scopes.last_mut().unwrap().insert(
-                "@ctx".to_string(),
-                BindingInfo {
-                    ty: resolved_ctx_ty,
-                    is_mutable: true,
-                    is_initialized: sig.uses_ctx,
-                    may_point_to_stack: false,
-                },
-            );
+            for cap in &mut sig.captured {
+                self.validate_user_type(&cap.ty)?;
+                let resolved_ty = self.resolve_type(&cap.ty)?;
+                cap.ty = resolved_ty.clone();
+                self.local_scopes.last_mut().unwrap().insert(
+                    cap.name.clone(),
+                    BindingInfo {
+                        ty: resolved_ty,
+                        is_mutable: false,
+                        is_initialized: true,
+                        may_point_to_stack: false,
+                    },
+                );
+            }
             self.validate_user_type(&sig.return_type)?;
             let expected_return = self.resolve_type(sig.return_type.as_ref())?;
             *sig.return_type = expected_return.clone();
@@ -468,14 +479,11 @@ impl<'a> Checker<'a> {
                 .replace(expected_return.clone());
             let old_is_return_inferred = self.is_return_inferred;
             self.is_return_inferred = expected_return == Type::Inferred;
-            let old_uses_caller_location = self.current_definition_uses_caller_location;
-            self.current_definition_uses_caller_location = sig.uses_caller_location;
 
             let body_ty_res = self.type_of_expression(&mut def.value);
             let captured_return = self.current_function_return_type.take();
             self.current_function_return_type = old_return_type;
             self.is_return_inferred = old_is_return_inferred;
-            self.current_definition_uses_caller_location = old_uses_caller_location;
 
             let mut body_ty = match body_ty_res {
                 Ok(ty) => ty,
@@ -522,14 +530,15 @@ impl<'a> Checker<'a> {
                     }
                 };
                 *sig.return_type = deduced.clone();
+                let cap_params = sig.captured.clone();
                 let param_types = sig.parameters.iter().map(|p| p.ty.clone()).collect();
                 self.resolved_definitions.insert(
                     def.name.clone(),
                     Type::Function {
+                        captured: cap_params,
                         parameters: param_types,
                         return_type: Box::new(deduced),
                         is_variadic: sig.is_variadic,
-                        uses_ctx: sig.uses_ctx,
                     },
                 );
             }
@@ -596,11 +605,10 @@ impl<'a> Checker<'a> {
         }
 
         let signature = Signature {
+            captured: Vec::new(),
             parameters,
             return_type: Box::new(self.resolve_type(raw.signature.return_type.as_ref())?),
             is_variadic: raw.signature.is_variadic,
-            uses_ctx: false,
-            uses_caller_location: false,
         };
 
         self.resolving_extern_functions.remove(name);
@@ -644,11 +652,21 @@ impl<'a> Checker<'a> {
                 .collect::<Result<Vec<_>, _>>()?;
             let ret_ty = self.resolve_type(sig.return_type.as_ref())?;
             if ret_ty != Type::Inferred {
+                let cap_params = sig
+                    .captured
+                    .iter()
+                    .map(|c| {
+                        Ok(Parameter {
+                            name: c.name.clone(),
+                            ty: self.resolve_type(&c.ty)?,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, String>>()?;
                 let fn_ty = Type::Function {
+                    captured: cap_params,
                     parameters: param_types,
                     return_type: Box::new(ret_ty),
                     is_variadic: sig.is_variadic,
-                    uses_ctx: sig.uses_ctx,
                 };
                 self.resolved_definitions
                     .insert(name.to_string(), fn_ty.clone());
@@ -756,11 +774,9 @@ impl<'a> Checker<'a> {
 
     fn expr_may_point_to_stack(&self, expr: &Expression) -> bool {
         match unspanned_expression(expr) {
-            Expression::BoxValue(_) => true,
             Expression::AddressOf { expression, .. } => {
                 match unspanned_expression(expression.as_ref()) {
                     Expression::Identifier(name) => self.lookup_binding(name).is_some(),
-                    Expression::Context => true,
                     Expression::Dereference(inner) => {
                         // Taking address of dereference: ptr.*. & is just ptr
                         self.expr_may_point_to_stack(inner.as_ref())
@@ -912,7 +928,6 @@ impl<'a> Checker<'a> {
                     )),
                 }
             }
-            Expression::Context => Ok(()),
             _ => Err(format!(
                 "{}: error: invalid assignment target: expression is not an lvalue",
                 self.current_file_path
@@ -932,26 +947,29 @@ impl<'a> Checker<'a> {
                 Ok(Type::Symbol(name.clone()))
             }
             Expression::String(_) => Ok(Self::string_type()),
-            Expression::Context => {
-                if let Some(info) = self.lookup_binding("@ctx") {
-                    if !info.is_initialized {
-                        return Err(format!(
-                            "{}: error: context '@ctx' is accessed before it is initialized",
-                            self.current_file_path
-                        ));
-                    }
-                    return Ok(info.ty);
-                }
-                Ok(Self::context_type())
-            }
-            Expression::CallerSourceLocation => {
-                if !self.current_definition_uses_caller_location {
-                    return Err(format!(
-                        "{}: error: '@caller_source_location' can only be used in a function that declares '@caller_source_location' in its signature",
-                        self.current_file_path
-                    ));
-                }
-                Ok(Self::source_location_type())
+            Expression::Function { signature, .. } => {
+                let cap_params = signature
+                    .captured
+                    .iter()
+                    .map(|c| {
+                        Ok(Parameter {
+                            name: c.name.clone(),
+                            ty: self.resolve_type(&c.ty)?,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, String>>()?;
+                let param_types = signature
+                    .parameters
+                    .iter()
+                    .map(|p| self.resolve_type(&p.ty))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let ret_ty = self.resolve_type(&signature.return_type)?;
+                Ok(Type::Function {
+                    captured: cap_params,
+                    parameters: param_types,
+                    return_type: Box::new(ret_ty),
+                    is_variadic: signature.is_variadic,
+                })
             }
             Expression::Src { .. } => Ok(Self::source_location_type()),
 
@@ -1028,7 +1046,9 @@ impl<'a> Checker<'a> {
                     return Ok(info.ty);
                 }
 
-                if self.scope.definitions.contains_key(name) {
+                if self.scope.definitions.contains_key(name)
+                    || self.resolved_definitions.contains_key(name)
+                {
                     let def_type = self.resolve_definition(name)?;
                     return Ok(def_type);
                 }
@@ -1042,10 +1062,10 @@ impl<'a> Checker<'a> {
                         .collect::<Result<Vec<_>, _>>()?;
                     let ret_ty = self.resolve_type(ext.signature.return_type.as_ref())?;
                     return Ok(Type::Function {
+                        captured: Vec::new(),
                         parameters: param_types,
                         return_type: Box::new(ret_ty),
                         is_variadic: ext.signature.is_variadic,
-                        uses_ctx: false,
                     });
                 }
 
@@ -1275,21 +1295,6 @@ impl<'a> Checker<'a> {
             }
 
             Expression::Assign { target, value } => match unspanned_expression_mut(target) {
-                Expression::Context => {
-                    let mut val_ty = self.type_of_expression(value)?;
-                    let expected_ty = Self::context_type();
-                    val_ty = self.coerce_expression_to_type(value, &val_ty, &expected_ty)?;
-                    if !self.are_types_compatible(&val_ty, &expected_ty)? {
-                        return Err(format!(
-                            "{}: error: type mismatch assigning to '@ctx': expected {}, found {}",
-                            self.current_file_path, self.display_type(&expected_ty), self.display_type(&val_ty)
-                        ));
-                    }
-                    if let Some(info_mut) = self.lookup_binding_mut("@ctx") {
-                        info_mut.is_initialized = true;
-                    }
-                    Ok(Type::Symbol("none".to_string()))
-                }
                 Expression::Identifier(name) => {
                     let name = name.clone();
                     let mut val_ty = self.type_of_expression(value)?;
@@ -1393,12 +1398,7 @@ impl<'a> Checker<'a> {
                 }
                 Expression::Member { expression: base, field } => {
                     let field = field.clone();
-                    let is_context_base = matches!(unspanned_expression(base.as_ref()), Expression::Context);
-                    let raw_base_ty = if is_context_base {
-                        Self::context_type()
-                    } else {
-                        self.type_of_expression(base.as_mut())?
-                    };
+                    let raw_base_ty = self.type_of_expression(base.as_mut())?;
                     let base_ty = self.resolve_type(&raw_base_ty)?;
                     let target_ty = match &base_ty {
                         Type::Struct(flds) => {
@@ -1445,11 +1445,6 @@ impl<'a> Checker<'a> {
                             "{}: error: type mismatch assigning to field '{}': expected {}, found {}",
                             self.current_file_path, field, target_ty, val_ty
                         ));
-                    }
-                    if is_context_base {
-                        if let Some(info_mut) = self.lookup_binding_mut("@ctx") {
-                            info_mut.is_initialized = true;
-                        }
                     }
                     Ok(Type::Symbol("none".to_string()))
                 }
@@ -1730,7 +1725,7 @@ impl<'a> Checker<'a> {
                         let mut matching_covered = Vec::new();
                         for v in &covered_variants {
                             let mut matched_targets = Vec::new();
-                            for tv in &target_variants {
+                            for tv in &unhandled {
                                 if Self::types_compatible_with_aliases(tv, v, &aliases)
                                     && Self::types_compatible_with_aliases(v, tv, &aliases)
                                 {
@@ -2168,7 +2163,7 @@ impl<'a> Checker<'a> {
                 Ok(resolved_target)
             }
 
-            Expression::Call { target, arguments } => {
+            Expression::Call { target, type_arguments, arguments, overrides } => {
                 if let Expression::Member { expression: receiver, field } = target.as_mut() {
                     let is_fn_in_scope = crate::syntax::is_intrinsic_function(field)
                         || self.scope.definitions.contains_key(field)
@@ -2214,7 +2209,9 @@ impl<'a> Checker<'a> {
                         new_args.append(arguments);
                         *expression = Expression::Call {
                             target: Box::new(Expression::Identifier(field_name)),
+                            type_arguments: type_arguments.clone(),
                             arguments: new_args,
+                            overrides: overrides.clone(),
                         };
                         return self.type_of_expression(expression);
                     }
@@ -2276,19 +2273,44 @@ impl<'a> Checker<'a> {
                         *expression = Expression::SizeOf(Box::new(src_expr));
                         return self.type_of_expression(expression);
                     }
+                    if name == "TypeInfo!" && arguments.len() == 1 && type_arguments.is_empty() {
+                        let mut arg = arguments.pop().unwrap();
+                        let arg_ty = self.type_of_expression(&mut arg)?;
+                        let resolved = self.resolve_type(&arg_ty)?;
+                        *expression = Expression::TypeInfo(resolved);
+                        return self.type_of_expression(expression);
+                    }
+                }
+
+                if let Some(fn_name) = match crate::syntax::unspanned_expression(target) {
+                    Expression::Identifier(name) => Some(name.clone()),
+                    _ => None,
+                } {
+                    if let Some(prov) = self.scope.definitions.get(&fn_name).cloned() {
+                        if prov.item.is_polymorphic {
+                            let mangled = self.specialize_polymorphic_call(
+                                &fn_name,
+                                &prov.originating_file,
+                                &prov.item,
+                                type_arguments,
+                                arguments,
+                            )?;
+                            *target = Box::new(Expression::Identifier(mangled));
+                            type_arguments.clear();
+                        }
+                    }
                 }
 
                 let raw_target_ty = self.type_of_expression(target)?;
                 let target_type = self.resolve_type(&raw_target_ty)?;
 
-                let (param_types, return_type, is_variadic, target_uses_ctx) = match &target_type {
+                let (captured_params, param_types, return_type, is_variadic) = match &target_type {
                     Type::Function {
+                        captured,
                         parameters,
                         return_type,
                         is_variadic,
-                        uses_ctx,
-                        ..
-                    } => (parameters.clone(), *return_type.clone(), *is_variadic, *uses_ctx),
+                    } => (captured.clone(), parameters.clone(), *return_type.clone(), *is_variadic),
                     _ => {
                         return Err(format!(
                             "{}: error: cannot call non-function type {}",
@@ -2297,24 +2319,60 @@ impl<'a> Checker<'a> {
                     }
                 };
 
-                let callee_uses_ctx = target_uses_ctx
-                    || if let Expression::Identifier(fn_name) = crate::syntax::unspanned_expression(target) {
-                        self.scope
-                            .lookup_definition(fn_name)
-                            .and_then(|d| d.signature.as_ref())
-                            .map(|s| s.uses_ctx)
-                            .unwrap_or(false)
-                    } else {
-                        false
-                    };
-                if callee_uses_ctx {
-                    if let Some(info) = self.lookup_binding("@ctx") {
-                        if !info.is_initialized {
-                            return Err(format!(
-                                "{}: error: '@ctx' must be initialized before calling function requiring '@ctx'",
-                                self.current_file_path
-                            ));
-                        }
+                let mut seen_overrides = HashSet::new();
+                for ov in overrides.iter_mut() {
+                    if !seen_overrides.insert(ov.name.clone()) {
+                        return Err(format!(
+                            "{}: error: duplicate override for '{}' in call",
+                            self.current_file_path, ov.name
+                        ));
+                    }
+                    let cap = captured_params
+                        .iter()
+                        .find(|c| c.name == ov.name)
+                        .ok_or_else(|| {
+                            format!(
+                                "{}: error: function does not capture '{}'",
+                                self.current_file_path, ov.name
+                            )
+                        })?;
+                    let raw_ov_ty = self.type_of_expression(&mut ov.value)?;
+                    let ov_ty = self.coerce_expression_to_type(&mut ov.value, &raw_ov_ty, &cap.ty)?;
+                    if !self.are_types_compatible(&ov_ty, &cap.ty)? {
+                        return Err(format!(
+                            "{}: error: type mismatch for override '{}': expected {}, found {}",
+                            self.current_file_path,
+                            ov.name,
+                            self.display_type(&cap.ty),
+                            self.display_type(&ov_ty)
+                        ));
+                    }
+                }
+
+                for cap in &captured_params {
+                    if overrides.iter().any(|ov| ov.name == cap.name) {
+                        continue;
+                    }
+                    let info = self.lookup_binding(&cap.name).ok_or_else(|| {
+                        format!(
+                            "{}: error: cannot call function: captured variable '{}' is not defined in this scope",
+                            self.current_file_path, cap.name
+                        )
+                    })?;
+                    if !info.is_initialized {
+                        return Err(format!(
+                            "{}: error: cannot call function: captured variable '{}' is not initialized",
+                            self.current_file_path, cap.name
+                        ));
+                    }
+                    if !self.are_types_compatible(&info.ty, &cap.ty)? {
+                        return Err(format!(
+                            "{}: error: captured variable '{}' has type {}, but function expects {}",
+                            self.current_file_path,
+                            cap.name,
+                            self.display_type(&info.ty),
+                            self.display_type(&cap.ty)
+                        ));
                     }
                 }
 
@@ -2505,10 +2563,17 @@ impl<'a> Checker<'a> {
                         if let Some(info) = self.lookup_binding(name) {
                             info.ty
                         } else if let Some(ty) = self.resolved_definitions.get(name) {
-                            return Ok(ty.clone());
+                            let resolved = self.resolve_type(ty)?;
+                            if matches!(resolved, Type::Function { .. }) {
+                                return Ok(resolved);
+                            }
+                            resolved
                         } else if self.scope.definitions.contains_key(name) {
                             let def_ty = self.resolve_definition(name)?;
-                            return Ok(def_ty);
+                            if matches!(def_ty, Type::Function { .. }) {
+                                return Ok(def_ty);
+                            }
+                            def_ty
                         } else if let Some(ext) = self.scope.lookup_extern(name) {
                             let param_types = ext
                                 .signature
@@ -2518,10 +2583,10 @@ impl<'a> Checker<'a> {
                                 .collect::<Result<Vec<_>, _>>()?;
                             let ret_ty = self.resolve_type(ext.signature.return_type.as_ref())?;
                             return Ok(Type::Function {
+                                captured: Vec::new(),
                                 parameters: param_types,
                                 return_type: Box::new(ret_ty),
                                 is_variadic: ext.signature.is_variadic,
-                                uses_ctx: false,
                             });
                         } else {
                             return Err(format!(
@@ -2531,9 +2596,6 @@ impl<'a> Checker<'a> {
                         }
                     }
                     Expression::Member { .. } => {
-                        self.type_of_expression(expression)?
-                    }
-                    Expression::Context => {
                         self.type_of_expression(expression)?
                     }
                     _ => {
@@ -2549,14 +2611,14 @@ impl<'a> Checker<'a> {
                 })
             }
 
-            Expression::BoxValue(inner) => {
-                let _ = self.type_of_expression(inner)?;
-                Ok(Self::generic_type())
-            }
-
             Expression::SizeOf(inner) => {
                 let _ = self.type_of_expression(inner)?;
                 Ok(Type::USize)
+            }
+
+            Expression::TypeInfo(ty) => {
+                let _ = self.resolve_type(ty)?;
+                self.resolve_type(&Type::Alias("TypeInfo".to_string()))
             }
 
             Expression::AsTypeOf { expression: inner, target } => {
@@ -2637,4 +2699,596 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn specialize_polymorphic_call(
+        &mut self,
+        fn_name: &str,
+        originating_file: &str,
+        template: &Definition,
+        type_arguments: &[Type],
+        arguments: &mut [Expression],
+    ) -> Result<String, String> {
+        let sig = template
+            .signature
+            .as_ref()
+            .ok_or_else(|| format!("{}: error: polymorphic function '{}' has no signature", self.current_file_path, fn_name))?;
+
+        if arguments.len() != sig.parameters.len() {
+            return Err(format!(
+                "{}: error: call to '{}' expects {} arguments, found {}",
+                self.current_file_path,
+                fn_name,
+                sig.parameters.len(),
+                arguments.len()
+            ));
+        }
+
+        let mut arg_types = Vec::with_capacity(arguments.len());
+        for arg in arguments.iter_mut() {
+            arg_types.push(self.type_of_expression(arg)?);
+        }
+
+        let concrete_type_args: Vec<Type> = {
+            let mut inferred: HashMap<String, Type> = HashMap::new();
+            let mut needs_inference = type_arguments.is_empty();
+            if !type_arguments.is_empty() {
+                if type_arguments.len() != template.type_parameters.len() {
+                    return Err(format!(
+                        "{}: error: generic function '{}' expects {} type arguments, found {}",
+                        self.current_file_path,
+                        fn_name,
+                        template.type_parameters.len(),
+                        type_arguments.len()
+                    ));
+                }
+                for (tp, ta) in template.type_parameters.iter().zip(type_arguments.iter()) {
+                    if *ta == Type::Inferred {
+                        needs_inference = true;
+                    } else {
+                        let resolved = self.resolve_type(ta)?;
+                        inferred.insert(tp.clone(), resolved);
+                    }
+                }
+            }
+            if needs_inference {
+                for (param, arg_ty) in sig.parameters.iter().zip(arg_types.iter()) {
+                    self.infer_type_params_from_pair(
+                        &param.ty,
+                        arg_ty,
+                        &template.type_parameters,
+                        &mut inferred,
+                    )?;
+                }
+            }
+            let mut resolved = Vec::with_capacity(template.type_parameters.len());
+            for tp in &template.type_parameters {
+                let ty = inferred.get(tp).cloned().ok_or_else(|| {
+                    format!(
+                        "{}: error: could not infer type parameter '{}' for call to '{}'",
+                        self.current_file_path, tp, fn_name
+                    )
+                })?;
+                resolved.push(ty);
+            }
+            resolved
+        };
+
+        let mut substitutions = HashMap::new();
+        for (tp, ta) in template.type_parameters.iter().zip(concrete_type_args.iter()) {
+            substitutions.insert(tp.clone(), ta.clone());
+        }
+
+        let suffix = concrete_type_args
+            .iter()
+            .map(|t| {
+                format!("{}", t)
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("__");
+        let mangled_name = format!("{}__{}", fn_name, suffix);
+
+        if !self.resolved_definitions.contains_key(&mangled_name) {
+            let mut specialized_def = template.clone();
+            specialized_def.name = mangled_name.clone();
+            specialized_def.is_polymorphic = false;
+            specialized_def.type_parameters = Vec::new();
+            substitute_expr_ast(&mut specialized_def.value, &substitutions);
+            if let Some(spec_sig) = &mut specialized_def.signature {
+                for c in &mut spec_sig.captured {
+                    c.ty = substitute_type_ast(&c.ty, &substitutions);
+                }
+                for p in &mut spec_sig.parameters {
+                    p.ty = substitute_type_ast(&p.ty, &substitutions);
+                }
+                *spec_sig.return_type = substitute_type_ast(&spec_sig.return_type, &substitutions);
+
+                let mut resolved_caps = Vec::with_capacity(spec_sig.captured.len());
+                for c in &spec_sig.captured {
+                    resolved_caps.push(Parameter {
+                        name: c.name.clone(),
+                        ty: self.resolve_type(&c.ty)?,
+                    });
+                }
+                let mut resolved_params = Vec::with_capacity(spec_sig.parameters.len());
+                for p in &spec_sig.parameters {
+                    resolved_params.push(self.resolve_type(&p.ty)?);
+                }
+                let resolved_ret = self.resolve_type(&spec_sig.return_type)?;
+                self.resolved_definitions.insert(
+                    mangled_name.clone(),
+                    Type::Function {
+                        captured: resolved_caps,
+                        parameters: resolved_params,
+                        return_type: Box::new(resolved_ret),
+                        is_variadic: spec_sig.is_variadic,
+                    },
+                );
+            }
+            let prev_file = self.current_file_path.clone();
+            let prev_def = self.current_definition_name.clone();
+            self.current_file_path = originating_file.to_string();
+            self.check_definition_body(&mut specialized_def)?;
+            self.current_file_path = prev_file;
+            self.current_definition_name = prev_def;
+            self.specialized_definitions
+                .push((originating_file.to_string(), specialized_def));
+        }
+
+        Ok(mangled_name)
+    }
+
+    fn expand_type_for_inference(&self, ty: &Type, type_params: &[String], depth: usize) -> Type {
+        if depth > 16 {
+            return ty.clone();
+        }
+        match ty {
+            Type::Alias(name) => {
+                if type_params.contains(name) {
+                    return ty.clone();
+                }
+                let alias_opt = self
+                    .scope
+                    .lookup_type_alias(name)
+                    .or_else(|| self.scope.home_type_aliases.get(name).map(|p| &p.item));
+                if let Some(alias) = alias_opt {
+                    if alias.type_parameters.is_empty() {
+                        return self.expand_type_for_inference(&alias.target, type_params, depth + 1);
+                    }
+                }
+                ty.clone()
+            }
+            Type::Generic { name, type_arguments } => {
+                let expanded_args: Vec<Type> = type_arguments
+                    .iter()
+                    .map(|a| self.expand_type_for_inference(a, type_params, depth + 1))
+                    .collect();
+                let alias_opt = self
+                    .scope
+                    .lookup_type_alias(name)
+                    .or_else(|| self.scope.home_type_aliases.get(name).map(|p| &p.item));
+                if let Some(alias) = alias_opt {
+                    if alias.type_parameters.len() == expanded_args.len() {
+                        let mut subs = HashMap::new();
+                        for (tp, arg) in alias.type_parameters.iter().zip(expanded_args.iter()) {
+                            subs.insert(tp.clone(), arg.clone());
+                        }
+                        let substituted = substitute_type_ast(&alias.target, &subs);
+                        return self.expand_type_for_inference(&substituted, type_params, depth + 1);
+                    }
+                }
+                Type::Generic {
+                    name: name.clone(),
+                    type_arguments: expanded_args,
+                }
+            }
+            Type::Pointer { element, is_mut } => Type::Pointer {
+                element: Box::new(self.expand_type_for_inference(element, type_params, depth + 1)),
+                is_mut: *is_mut,
+            },
+            Type::Array { element, size } => Type::Array {
+                element: Box::new(self.expand_type_for_inference(element, type_params, depth + 1)),
+                size: *size,
+            },
+            Type::Tuple(elems) => Type::Tuple(
+                elems
+                    .iter()
+                    .map(|e| self.expand_type_for_inference(e, type_params, depth + 1))
+                    .collect(),
+            ),
+            Type::Struct(fields) => Type::Struct(
+                fields
+                    .iter()
+                    .map(|f| StructFieldType {
+                        name: f.name.clone(),
+                        ty: self.expand_type_for_inference(&f.ty, type_params, depth + 1),
+                    })
+                    .collect(),
+            ),
+            Type::Function {
+                captured,
+                parameters,
+                return_type,
+                is_variadic,
+            } => Type::Function {
+                captured: captured.iter().map(|capture| Parameter {
+                    name: capture.name.clone(),
+                    ty: self.expand_type_for_inference(&capture.ty, type_params, depth + 1),
+                }).collect(),
+                parameters: parameters
+                    .iter()
+                    .map(|p| self.expand_type_for_inference(p, type_params, depth + 1))
+                    .collect(),
+                return_type: Box::new(self.expand_type_for_inference(return_type, type_params, depth + 1)),
+                is_variadic: *is_variadic,
+            },
+            Type::Union(variants) => {
+                let mut flat = Vec::new();
+                for v in variants {
+                    let ev = self.expand_type_for_inference(v, type_params, depth + 1);
+                    if let Type::Union(inner) = ev {
+                        flat.extend(inner);
+                    } else {
+                        flat.push(ev);
+                    }
+                }
+                Type::Union(flat)
+            }
+            _ => ty.clone(),
+        }
+    }
+
+    fn collect_type_params_in_type(ty: &Type, type_params: &[String], out: &mut Vec<String>) {
+        match ty {
+            Type::Alias(name) => {
+                if type_params.contains(name) && !out.contains(name) {
+                    out.push(name.clone());
+                }
+            }
+            Type::Generic { type_arguments, .. } => {
+                for a in type_arguments {
+                    Self::collect_type_params_in_type(a, type_params, out);
+                }
+            }
+            Type::Pointer { element, .. } | Type::Array { element, .. } => {
+                Self::collect_type_params_in_type(element, type_params, out);
+            }
+            Type::Tuple(elems) | Type::Union(elems) => {
+                for e in elems {
+                    Self::collect_type_params_in_type(e, type_params, out);
+                }
+            }
+            Type::Struct(fields) => {
+                for f in fields {
+                    Self::collect_type_params_in_type(&f.ty, type_params, out);
+                }
+            }
+            Type::Function { parameters, return_type, .. } => {
+                for p in parameters {
+                    Self::collect_type_params_in_type(p, type_params, out);
+                }
+                Self::collect_type_params_in_type(return_type, type_params, out);
+            }
+            _ => {}
+        }
+    }
+
+    fn infer_type_params_from_pair(
+        &mut self,
+        param_ty: &Type,
+        arg_ty: &Type,
+        type_params: &[String],
+        inferred: &mut HashMap<String, Type>,
+    ) -> Result<(), String> {
+        let expanded_param = self.expand_type_for_inference(param_ty, type_params, 0);
+        let resolved_arg = self.resolve_type(arg_ty)?;
+        match &expanded_param {
+            Type::Alias(name) if type_params.contains(name) => {
+                inferred.entry(name.clone()).or_insert(resolved_arg);
+            }
+            Type::Pointer { element, .. } => {
+                if let Type::Pointer { element: arg_elem, .. } = &resolved_arg {
+                    self.infer_type_params_from_pair(element, arg_elem, type_params, inferred)?;
+                }
+            }
+            Type::Array { element, .. } => {
+                if let Type::Array { element: arg_elem, .. } = &resolved_arg {
+                    self.infer_type_params_from_pair(element, arg_elem, type_params, inferred)?;
+                }
+            }
+            Type::Tuple(elems) => {
+                if let Type::Tuple(arg_elems) = &resolved_arg {
+                    if elems.len() == arg_elems.len() {
+                        for (e, ae) in elems.iter().zip(arg_elems.iter()) {
+                            self.infer_type_params_from_pair(e, ae, type_params, inferred)?;
+                        }
+                    }
+                }
+            }
+            Type::Struct(fields) => {
+                if let Type::Struct(arg_fields) = &resolved_arg {
+                    if fields.len() == arg_fields.len()
+                        && fields.iter().zip(arg_fields.iter()).all(|(f, af)| f.name == af.name)
+                    {
+                        for (f, af) in fields.iter().zip(arg_fields.iter()) {
+                            self.infer_type_params_from_pair(&f.ty, &af.ty, type_params, inferred)?;
+                        }
+                    }
+                }
+            }
+            Type::Function {
+                parameters,
+                return_type,
+                ..
+            } => {
+                if let Type::Function {
+                    parameters: arg_params,
+                    return_type: arg_ret,
+                    ..
+                } = &resolved_arg
+                {
+                    if parameters.len() == arg_params.len() {
+                        for (p, ap) in parameters.iter().zip(arg_params.iter()) {
+                            self.infer_type_params_from_pair(p, ap, type_params, inferred)?;
+                        }
+                        self.infer_type_params_from_pair(return_type, arg_ret, type_params, inferred)?;
+                    }
+                }
+            }
+            Type::Union(variants) => {
+                let mut bare_tp: Option<String> = None;
+                let mut concrete_variants: Vec<Type> = Vec::new();
+                let mut pattern_variants: Vec<Type> = Vec::new();
+                let mut pattern_tps: Vec<String> = Vec::new();
+
+                for v in variants {
+                    if let Type::Alias(name) = v {
+                        if type_params.contains(name) {
+                            bare_tp = Some(name.clone());
+                            continue;
+                        }
+                    }
+                    let mut v_tps = Vec::new();
+                    Self::collect_type_params_in_type(v, type_params, &mut v_tps);
+                    if !v_tps.is_empty() {
+                        for tp in v_tps {
+                            if !pattern_tps.contains(&tp) {
+                                pattern_tps.push(tp);
+                            }
+                        }
+                        pattern_variants.push(v.clone());
+                    } else if let Ok(rv) = self.resolve_type(v) {
+                        if let Type::Union(inner) = rv {
+                            concrete_variants.extend(inner);
+                        } else {
+                            concrete_variants.push(rv);
+                        }
+                    }
+                }
+
+                let arg_variants = match &resolved_arg {
+                    Type::Union(vs) => vs.clone(),
+                    other => vec![other.clone()],
+                };
+                let mut remaining = Vec::new();
+                let mut pattern_collected: HashMap<String, Vec<Type>> = HashMap::new();
+
+                for av in arg_variants {
+                    let is_concrete = concrete_variants.iter().any(|cv| {
+                        self.are_types_compatible(&av, cv).unwrap_or(false)
+                            && self.are_types_compatible(cv, &av).unwrap_or(false)
+                    });
+                    if is_concrete {
+                        continue;
+                    }
+
+                    let mut matched_pattern = false;
+                    for pv in &pattern_variants {
+                        let mut trial = HashMap::new();
+                        self.infer_type_params_from_pair(pv, &av, type_params, &mut trial)?;
+                        if !trial.is_empty() {
+                            let instantiated = substitute_type_ast(pv, &trial);
+                            if self.are_types_compatible(&av, &instantiated).unwrap_or(false) {
+                                for (k, val) in trial {
+                                    let entry = pattern_collected.entry(k).or_default();
+                                    if !entry.contains(&val) {
+                                        entry.push(val);
+                                    }
+                                }
+                                matched_pattern = true;
+                                break;
+                            }
+                        }
+                    }
+                    if !matched_pattern {
+                        remaining.push(av);
+                    }
+                }
+
+                for (tp, collected) in pattern_collected {
+                    let inferred_ty = match collected.len() {
+                        0 => continue,
+                        1 => collected.into_iter().next().unwrap(),
+                        _ => Type::Union(collected),
+                    };
+                    inferred.entry(tp).or_insert(inferred_ty);
+                }
+
+                for tp in pattern_tps {
+                    inferred
+                        .entry(tp)
+                        .or_insert_with(|| Type::Symbol("none".to_string()));
+                }
+
+                if let Some(tp) = bare_tp {
+                    let inferred_ty = match remaining.len() {
+                        0 => Type::Symbol("none".to_string()),
+                        1 => remaining.into_iter().next().unwrap(),
+                        _ => Type::Union(remaining),
+                    };
+                    inferred.entry(tp).or_insert(inferred_ty);
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn substitute_type_ast(ty: &Type, subs: &HashMap<String, Type>) -> Type {
+    match ty {
+        Type::Alias(name) => subs.get(name).cloned().unwrap_or_else(|| ty.clone()),
+        Type::Generic { name, type_arguments } => Type::Generic {
+            name: name.clone(),
+            type_arguments: type_arguments.iter().map(|t| substitute_type_ast(t, subs)).collect(),
+        },
+        Type::Pointer { element, is_mut } => Type::Pointer {
+            element: Box::new(substitute_type_ast(element, subs)),
+            is_mut: *is_mut,
+        },
+        Type::Array { size, element } => Type::Array {
+            size: *size,
+            element: Box::new(substitute_type_ast(element, subs)),
+        },
+        Type::Tuple(elems) => Type::Tuple(elems.iter().map(|e| substitute_type_ast(e, subs)).collect()),
+        Type::Union(variants) => Type::Union(variants.iter().map(|v| substitute_type_ast(v, subs)).collect()),
+        Type::Struct(fields) => Type::Struct(
+            fields
+                .iter()
+                .map(|f| StructFieldType {
+                    name: f.name.clone(),
+                    ty: substitute_type_ast(&f.ty, subs),
+                })
+                .collect(),
+        ),
+        Type::Function {
+            captured,
+            parameters,
+            return_type,
+            is_variadic,
+        } => Type::Function {
+            captured: captured
+                .iter()
+                .map(|c| Parameter {
+                    name: c.name.clone(),
+                    ty: substitute_type_ast(&c.ty, subs),
+                })
+                .collect(),
+            parameters: parameters.iter().map(|p| substitute_type_ast(p, subs)).collect(),
+            return_type: Box::new(substitute_type_ast(return_type, subs)),
+            is_variadic: *is_variadic,
+        },
+        _ => ty.clone(),
+    }
+}
+
+fn substitute_expr_ast(expr: &mut Expression, subs: &HashMap<String, Type>) {
+    match expr {
+        Expression::Spanned { expression, .. } => substitute_expr_ast(expression, subs),
+        Expression::Block(exprs) | Expression::Tuple(exprs) | Expression::Array(exprs) => {
+            for e in exprs {
+                substitute_expr_ast(e, subs);
+            }
+        }
+        Expression::Struct(fields) => {
+            for f in fields {
+                substitute_expr_ast(&mut f.value, subs);
+            }
+        }
+        Expression::Return(e)
+        | Expression::Yield(e)
+        | Expression::Defer(e)
+        | Expression::Discard(e)
+        | Expression::Dereference(e)
+        | Expression::SizeOf(e)
+        | Expression::Spread(e)
+        | Expression::Slice(e) => substitute_expr_ast(e, subs),
+        Expression::AddressOf { expression, .. } | Expression::Member { expression, .. } => {
+            substitute_expr_ast(expression, subs);
+        }
+        Expression::AsTypeOf { expression, target } => {
+            substitute_expr_ast(expression, subs);
+            substitute_expr_ast(target, subs);
+        }
+        Expression::Binary { left, right, .. }
+        | Expression::Comparison { left, right, .. } => {
+            substitute_expr_ast(left, subs);
+            substitute_expr_ast(right, subs);
+        }
+        Expression::Let { value, .. } => {
+            substitute_expr_ast(value, subs);
+        }
+        Expression::Assign { target, value } => {
+            substitute_expr_ast(target, subs);
+            substitute_expr_ast(value, subs);
+        }
+        Expression::Var { ty, value, .. } => {
+            if let Some(t) = ty {
+                *t = substitute_type_ast(t, subs);
+            }
+            if let Some(v) = value {
+                substitute_expr_ast(v, subs);
+            }
+        }
+        Expression::Cast { expression, ty } => {
+            substitute_expr_ast(expression, subs);
+            *ty = substitute_type_ast(ty, subs);
+        }
+        Expression::TypeInfo(ty) => {
+            *ty = substitute_type_ast(ty, subs);
+        }
+        Expression::Call {
+            target,
+            type_arguments,
+            arguments,
+            overrides,
+        } => {
+            substitute_expr_ast(target, subs);
+            for ta in type_arguments {
+                *ta = substitute_type_ast(ta, subs);
+            }
+            for a in arguments {
+                substitute_expr_ast(a, subs);
+            }
+            for ov in overrides {
+                substitute_expr_ast(&mut ov.value, subs);
+            }
+        }
+        Expression::Index { expression, index } => {
+            substitute_expr_ast(expression, subs);
+            substitute_expr_ast(index, subs);
+        }
+        Expression::If { arms } => {
+            for arm in arms {
+                if let IfCondition::Expression(ref mut cond) = arm.condition {
+                    substitute_expr_ast(cond, subs);
+                }
+                substitute_expr_ast(&mut arm.body, subs);
+            }
+        }
+        Expression::Match { target, arms, .. } => {
+            substitute_expr_ast(target, subs);
+            for arm in arms {
+                if let Some(vt) = &mut arm.variant_type {
+                    *vt = substitute_type_ast(vt, subs);
+                }
+                substitute_expr_ast(&mut arm.body, subs);
+            }
+        }
+        Expression::Repeat { count, body, .. } => {
+            substitute_expr_ast(count, subs);
+            substitute_expr_ast(body, subs);
+        }
+        Expression::RepeatWhile { condition, body, .. }
+        | Expression::RepeatUntil { condition, body, .. } => {
+            substitute_expr_ast(condition, subs);
+            substitute_expr_ast(body, subs);
+        }
+        Expression::For { iterable, body, .. } => {
+            substitute_expr_ast(iterable, subs);
+            substitute_expr_ast(body, subs);
+        }
+        _ => {}
+    }
 }

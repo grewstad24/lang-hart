@@ -17,12 +17,13 @@ pub enum Token {
     Dot,
     Colon,
     ColonColon,
-    ColonEqual,
     PlusEqual,
     MinusEqual,
     StarEqual,
     SlashEqual,
+    DotDotDotEqual,
     Equal,
+    EqualEqual,
     NotEqual,
     Less,
     LessEqual,
@@ -34,14 +35,11 @@ pub enum Token {
     Slash,
     Percent,
     Ampersand,
-    Caret,
     Pipe,
     At,
     Bang,
-    DotDot,
     DotDotDot,
     FatArrow,
-    Arrow,
     Pub,
     Func,
     TypeKeyword,
@@ -58,6 +56,7 @@ pub enum Token {
     Break,
     Continue,
     As,
+    Or,
     Repeat,
     While,
     Until,
@@ -102,11 +101,11 @@ impl fmt::Display for Token {
             Token::RBrace => write!(f, "'}}'"),
             Token::Colon => write!(f, "':'"),
             Token::ColonColon => write!(f, "'::'"),
-            Token::ColonEqual => write!(f, "':='"),
             Token::PlusEqual => write!(f, "'+='"),
             Token::MinusEqual => write!(f, "'-='"),
             Token::StarEqual => write!(f, "'*='"),
             Token::SlashEqual => write!(f, "'/='"),
+            Token::DotDotDotEqual => write!(f, "'...='"),
             Token::Comma => write!(f, "','"),
             Token::Dot => write!(f, "'.'"),
             Token::Plus => write!(f, "'+'"),
@@ -115,10 +114,10 @@ impl fmt::Display for Token {
             Token::Slash => write!(f, "'/'"),
             Token::Percent => write!(f, "'%'"),
             Token::Ampersand => write!(f, "'&'"),
-            Token::Caret => write!(f, "'^'"),
             Token::Pipe => write!(f, "'|'"),
             Token::At => write!(f, "'@'"),
             Token::Equal => write!(f, "'='"),
+            Token::EqualEqual => write!(f, "'=='"),
             Token::NotEqual => write!(f, "'!='"),
             Token::Bang => write!(f, "'!'"),
             Token::Less => write!(f, "'<'"),
@@ -126,11 +125,9 @@ impl fmt::Display for Token {
             Token::Greater => write!(f, "'>'"),
             Token::GreaterEqual => write!(f, "'>='"),
             Token::FatArrow => write!(f, "'=>'"),
-            Token::Arrow => write!(f, "'->'"),
-            Token::DotDot => write!(f, "'..'"),
             Token::DotDotDot => write!(f, "'...'"),
             Token::Pub => write!(f, "'pub'"),
-            Token::Func => write!(f, "'func'"),
+            Token::Func => write!(f, "'fun'"),
             Token::TypeKeyword => write!(f, "'type'"),
             Token::Const => write!(f, "'const'"),
             Token::From => write!(f, "'from'"),
@@ -145,6 +142,7 @@ impl fmt::Display for Token {
             Token::Break => write!(f, "'break'"),
             Token::Continue => write!(f, "'continue'"),
             Token::As => write!(f, "'as'"),
+            Token::Or => write!(f, "'or'"),
             Token::Repeat => write!(f, "'repeat'"),
             Token::While => write!(f, "'while'"),
             Token::Until => write!(f, "'until'"),
@@ -266,10 +264,7 @@ impl Lexer {
                     }
                 }
                 '-' => {
-                    if self.peek_char(1) == Some('>') {
-                        self.position += 2;
-                        tokens.push(Token::Arrow);
-                    } else if self.peek_char(1) == Some('=') {
+                    if self.peek_char(1) == Some('=') {
                         self.position += 2;
                         tokens.push(Token::MinusEqual);
                     } else if matches!(self.peek_char(1), Some('0'..='9'))
@@ -319,20 +314,18 @@ impl Lexer {
                     self.position += 1;
                     tokens.push(Token::Ampersand);
                 }
-                '^' => {
-                    self.position += 1;
-                    tokens.push(Token::Caret);
-                }
                 '#' => {
                     self.skip_comment(&mut tokens);
                 }
                 '.' => {
                     if self.peek_char(1) == Some('.') && self.peek_char(2) == Some('.') {
-                        self.position += 3;
-                        tokens.push(Token::DotDotDot);
-                    } else if self.peek_char(1) == Some('.') {
-                        self.position += 2;
-                        tokens.push(Token::DotDot);
+                        if self.peek_char(3) == Some('=') {
+                            self.position += 4;
+                            tokens.push(Token::DotDotDotEqual);
+                        } else {
+                            self.position += 3;
+                            tokens.push(Token::DotDotDot);
+                        }
                     } else {
                         self.position += 1;
                         tokens.push(Token::Dot);
@@ -346,6 +339,9 @@ impl Lexer {
                     if self.peek_char(1) == Some('>') {
                         self.position += 2;
                         tokens.push(Token::FatArrow);
+                    } else if self.peek_char(1) == Some('=') {
+                        self.position += 2;
+                        tokens.push(Token::EqualEqual);
                     } else {
                         self.position += 1;
                         tokens.push(Token::Equal);
@@ -382,27 +378,9 @@ impl Lexer {
                     if self.peek_char(1) == Some(':') {
                         self.position += 2;
                         tokens.push(Token::ColonColon);
-                    } else if self.peek_char(1) == Some('=') {
-                        self.position += 2;
-                        tokens.push(Token::ColonEqual);
                     } else {
                         let is_atom = if let Some(c) = self.peek_char(1) {
-                            if c.is_alphabetic() || c == '_' {
-                                let prev_is_identifier = tokens.last().map_or(false, |tok| {
-                                    if tokens.len() >= 2 && matches!(tokens[tokens.len() - 2], Token::At) {
-                                        return false;
-                                    }
-                                    matches!(
-                                        tok,
-                                        Token::Identifier(_)
-                                            | Token::RParen
-                                            | Token::RBracket
-                                    )
-                                });
-                                !prev_is_identifier
-                            } else {
-                                false
-                            }
+                            c.is_alphabetic() || c == '_'
                         } else {
                             false
                         };
@@ -549,7 +527,7 @@ impl Lexer {
             "pub" => Token::Pub,
             "const" => Token::Const,
             "type" => Token::TypeKeyword,
-            "func" => Token::Func,
+            "fun" => Token::Func,
             "use" => Token::Use,
             "from" => Token::From,
             "if" => Token::If,
@@ -563,6 +541,7 @@ impl Lexer {
             "break" => Token::Break,
             "continue" => Token::Continue,
             "as" => Token::As,
+            "or" => Token::Or,
             "s8" => Token::TypeS8,
             "s16" => Token::TypeS16,
             "s32" => Token::TypeS32,

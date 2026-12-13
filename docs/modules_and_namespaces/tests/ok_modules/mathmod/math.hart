@@ -1,17 +1,17 @@
 mod mylib::math
 
-const secret: s32 := 100
+const secret s32  100
 
-func Helper() -> s32 {
+fun Helper () s32 {
     return 10
 }
 
-func InternalOffset() -> s32 { 0 }
+fun InternalOffset () s32 { 0 }
 
-pub func Square(n: s32) -> s32 {
+pub fun Square (n s32) s32 {
     return (n * n) + InternalOffset()
 }
 
-pub func MathTagged() -> s32 {
+pub fun MathTagged () s32 {
     return Helper() + secret
 }

@@ -1,8 +1,8 @@
-func Bad() -> s32.& {
-    x := 42
-    p := x.&
+fun Bad () s32.& {
+    x = 42
+    p = x.&
     return p
 }
 
-func Main() -> :none {}
+fun Main () :none {}
 

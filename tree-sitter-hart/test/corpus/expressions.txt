@@ -2,119 +2,117 @@
 Expressions and Literals
 ==================
 
-func Test() -> :none {
-    mut x := 1 + 2 * 3
-    mut b := not(:false)
-    mut r := {
-        name: "alice",
-        age: 30
+fun Test () :none {
+    mut x = 1 + 2 * 3
+    mut b = not(:false)
+    mut r = .{
+        name = "alice",
+        age = 30
     } as Record
-    mut s := {
-        key: "val"
+    mut s = .{
+        key = "val"
     }
-    mut sz := SizeOf! s
-    mut p := alloc(42)
-    p.* := 42
-    vec.*.arr.ptr := 42
-    mut ptr := p.&
-    mut postfix_mut := p.&mut
-    mut boxed := p.&box
-    mut el := arr[0]
-    mut casted := el as s64
-    mut u := "\u{2714}"
+    mut sz = SizeOf! s
+    mut p = alloc(42)
+    p.* = 42
+    vec.*:arr.ptr = 42
+    mut ptr = p.&
+    mut postfix_mut = p.&mut
+    mut el = arr[0]
+    mut casted = el as s64
+    mut u = "\u{2714}"
     obj.process(1, 2)
 }
 
 ---
 
 (source_file
-  (function_definition
-    name: (function_identifier)
-    parameters: (parameter_list)
-    return_type: (symbol_literal)
-    body: (block
+  (function_declaration
+    (identifier)
+    (parameter_list)
+    (symbol_type
+      (identifier))
+    (block
       (mut_declaration
-        name: (identifier)
-        value: (binary_expression
-          left: (integer_literal)
-          right: (binary_expression
-            left: (integer_literal)
-            right: (integer_literal))))
+        (identifier)
+        (binary_expression
+          (integer_literal)
+          (binary_expression
+            (integer_literal)
+            (integer_literal))))
       (mut_declaration
-        name: (identifier)
-        value: (call_expression
-          function: (function_identifier)
-          arguments: (argument_list
-            (symbol_literal))))
+        (identifier)
+        (call_expression
+          (function_identifier)
+          (argument_list
+            (symbol_literal
+              (identifier)))))
       (mut_declaration
-        name: (identifier)
-        value: (cast_expression
-          expression: (struct_literal
+        (identifier)
+        (cast_expression
+          (struct_literal
             (struct_field_init
-              name: (identifier)
-              value: (string_literal))
+              (identifier)
+              (string_literal))
             (struct_field_init
-              name: (identifier)
-              value: (integer_literal)))
-          type: (type_identifier)))
+              (identifier)
+              (integer_literal)))
+          (type_identifier)))
       (mut_declaration
-        name: (identifier)
-        value: (struct_literal
+        (identifier)
+        (struct_literal
           (struct_field_init
-            name: (identifier)
-            value: (string_literal))))
+            (identifier)
+            (string_literal))))
       (mut_declaration
-        name: (identifier)
-        value: (sizeof_expression
-          value: (identifier)))
+        (identifier)
+        (sizeof_expression
+          (identifier)))
       (mut_declaration
-        name: (identifier)
-        value: (call_expression
-          function: (function_identifier)
-          arguments: (argument_list
+        (identifier)
+        (call_expression
+          (function_identifier)
+          (argument_list
             (integer_literal))))
       (assignment_expression
-        left: (dereference_expression
-          expression: (identifier))
-        right: (integer_literal))
+        (dereference_expression
+          (identifier))
+        (integer_literal))
+      (dereference_expression
+        (identifier))
       (assignment_expression
-        left: (field_expression
-          expression: (field_expression
-            expression: (dereference_expression
-              expression: (identifier))
-            field: (identifier))
-          field: (identifier))
-        right: (integer_literal))
+        (field_expression
+          (symbol_literal
+            (identifier))
+          (identifier))
+        (integer_literal))
       (mut_declaration
-        name: (identifier)
-        value: (address_of_expression
-          expression: (identifier)))
+        (identifier)
+        (address_of_expression
+          (identifier)))
       (mut_declaration
-        name: (identifier)
-        value: (address_of_expression
-          expression: (identifier)))
+        (identifier)
+        (address_of_expression
+          (identifier)))
       (mut_declaration
-        name: (identifier)
-        value: (boxing_expression
-          expression: (identifier)))
+        (identifier)
+        (index_expression
+          (identifier)
+          (integer_literal)))
       (mut_declaration
-        name: (identifier)
-        value: (index_expression
-          expression: (identifier)
-          index: (integer_literal)))
+        (identifier)
+        (cast_expression
+          (identifier)
+          (primitive_type)))
       (mut_declaration
-        name: (identifier)
-        value: (cast_expression
-          expression: (identifier)
-          type: (primitive_type)))
-      (mut_declaration
-        name: (identifier)
-        value: (string_literal
+        (identifier)
+        (string_literal
           (escape_sequence)))
-      (method_call_expression
-        receiver: (identifier)
-        method: (function_identifier)
-        arguments: (argument_list
+      (call_expression
+        (field_expression
+          (identifier)
+          (identifier))
+        (argument_list
           (integer_literal)
           (integer_literal))))))
 
@@ -122,34 +120,40 @@ func Test() -> :none {
 Intrinsic Expressions
 =====================
 
-func Log(@ctx, @caller_source_location, msg: Box) -> :none {
-    src := Src!()
-    loc := @caller_source_location
+fun Log (@ctx Context.&, @src SourceLocation, msg Box) :none {
+    src = Src!()
+    loc = @src
     @ctx.printer(msg)
 }
 
 ---
 
 (source_file
-  (function_definition
-    name: (function_identifier)
-    parameters: (parameter_list
-      (context_expression)
-      (caller_source_location_expression)
+  (function_declaration
+    (identifier)
+    (parameter_list
+      (captured_parameter
+        (captured_identifier)
+        (pointer_type
+          (type_identifier)))
+      (captured_parameter
+        (captured_identifier)
+        (type_identifier))
       (parameter
-        name: (identifier)
-        type: (type_identifier)))
-    return_type: (symbol_literal)
-    body: (block
+        (identifier)
+        (type_identifier)))
+    (symbol_type
+      (identifier))
+    (block
       (assignment_expression
-        left: (identifier)
-        right: (src_expression))
+        (identifier)
+        (src_expression))
       (assignment_expression
-        left: (identifier)
-        right: (caller_source_location_expression))
-      (method_call_expression
-        receiver: (context_expression)
-        method: (function_identifier)
-        arguments: (argument_list
+        (identifier)
+        (captured_identifier))
+      (call_expression
+        (field_expression
+          (captured_identifier)
+          (identifier))
+        (argument_list
           (identifier))))))
-

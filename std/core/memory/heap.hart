@@ -1,59 +1,53 @@
 mod std
 use std::libc::*
 
-pub type Vec := {
-      data: opaque.&
-      len: usize
-      cap: usize
-      info: TypeInfo.&
+pub type Vec [T] {
+      data T.&mut
+      len usize
+      cap usize
 }
 
-func StdHeapAlloc(@ctx, size: usize) -> opaque.&mut | :error {
-      raw := Malloc(size)
+fun StdHeapAlloc (@ctx Context.&, size usize) opaque.&mut or :error {
+      raw = Malloc(size)
       return if {
-            (raw as usize) = (0 as usize) => :error
+            (raw as usize) == (0 as usize) => :error
             else => raw
       }
 }
 
-func StdHeapRealloc(@ctx, ptr: opaque.&, new_size: usize) -> opaque.&mut | :error {
-      raw := Realloc(ptr, new_size)
+fun StdHeapRealloc (@ctx Context.&, ptr opaque.&, new_size usize) opaque.&mut or :error {
+      raw = Realloc(ptr, new_size)
       return if {
-            (raw as usize) = (0 as usize) => :error
+            (raw as usize) == (0 as usize) => :error
             else => raw
       }
 }
 
-func StdHeapDealloc(@ctx, ptr: opaque.&) -> :none { Free(ptr) }
+fun StdHeapDealloc (@ctx Context.&, ptr opaque.&) :none {
+      Free(ptr)
+}
 
-pub func HeapAlloc(@ctx, size: usize) -> opaque.& | :error { @ctx.heap_alloc(size) }
+pub fun HeapAlloc (@ctx Context.&, size usize) opaque.&mut or :error { @ctx.*.heap_alloc(size) }
 
-pub func HeapDealloc(@ctx, ptr: opaque.&) -> :none { @ctx.heap_dealloc(ptr) }
+pub fun HeapDealloc (@ctx Context.&, ptr opaque.&) :none { @ctx.*.heap_dealloc(ptr) }
 
-pub func HeapRealloc(@ctx, ptr: opaque.&, new_size: usize) -> opaque.& | :error { @ctx.heap_realloc(ptr, new_size) }
+pub fun HeapRealloc (@ctx Context.&, ptr opaque.&, new_size usize) opaque.& or :error { @ctx.*.heap_realloc(ptr, new_size) }
 
-pub func HeapNew(@ctx, val: Box) -> Box | :error {
-      alloc_res := HeapAlloc(val.info.*.size)
-      match alloc_res using ptr {
-            :error => return ptr
+pub fun HeapNew [T] (@ctx Context.&, val T) T.&mut or :error {
+      match HeapAlloc(SizeOf!(val)) using raw {
+            :error => return :error
             else => {
-                  dst := (ptr as usize) as u8.&mut
-                  src := val.data as u8.&
-                  repeat val.info.*.size using i {
-                        dst_byte := ((dst as usize) + i) as u8.&mut
-                        src_byte := ((src as usize) + i) as u8.&
-                        dst_byte.* := src_byte.*
-                  }
-                  return { data: ptr, info: val.info }
+                  typed = raw as T.&mut
+                  typed.* = val
+                  return typed
             }
       }
 }
 
-pub func EmptyVec() -> Vec {
-      return {
-            data: (0 as usize) as opaque.&
-            len: 0 as usize
-            cap: 0 as usize
-            info: (0 as usize) as TypeInfo.&
+pub fun EmptyVec [T]() Vec[T] {
+      return .{
+            data = (0 as usize) as T.&mut
+            len = 0 as usize
+            cap = 0 as usize
       }
 }

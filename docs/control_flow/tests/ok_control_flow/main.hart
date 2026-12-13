@@ -1,73 +1,73 @@
 use std::*
 
-func Malloc(size: usize) -> opaque.& from "malloc"
-func Free(ptr: opaque.&) -> :none from "free"
+fun Malloc (size usize) opaque.& from "malloc"
+fun Free (ptr opaque.&) :none from "free"
 
-func Max(a: s32, b: s32) -> s32 {
+fun LocalMax (a s32, b s32) s32 {
     return if {
         a > b => a
         else => b
     }
 }
 
-func Fallible() -> s32 | :error {
+fun Fallible () s32 or :error {
     return 42
 }
 
-func UnwrapOrZero() -> s32 {
+fun UnwrapOrZero () s32 {
     return match Fallible() using v {
         :error => 0
         else => v
     }
 }
 
-func Classify(n: s32) -> s32 {
+fun Classify (n s32) s32 {
     return if {
-        n = 0 => 100
-        n = 1 => 200
+        n == 0 => 100
+        n == 1 => 200
         else => 300
     }
 }
 
-func Main() -> s32 {
-    buf := Malloc(16 as usize)
+fun Main () s32 {
+    buf = Malloc(16 as usize)
     defer Free(buf)
 
-    m := Max(3, 7)
-    u := UnwrapOrZero()
-    c := Classify(1)
+    m = LocalMax(3, 7)
+    u = UnwrapOrZero()
+    c = Classify(1)
 
-    mut count := 0
+    mut count = 0
     repeat 10 using i {
         if {
-            i = 2 => continue
-            i = 8 => break
-            else => count := count + 1
+            i == 2 => continue
+            i == 8 => break
+            else => count = count + 1
         }
     }
 
-    mut w := 0
-    mut w_idx_sum: usize := 0
+    mut w = 0
+    mut w_idx_sum = 0 as usize
     while w < 5 using i {
-        w := w + 1
-        w_idx_sum := w_idx_sum + i
+        w = w + 1
+        w_idx_sum = w_idx_sum + i
     }
 
-    mut un := 0
-    mut un_idx_sum: usize := 0
+    mut un = 0
+    mut un_idx_sum = 0 as usize
     until un >= 3 using j {
-        un := un + 1
-        un_idx_sum := un_idx_sum + j
+        un = un + 1
+        un_idx_sum = un_idx_sum + j
     }
 
-    val := {
-        x := 10
+    val = {
+        x = 10
         yield x + 5
     }
 
-    total := m + u + c + count + w + un + val
+    total = m + u + c + count + w + un + val
     return if {
-        And(total = 279, And(w_idx_sum = (10 as usize), un_idx_sum = (3 as usize))) => 0
+        And(total == 279, And(w_idx_sum == (10 as usize), un_idx_sum == (3 as usize))) => 0
         else => 1
     }
 }
