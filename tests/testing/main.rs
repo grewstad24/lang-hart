@@ -102,10 +102,10 @@ fn ok_stdcore() {
     assert_dir_ok("stdcore/tests/ok_stdcore");}
 
 #[test]
-fn err_ctx_uninitialized() {
+fn err_impl_uninitialized() {
     assert_dir_err(
-        "functions_and_intrinsics/tests/err_ctx_uninitialized",
-        "captured variable '@ctx' is not defined in this scope",
+        "functions_and_intrinsics/tests/err_impl_uninitialized",
+        "captured variable '@impl' is not defined in this scope",
     );}
 
 #[test]
@@ -278,7 +278,7 @@ fn err_diagnostic_preserves_aliases() {
         "use std::*\nfun TakeStr (s String) :none {}\nfun Main () :none {\n    TakeStr(123)\n}\n",
     )
     .unwrap();
-    let err = hart::driver::compile_project(&dir).unwrap_err();
+    let err = hart::driver::check_project(&dir).unwrap_err();
     assert!(
         err.contains("expected String, found s32"),
         "expected alias 'String' in diagnostic, got:\n{}",
@@ -326,11 +326,14 @@ fn generic_must_explicit_and_inferred() {
     fs::create_dir_all(&dir).unwrap();
     fs::write(
         dir.join("main.hart"),
-        "use std::*\nfun Second [A, B](a A, b B) B { return b }\nfun Main () :none {\n    @ctx = default_context.&\n    @src = Src!()\n    Must[:none, _](Print(\"partial_first\", default_print_cfg))\n    Must[_, _](Print(\"explicit_inferred\", default_print_cfg))\n    Must(Print(\"inferred\", default_print_cfg))\n    Second[_, s32](\"hi\", 42 as s32)\n}\n",
+        "use std::*\nfun Second [A, B](a A, b B) B { return b }\nfun Main () :none {\n    @impl = default_impl.&\n    @src = Src!()\n    Must[String, _](ToString(\"partial_first\", default_to_string_cfg))\n    Must[_, _](ToString(\"explicit_inferred\", default_to_string_cfg))\n    Must(ToString(\"inferred\", default_to_string_cfg))\n    Second[_, s32](\"hi\", 42 as s32)\n}\n",
     )
     .unwrap();
-    let res = hart::driver::compile_project(&dir);
+    let out_dir = temp_out_dir("generic_must_out");
+    let _ = fs::remove_dir_all(&out_dir);
+    let res = hart::driver::compile_project_to(&dir, &out_dir);
     let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&out_dir);
     assert!(res.is_ok(), "expected Must explicit and inferred to compile, got: {:?}", res.err());
 }
 
@@ -344,8 +347,11 @@ fn generic_type_explicit() {
         "use std::*\ntype Pair [A, B] { first A, second B }\nfun Main () s32 {\n    p = .{ first = 10 as s32, second = \"hi\" } as Pair[s32, String]\n    return p.first\n}\n",
     )
     .unwrap();
-    let res = hart::driver::compile_project(&dir);
+    let out_dir = temp_out_dir("generic_type_explicit_out");
+    let _ = fs::remove_dir_all(&out_dir);
+    let res = hart::driver::compile_project_to(&dir, &out_dir);
     let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&out_dir);
     assert!(res.is_ok(), "expected generic Pair[s32, String] to compile, got: {:?}", res.err());
 
     let err_dir = temp_out_dir("generic_type_explicit_arity_err");
@@ -395,7 +401,7 @@ fn stdcore_must_panic_at_caller() {
     fs::create_dir_all(&dir).unwrap();
     fs::write(
         dir.join("main.hart"),
-        "use std::*\nfun Fail () Result[s64, String] { return .(:error, \"boom\") }\nfun Main () s32 {\n    @ctx = default_context.&\n    @src = Src!()\n    Must(Fail())\n    return 0\n}\n",
+        "use std::*\nfun Fail () Result[s64, String] { return .(:error, \"boom\") }\nfun Main () s32 {\n    @impl = default_impl.&\n    @src = Src!()\n    Must(Fail())\n    return 0\n}\n",
     )
     .unwrap();
     let out_dir = temp_out_dir("stdcore_must_panic_out");
@@ -466,9 +472,10 @@ type Outer { count s64, inner Inner }
 
 fun Main () s32 {
     mut o = .{ count = 10, inner = .{ a = 2, b = 3 } } as Outer
-    o ...= .{
+    o = .{
+        ...o
         count += 5
-        inner ...= .{ a *= 4 }
+        inner = .{ ...o.inner, a *= 4 }
     }
     if {
         o.count != 15 => return 1
@@ -484,6 +491,77 @@ fun Main () s32 {
     let out_dir = temp_out_dir("struct_compound_out");
     let _ = fs::remove_dir_all(&out_dir);
     let bin = hart::driver::compile_project_to(&dir, &out_dir).expect("expected struct_compound to compile");
+    let status = std::process::Command::new("sh")
+        .env("HOME", "/tmp")
+        .arg(&bin)
+        .status()
+        .unwrap();
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&out_dir);
+    assert_eq!(status.code(), Some(0));
+}
+
+#[test]
+fn ll1_parser_and_syntax_edge_cases() {
+    let dir = temp_out_dir("ll1_edge_cases");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("main.hart"),
+        r#"type Box { x s32, y s32 }
+type NumOrText s32
+    or String
+
+fun Apply (@scale s32, f fun(@scale s32, s32) s32, v s32) s32 {
+    return f(v)
+}
+
+fun Mul (@scale s32, v s32) s32 {
+    return v * @scale
+}
+
+fun Main () s32 {
+    @scale = 3 as s32
+    sum = 1 as s32
+        + 2
+        + 3
+    bx = .{ x = sum, y = 4 } as Box
+    if { bx.x != 6 => return 1 else => :none }
+
+    field_from_cast = (.{ x = 7 as s32, y = 8 as s32 } as Box).x
+    if { field_from_cast != 7 => return 2 else => :none }
+
+    sz = (10 as s32).SizeOf!()
+    if { sz != (4 as usize) => return 3 else => :none }
+
+    mut count = 0 as s32
+    repeat 3 {
+        count += 1
+    }
+    while count < 5 {
+        count += 1
+    }
+    until count >= 7 {
+        count += 1
+    }
+    if { count != 7 => return 4 else => :none }
+
+    applied = Apply(Mul, 4 as s32)
+    if { applied != 12 => return 5 else => :none }
+
+    mut b2 = .{ ...bx, x = 20 } as Box
+    if { b2.x != 20 => return 6 else => :none }
+    if { b2.y != 4 => return 7 else => :none }
+
+    return 0
+}
+"#,
+    )
+    .unwrap();
+    let out_dir = temp_out_dir("ll1_edge_cases_out");
+    let _ = fs::remove_dir_all(&out_dir);
+    let bin = hart::driver::compile_project_to(&dir, &out_dir)
+        .expect("expected ll1_parser_and_syntax_edge_cases to compile");
     let status = std::process::Command::new("sh")
         .env("HOME", "/tmp")
         .arg(&bin)

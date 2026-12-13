@@ -1,22 +1,24 @@
 mod std
 use std::libc::*
 
-pub type IoError
-      (:error, :permission_denied)
-      or (:error, :not_found)
-      or (:error, :interrupted)
-      or (:error, :io_error)
-      or (:error, :bad_fd)
-      or (:error, :would_block)
-      or (:error, :out_of_memory)
-      or (:error, :access_denied)
-      or (:error, :already_exists)
-      or (:error, :not_a_directory)
-      or (:error, :is_a_directory)
-      or (:error, :invalid_argument)
-      or (:error, :no_space)
-      or (:error, :broken_pipe)
-      or (:error, :unknown)
+pub type IoErrorReason
+      :permission_denied
+      or :not_found
+      or :interrupted
+      or :io_error
+      or :bad_fd
+      or :would_block
+      or :out_of_memory
+      or :access_denied
+      or :already_exists
+      or :not_a_directory
+      or :is_a_directory
+      or :invalid_argument
+      or :no_space
+      or :broken_pipe
+      or :unknown
+
+pub type IoError Error[IoErrorReason]
 
 pub type OpenMode :read or :write or :append or :read_write
 
@@ -31,7 +33,7 @@ pub const stdout File .{ fd = 1 }
 pub const stderr File .{ fd = 2 }
 pub const default_buffer_size usize 8192 as usize
 
-fun StdOpen (@ctx Context.&, path String, mode OpenMode) s32 or IoError {
+fun StdOpen (@impl Impl.&, path String, mode OpenMode) Result[s32, IoErrorReason] {
       flags = match mode {
             :read => 0
             :write => 577
@@ -43,7 +45,7 @@ fun StdOpen (@ctx Context.&, path String, mode OpenMode) s32 or IoError {
             else => 420
       }
       c_path = match NulTerminate(path) using res {
-            :error => return .(:error, :out_of_memory)
+            Error[:none] => return .(:error, :out_of_memory)
             else => res
       }
       defer HeapDealloc(c_path as opaque.&)
@@ -54,7 +56,7 @@ fun StdOpen (@ctx Context.&, path String, mode OpenMode) s32 or IoError {
       }
 }
 
-fun StdClose (@ctx Context.&, fd s32) :none or IoError {
+fun StdClose (@impl Impl.&, fd s32) Result[:none, IoErrorReason] {
       ret = Close(fd)
       return if {
             ret == 0 => :none
@@ -62,7 +64,7 @@ fun StdClose (@ctx Context.&, fd s32) :none or IoError {
       }
 }
 
-fun StdRead (@ctx Context.&, fd s32, buf u8.&mut, count usize) usize or IoError {
+fun StdRead (@impl Impl.&, fd s32, buf u8.&mut, count usize) Result[usize, IoErrorReason] {
       n = Read(fd, buf as u8.&, count)
       return if {
             n < 0 => ErrnoToError()
@@ -70,7 +72,7 @@ fun StdRead (@ctx Context.&, fd s32, buf u8.&mut, count usize) usize or IoError 
       }
 }
 
-fun StdWrite (@ctx Context.&, fd s32, buf u8.&, count usize) usize or IoError {
+fun StdWrite (@impl Impl.&, fd s32, buf u8.&, count usize) Result[usize, IoErrorReason] {
       n = Write(fd, buf, count)
       return if {
             n < 0 => ErrnoToError()
@@ -78,7 +80,7 @@ fun StdWrite (@ctx Context.&, fd s32, buf u8.&, count usize) usize or IoError {
       }
 }
 
-fun StdSeek (@ctx Context.&, fd s32, offset s64, whence SeekWhence) u64 or IoError {
+fun StdSeek (@impl Impl.&, fd s32, offset s64, whence SeekWhence) Result[u64, IoErrorReason] {
       w = match whence {
             :start => 0
             :current => 1
@@ -91,22 +93,22 @@ fun StdSeek (@ctx Context.&, fd s32, offset s64, whence SeekWhence) u64 or IoErr
       }
 }
 
-pub fun OpenFile (@ctx Context.&, path String, mode OpenMode) File or IoError {
-      return match @ctx.*.open(path, mode) using res {
+pub fun OpenFile (@impl Impl.&, path String, mode OpenMode) Result[File, IoErrorReason] {
+      return match @impl.*.open(path, mode) using res {
             IoError => res
             else => .{ fd = res }
       }
 }
 
-pub fun CloseFile (@ctx Context.&, file File) :none or IoError { @ctx.*.close(file.fd) }
+pub fun CloseFile (@impl Impl.&, file File) Result[:none, IoErrorReason] { @impl.*.close(file.fd) }
 
-pub fun ReadBytes (@ctx Context.&, file File, buf u8.&mut, count usize) usize or IoError { @ctx.*.read(file.fd, buf, count) }
+pub fun ReadBytes (@impl Impl.&, file File, buf u8.&mut, count usize) Result[usize, IoErrorReason] { @impl.*.read(file.fd, buf, count) }
 
-pub fun WriteBytes (@ctx Context.&, file File, buf u8.&, count usize) usize or IoError { @ctx.*.write(file.fd, buf, count) }
+pub fun WriteBytes (@impl Impl.&, file File, buf u8.&, count usize) Result[usize, IoErrorReason] { @impl.*.write(file.fd, buf, count) }
 
-pub fun SeekFile (@ctx Context.&, file File, offset s64, whence SeekWhence) u64 or IoError { @ctx.*.seek(file.fd, offset, whence) }
+pub fun SeekFile (@impl Impl.&, file File, offset s64, whence SeekWhence) Result[u64, IoErrorReason] { @impl.*.seek(file.fd, offset, whence) }
 
-pub fun WriteAll (@ctx Context.&, file File, data String) :none or IoError {
+pub fun WriteAll (@impl Impl.&, file File, data String) Result[:none, IoErrorReason] {
       mut remaining = data.len
       mut curr_ptr = data.ptr
       while remaining > 0 {
@@ -123,7 +125,7 @@ pub fun WriteAll (@ctx Context.&, file File, data String) :none or IoError {
       return :none
 }
 
-pub fun ReadAll (@ctx Context.&, file File) String or IoError or :error {
+pub fun ReadAll (@impl Impl.&, file File) Result[String, IoErrorReason] {
       size = match SeekFile(file, 0 as s64, :end) using res {
             IoError => return res
             else => res
@@ -134,7 +136,7 @@ pub fun ReadAll (@ctx Context.&, file File) String or IoError or :error {
       }
       u_size = size as usize
       buf = match HeapAlloc(u_size) using res {
-            :error => return res
+            Error[:none] => return :error
             else => res
       }
       mut total_read = 0 as usize
@@ -156,7 +158,7 @@ pub fun ReadAll (@ctx Context.&, file File) String or IoError or :error {
       return .{ ptr = buf as u8.&, len = total_read }
 }
 
-pub fun ReadFile (@ctx Context.&, path String) String or IoError or :error {
+pub fun ReadFile (@impl Impl.&, path String) Result[String, IoErrorReason] {
       file = match OpenFile(path, :read) using res {
             IoError => return res
             else => res
@@ -172,7 +174,7 @@ pub fun ReadFile (@ctx Context.&, path String) String or IoError or :error {
       }
 }
 
-pub fun WriteFile (@ctx Context.&, path String, data String) :none or IoError {
+pub fun WriteFile (@impl Impl.&, path String, data String) Result[:none, IoErrorReason] {
       file = match OpenFile(path, :write) using res {
             IoError => return res
             else => res
@@ -185,7 +187,7 @@ pub fun WriteFile (@ctx Context.&, path String, data String) :none or IoError {
       }
 }
 
-pub fun AppendToFile (@ctx Context.&, path String, data String) :none or IoError {
+pub fun AppendToFile (@impl Impl.&, path String, data String) Result[:none, IoErrorReason] {
       file = match OpenFile(path, :append) using res {
             IoError => return res
             else => res
@@ -198,9 +200,9 @@ pub fun AppendToFile (@ctx Context.&, path String, data String) :none or IoError
       }
 }
 
-pub fun CopyStream (@ctx Context.&, src File, dst File, chunk_size usize) :none or IoError or :error {
+pub fun CopyStream (@impl Impl.&, src File, dst File, chunk_size usize) Result[:none, IoErrorReason] {
       buf = match HeapAlloc(chunk_size) using res {
-            :error => return res
+            Error[:none] => return :error
             else => res
       }
       defer HeapDealloc(buf)
@@ -220,9 +222,9 @@ pub fun CopyStream (@ctx Context.&, src File, dst File, chunk_size usize) :none 
       return :none
 }
 
-pub fun StreamFile (@ctx Context.&, file File, chunk_size usize, callback fun(String) :none) :none or IoError or :error {
+pub fun StreamFile (@impl Impl.&, file File, chunk_size usize, callback fun(String) :none) Result[:none, IoErrorReason] {
       buf = match HeapAlloc(chunk_size) using res {
-            :error => return res
+            Error[:none] => return :error
             else => res
       }
       defer HeapDealloc(buf)

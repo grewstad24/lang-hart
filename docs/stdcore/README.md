@@ -1,107 +1,99 @@
 # `std/core` Reference
 
-`std/core` is part of Hart's language semantics. Its items are globally accessible via `std::...`, and `use std::*` brings all public `std` types, `default_context`, error handling, printing, logging, heap allocation, vectors, boolean gates, math, and file I/O into scope (along with direct submodule `libc`).
+`std/core` is part of Hart's language semantics. Its items are globally accessible via `std::...`, and `use std::*` brings all public `std` types, constants, error handling, printing, logging, heap allocation, vectors, boolean gates, math, and file I/O into scope (along with direct submodule `libc`).
 
 ## Core Types
 
 ### Primitives & Numeric Unions
-- `String`: `Slice<u8>`
-- `SignedInteger`: `s16 | s32 | s64 | ssize`
-- `UnsignedInteger`: `u8 | u16 | u32 | u64 | usize`
-- `Integer`: `SignedInteger | UnsignedInteger`
-- `Bool`: `:true | :false`
+- `String`: `{ ptr u8.&, len usize }`
+- `SignedInteger`: `s8 or s16 or s32 or s64 or ssize`
+- `UnsignedInteger`: `u8 or u16 or u32 or u64 or usize`
+- `Integer`: `SignedInteger or UnsignedInteger`
+- `Bool`: `:true or :false`
 
-### Containers & Dynamic Representation
-- `Slice<T>`: `{ ptr: *T, len: usize }`
-- `Vec<T>`: `{ items: Slice<T>, cap: usize }`
-- `Record<T>`: `{ len: usize, key: String.&, val: T.& }.&` (target of struct-to-record coercion)
-- `UnvoidGeneric`: `Integer | String | Bool | Record<Generic> | Slice<Generic> | Generic.&`
-- `Generic`: `UnvoidGeneric | Error | :none`
+### Containers
+- `Slice[T]`: `{ ptr T.&, len usize }`
+- `Vec[T]`: `{ data T.&mut, len usize, cap usize }`
+
+### Compile-Time Reflection (`TypeInfo`)
+- `FieldInfo`: `{ name String, offset usize, info TypeInfo.& }`
+- `TypeInfo`: Union of `(:int, IntInfo)`, `(:symbol, SymbolInfo)`, `(:string, StringInfo)`, `(:bool, BoolInfo)`, `(:pointer, PointerInfo)`, `(:array, ArrayInfo)`, `(:struct, StructInfo)`, `(:tuple, TupleInfo)`, `(:union, UnionInfo)`, `(:opaque, OpaqueInfo)`, `(:never, NeverInfo)`, and `(:fun, FunInfo)`. Obtained at compile time via `TypeInfo![T]()`.
 
 ### Errors
-- `ErrorWithReason<T>`: `(:error, T)`
-- `Error`: `ErrorWithReason<String | Record<Generic>> | :error`
-- `IoError`: Union of `(:error, <reason>)` where `<reason>` is one of `:permission_denied`, `:not_found`, `:interrupted`, `:io_error`, `:bad_fd`, `:would_block`, `:out_of_memory`, `:access_denied`, `:already_exists`, `:not_a_directory`, `:is_a_directory`, `:invalid_argument`, `:no_space`, `:broken_pipe`, `:unknown`.
+- `ErrorWithReason[T]`: `(:error, T)`
+- `Error[E]`: `ErrorWithReason[E] or :error`
+- `Result[T, E]`: `T or Error[E]`
+- `IoErrorReason`: Union of `:permission_denied`, `:not_found`, `:interrupted`, `:io_error`, `:bad_fd`, `:would_block`, `:out_of_memory`, `:access_denied`, `:already_exists`, `:not_a_directory`, `:is_a_directory`, `:invalid_argument`, `:no_space`, `:broken_pipe`, `:unknown`.
+- `IoError`: `Error[IoErrorReason]` (`(:error, IoErrorReason) or :error`).
 
-### Context & I/O Types
-- `LogLevel`: `{ info: Bool, warn: Bool, error: Bool }`
-- `OpenMode`: `:read | :write | :append | :read_write`
-- `SeekWhence`: `:start | :current | :end`
-- `File`: `{ fd: s32 }`
-- `Context`: Capability struct holding `logger`, `log_level`, `heap_alloc`, `heap_realloc`, `heap_dealloc`, `printer`, `panic`, `open`, `close`, `read`, `write`, and `seek`.
-- `default_context`: `const` `Context` wired to `stdLogger`, `stdHeapAlloc`, `stdHeapRealloc`, `stdHeapDealloc`, `stdPrinter`, `stdPanic`, `stdOpen`, `stdClose`, `stdRead`, `stdWrite`, `stdSeek`, with all `log_level` flags set to `:true`.
+### Impl & I/O Types
+- `SourceLocation`: `{ line u64, file String }`
+- `ToStringCfg`: `{ oneline Bool, colored Bool }` (`default_to_string_cfg` has `oneline = :false`, `colored = :true`)
+- `OpenMode`: `:read or :write or :append or :read_write`
+- `SeekWhence`: `:start or :current or :end`
+- `File`: `{ fd s32 }`
+- `Impl`: Capability struct holding `logger`, `heap_alloc`, `heap_realloc`, `heap_dealloc`, `to_string`, `panic`, `open`, `close`, `read`, `write`, and `seek`.
+- `default_impl`: `const` `Impl` wired to `StdLogger`, `StdHeapAlloc`, `StdHeapRealloc`, `StdHeapDealloc`, `StdToString`, `StdPanic`, `StdOpen`, `StdClose`, `StdRead`, `StdWrite`, `StdSeek`.
 
 ## Error Handling (`std/core/error`)
 
-- `panic(reason)` (`def`): Calls `@ctx.panic(@ctx.&, reason)` (default `stdPanic` logs the reason unless `:none` and calls `abort()`).
-- `must(val)` (`def`): Unwraps `val`; if `:error` calls `panic(:none)`, if `ErrorWithReason<Generic>` calls `panic(err_tuple.1)`, otherwise returns `val`.
+- `Panic(@impl Impl.&, @src SourceLocation, reason String)` -> `never`: Calls `@impl.*.panic(reason)` (default `StdPanic` logs `reason` and calls `Abort()`).
+- `Must[T, E](@impl Impl.&, @src SourceLocation, val Result[T, E])` -> `T`: Unwraps `val`; if `Error[E]` calls `Panic("must failed")`, otherwise returns `val`.
+- `Discard[T](val T)` -> `:none`: Explicitly discards a value (including fallible values).
 
-## Printing & Pretty-Printing (`std/core/print`, `std/core/pretty`)
+## Pretty-Printing & Formatting (`std/core/pretty`)
 
-- `Printable`: `String | Integer | :nl | :t | (:soft_tab, UnsignedInteger) | Bool | Slice<Printable>`
-- `print(x: Printable)` (`def` -> `:none | IoError`): Formats and prints `x` to stdout.
-- `println(x: Printable)` (`def` -> `:none | IoError`): Prints `x` followed by `:nl`.
-- `pprint(item)` (`def`): Calls `@ctx.printer(@ctx.&, item)`.
-  - `stdPrinter`: Colorized human-readable printer for `Generic` values (bools, integers, strings, nested arrays, records, pointers, errors, `:none`).
-  - `debugPrinter`: Hart-syntax printer (e.g. `:true`, `"hello"`, `{ ... }`, `[ ... ]`).
+- `StdToString(@impl Impl.&, data opaque.&, info TypeInfo.&, cfg ToStringCfg)` -> `Result[String, :none]`: Default compile-time reflection-powered formatter using `TypeInfo` and heap-allocated `String` buffers.
+- `ToString[T](@impl Impl.&, item T, cfg ToStringCfg)` -> `Result[String, :none]`: Top-level wrapper delegating to `@impl.*.to_string(item.& as opaque.&, TypeInfo![T]().&, cfg)`. Supports integers, symbols, strings, bools, pointers, arrays, structs, tuples, and unions; respects `cfg.oneline` and `cfg.colored`.
 
 ## Logging (`std/core/log`)
 
-- `log(item)` (`def` -> `:none`): Best-effort logs `item` at `:info` level with `@caller_line_number` and `@caller_file_name`.
-- `logWarn(item)` (`def` -> `:none`): Best-effort logs `item` at `:warn` level.
-- `logError(item)` (`def` -> `:none`): Best-effort logs `item` at `:error` level.
-- `logWithLineAndFile(level, line, file, item)` (`def` -> `:none`): Dispatches to `@ctx.logger(@ctx.&, level, @ctx.log_level, line, file, item)`.
+- `Log(@impl Impl.&, @src SourceLocation, item String)` -> `:none`: Logs `item` at `:log_info` level via `@impl.*.logger`.
+- `LogWarn(@impl Impl.&, @src SourceLocation, item String)` -> `:none`: Logs `item` at `:log_warn` level.
+- `LogError(@impl Impl.&, @src SourceLocation, item String)` -> `:none`: Logs `item` at `:log_error` level.
 
-## Memory & Collections (`std/core/memory`, `std/core/misc`)
+## Memory & Pointer Helpers (`std/core/memory`, `std/core/misc`)
 
-- `heapAlloc(size)` (`def`): Calls `@ctx.heap_alloc(@ctx.&mut, size as usize)` -> `*mut opaque | :error`.
-- `heapRealloc(ptr, new_size)` (`def`): Calls `@ctx.heap_realloc(@ctx.&mut, ptr, new_size as usize)` -> `*mut opaque | :error`.
-- `heapDealloc(ptr)` (`def`): Calls `@ctx.heap_dealloc(@ctx.&mut, ptr)` -> `:none`.
-- `heapNew(x)` (`def`): Heap-allocates `SizeOf!(x)`, copies `x` into it, and returns `*mut T | :error`.
-- `vecEmpty()` (`def`): Returns an empty `Vec`.
-- `vecInit(s)` (`def`): Heap-allocates and copies elements from slice/array `s` into `items` (`Slice<T>`) with `cap: s.len` (returns `Vec<T> | :error`).
-- `nulTerminate(s: String)` (`def` -> `*mut u8 | :error`): Heap-allocates `s.len + 1` bytes, copies `s`, and appends `0 as u8`.
-- `ptrAdd(ptr, count)` / `ptrSub(ptr, count)` (`def`): Element-scaled pointer arithmetic (`count * SizeOf!(ptr.*)`), preserving `ptr`'s type.
-- `ptrAddBytes(ptr, bytes)` / `ptrSubBytes(ptr, bytes)` (`def`): Byte-offset pointer arithmetic, preserving `ptr`'s type.
-- `ptrDiffBytes(a, b)` (`def` -> `usize`): Byte distance `(a as usize) - (b as usize)`.
-- `fill(slice, val)` (`def`): Overwrites every element of `slice` (`Slice<T>`) with `val`.
-## Boolean Gates & Operations (`std/core/misc`)
+- `HeapAlloc(@impl Impl.&, size usize)` -> `Result[opaque.&mut, :none]`
+- `HeapRealloc(@impl Impl.&, ptr opaque.&, new_size usize)` -> `Result[opaque.&mut, :none]`
+- `HeapDealloc(@impl Impl.&, ptr opaque.&)` -> `:none`
+- `HeapNew[T](@impl Impl.&, val T)` -> `Result[T.&mut, :none]`: Heap-allocates `SizeOf!(val)`, copies `val` into it, and returns `T.&mut`.
+- `EmptyVec[T]()` -> `Vec[T]`: Returns an empty `Vec[T]` (`len = 0`, `cap = 0`).
+- `NulTerminate(@impl Impl.&, s String)` -> `Result[u8.&, :none]`: Heap-allocates `s.len + 1` bytes, copies `s`, and appends `0`.
+- `PtrAdd(ptr opaque.&, count usize, element_size usize)` / `PtrSub(ptr opaque.&, count usize, element_size usize)` -> `opaque.&`
+- `PtrAddBytes(ptr opaque.&, bytes usize)` / `PtrSubBytes(ptr opaque.&, bytes usize)` -> `opaque.&`
+- `PtrDiffBytes(a opaque.&, b opaque.&)` -> `usize`
 
-- `not(b: Bool) -> Bool` (`def`): Logical NOT.
-- `and(a: Bool, b: Bool) -> Bool` (`def`): Logical AND.
-- `or(a: Bool, b: Bool) -> Bool` (`def`): Logical OR.
-- `xor(a: Bool, b: Bool) -> Bool` (`def`): Logical XOR.
-- `nand(a: Bool, b: Bool) -> Bool` (`def`): Logical NAND.
-- `nor(a: Bool, b: Bool) -> Bool` (`def`): Logical NOR.
-- `xnor(a: Bool, b: Bool) -> Bool` (`def`): Logical XNOR.
-- `implies(a: Bool, b: Bool) -> Bool` (`def`): Logical implication (`or(not(a), b)`).
-- `all(slice)` (`def`): Returns `:true` if every `Bool` element in `slice` is `:true`.
-- `any(slice)` (`def`): Returns `:true` if any `Bool` element in `slice` is `:true`.
+## Boolean Gates (`std/core/math`)
+
+- `Not(b Bool)` -> `Bool`
+- `And(a Bool, b Bool)` / `Or(a Bool, b Bool)` / `Xor(a Bool, b Bool)` -> `Bool`
+- `Nand(a Bool, b Bool)` / `Nor(a Bool, b Bool)` / `Xnor(a Bool, b Bool)` / `Implies(a Bool, b Bool)` -> `Bool`
+- `All(slice Slice[Bool])` / `Any(slice Slice[Bool])` -> `Bool`
 
 ## Math (`std/core/math`)
 
-- `add(a, b)`, `sub(a, b)`, `mul(a, b)`, `div(a, b)` (`def`): Polymorphic arithmetic helpers.
-- `min(a, b)`, `max(a, b)`, `abs(x)`, `clamp(x, lo, hi)` (`def`): Polymorphic comparison/clamping helpers.
+- `Add(a s64, b s64)`, `Sub(a s64, b s64)`, `Mul(a s64, b s64)`, `Div(a s64, b s64)` -> `s64`
+- `Min(a s64, b s64)`, `Max(a s64, b s64)`, `Abs(value s64)`, `Clamp(value s64, low s64, high s64)` -> `s64`
 
 ## File & Stream I/O (`std/core/io`)
 
-- Constants: `stdin` (`{ fd: 0 }`), `stdout` (`{ fd: 1 }`), `stderr` (`{ fd: 2 }`), `default_buffer_size` (`8192 as usize`).
-- Low-level `def` wrappers (dispatching through `@ctx`):
-  - `openFile(path, mode)` -> `File | IoError`
-  - `closeFile(file)` -> `:none | IoError`
-  - `readBytes(file, buf, count)` -> `usize | IoError`
-  - `writeBytes(file, buf, count)` -> `usize | IoError`
-  - `seekFile(file, offset, whence)` -> `u64 | IoError`
-- High-level `def` helpers:
-  - `writeAll(file, data)` -> `:none | IoError`
-  - `readAll(file)` -> `String | IoError` (seeks to end/start, heap-allocates `size + 1` bytes, null-terminates)
-  - `readFile(path)` -> `String | IoError`
-  - `writeFile(path, data)` -> `:none | IoError`
-  - `appendToFile(path, data)` -> `:none | IoError`
-  - `copyStream(src, dst, chunk_size)` -> `:none | IoError`
-  - `streamFile(file, chunk_size, callback)` -> `:none | IoError`
+- Constants: `stdin` (`{ fd = 0 }`), `stdout` (`{ fd = 1 }`), `stderr` (`{ fd = 2 }`), `default_buffer_size` (`8192 as usize`).
+- Low-level wrappers (dispatching through `@impl`):
+  - `OpenFile(@impl Impl.&, path String, mode OpenMode)` -> `Result[File, IoErrorReason]`
+  - `CloseFile(@impl Impl.&, file File)` -> `Result[:none, IoErrorReason]`
+  - `ReadBytes(@impl Impl.&, file File, buf u8.&mut, count usize)` -> `Result[usize, IoErrorReason]`
+  - `WriteBytes(@impl Impl.&, file File, buf u8.&, count usize)` -> `Result[usize, IoErrorReason]`
+  - `SeekFile(@impl Impl.&, file File, offset s64, whence SeekWhence)` -> `Result[u64, IoErrorReason]`
+- High-level helpers:
+  - `WriteAll(@impl Impl.&, file File, data String)` -> `Result[:none, IoErrorReason]`
+  - `ReadAll(@impl Impl.&, file File)` -> `Result[String, IoErrorReason]`
+  - `ReadFile(@impl Impl.&, path String)` -> `Result[String, IoErrorReason]`
+  - `WriteFile(@impl Impl.&, path String, data String)` -> `Result[:none, IoErrorReason]`
+  - `AppendToFile(@impl Impl.&, path String, data String)` -> `Result[:none, IoErrorReason]`
+  - `CopyStream(@impl Impl.&, src File, dst File, chunk_size usize)` -> `Result[:none, IoErrorReason]`
+  - `StreamFile(@impl Impl.&, file File, chunk_size usize, callback fun(String) :none)` -> `Result[:none, IoErrorReason]`
 
 ## Tests
 
-- [ok_stdcore](tests/ok_stdcore/main.hart) — End-to-end test of `default_context`, `print`/`println` (`s8`..`u64`), `pprint` (`stdPrinter` & `debugPrinter` on `Record<Generic>`, `Slice`, `Error`, `:none`, `*Generic`), `log`/`logWarn`/`logError`/`logWithLineAndFile`, `math` (`abs`, `min`, `max`, `add`, `sub`, `mul`, `div`, `clamp`), `heapAlloc`/`heapRealloc`/`heapNew`/`heapDealloc`, `vecInit(:none)`/`vecInit([...])`, `fill`, all boolean gates (`not`, `and`, `or`, `xor`, `nand`, `nor`, `xnor`, `implies`, `all`, `any`), `must`, file I/O (`openFile`, `readFile`, `writeFile`, `appendToFile`, `seekFile`, `readBytes`, `closeFile`), `stdin`/`stdout`/`stderr`, and `default_buffer_size`.
-- **Known compiler limitations in `std/core`**: `(:soft_tab, UnsignedInteger)` in `Printable` (tuple-with-union promotion across modules) currently fails compilation when called.
+- [ok_stdcore](tests/ok_stdcore/main.hart) — End-to-end test of `default_impl`, `ToString`, `Log`/`LogWarn`/`LogError`, `math`, `HeapAlloc`/`HeapRealloc`/`HeapNew`/`HeapDealloc`, `EmptyVec`, boolean gates, `Must`, and file I/O.

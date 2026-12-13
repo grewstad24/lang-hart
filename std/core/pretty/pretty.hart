@@ -7,18 +7,123 @@ const pretty_sym String  "\u{1B}[36m"
 const pretty_dim String  "\u{1B}[90m"
 const pretty_key String  "\u{1B}[34m"
 
-fun PrintColor (@ctx Context.&, color String, text String) IoError or :none {
-      match PrintRaw(color) using err { IoError => return err else => :none }
-      match PrintRaw(text) using err { IoError => return err else => :none }
-      return PrintRaw(pretty_reset)
+type StringBuf {
+      ptr u8.&mut
+      len usize
+      cap usize
+}
+
+fun BufNew (@impl Impl.&) Result[StringBuf, :none] {
+      init_cap = 64 as usize
+      raw = match HeapAlloc(init_cap) using res {
+            Error[:none] => return :error
+            else => res
+      }
+      return .{
+            ptr = raw as u8.&mut
+            len = 0 as usize
+            cap = init_cap
+      }
+}
+
+fun BufEnsure (@impl Impl.&, buf StringBuf.&mut, extra usize) Result[:none, :none] {
+      needed = buf.*.len + extra
+      if {
+            needed <= buf.*.cap => return :none
+            else => :none
+      }
+      mut new_cap = buf.*.cap
+      while new_cap < needed {
+            new_cap *= 2 as usize
+      }
+      raw = match HeapRealloc(buf.*.ptr as opaque.&, new_cap) using res {
+            Error[:none] => return :error
+            else => res
+      }
+      buf.*.ptr = raw as u8.&mut
+      buf.*.cap = new_cap
+      return :none
+}
+
+fun BufPushStr (@impl Impl.&, buf StringBuf.&mut, s String) Result[:none, :none] {
+      if {
+            s.len == (0 as usize) => return :none
+            else => :none
+      }
+      match BufEnsure(buf, s.len) using err {
+            Error[:none] => return :error
+            else => :none
+      }
+      base = buf.*.ptr as usize
+      repeat s.len using i {
+            dst = (base + buf.*.len + i) as u8.&mut
+            src = ((s.ptr as usize) + i) as u8.&
+            dst.* = src.*
+      }
+      buf.*.len += s.len
+      return :none
+}
+
+fun BufPushNewline (@impl Impl.&, buf StringBuf.&mut) Result[:none, :none] {
+      return BufPushStr(buf, "\n")
+}
+
+fun BufPushU64 (@impl Impl.&, buf StringBuf.&mut, value u64) Result[:none, :none] {
+      if {
+            value == (0 as u64) => return BufPushStr(buf, "0")
+            else => :none
+      }
+      mut tmp = [0 as u8, 0 as u8, 0 as u8, 0 as u8, 0 as u8, 0 as u8, 0 as u8, 0 as u8, 0 as u8, 0 as u8, 0 as u8, 0 as u8, 0 as u8, 0 as u8, 0 as u8, 0 as u8, 0 as u8, 0 as u8, 0 as u8, 0 as u8, 0 as u8, 0 as u8, 0 as u8, 0 as u8]
+      mut idx = 24 as usize
+      mut v = value
+      while v > (0 as u64) {
+            idx -= 1 as usize
+            digit = (v % (10 as u64)) as u8
+            (((tmp.&mut as usize) + idx) as u8.&mut).* = (48 as u8) + digit
+            v = v / (10 as u64)
+      }
+      return BufPushStr(buf, .{ ptr = ((tmp.& as usize) + idx) as u8.&, len = (24 as usize) - idx })
+}
+
+fun BufPushS64 (@impl Impl.&, buf StringBuf.&mut, value s64) Result[:none, :none] {
+      if {
+            value < 0 => {
+                  match BufPushStr(buf, "-") using err {
+                        Error[:none] => return :error
+                        else => :none
+                  }
+                  if {
+                        value == -9223372036854775808 => return BufPushStr(buf, "9223372036854775808")
+                        else => return BufPushU64(buf, (0 - value) as u64)
+                  }
+            }
+            else => return BufPushU64(buf, value as u64)
+      }
+}
+
+fun BufPushS32 (@impl Impl.&, buf StringBuf.&mut, value s32) Result[:none, :none] { return BufPushS64(buf, value as s64) }
+fun BufPushU32 (@impl Impl.&, buf StringBuf.&mut, value u32) Result[:none, :none] { return BufPushU64(buf, value as u64) }
+fun BufPushS8 (@impl Impl.&, buf StringBuf.&mut, value s8) Result[:none, :none] { return BufPushS64(buf, value as s64) }
+fun BufPushU8 (@impl Impl.&, buf StringBuf.&mut, value u8) Result[:none, :none] { return BufPushU64(buf, value as u64) }
+fun BufPushS16 (@impl Impl.&, buf StringBuf.&mut, value s16) Result[:none, :none] { return BufPushS64(buf, value as s64) }
+fun BufPushU16 (@impl Impl.&, buf StringBuf.&mut, value u16) Result[:none, :none] { return BufPushU64(buf, value as u64) }
+
+fun BufPushColor (@impl Impl.&, buf StringBuf.&mut, color String, text String, colored Bool) Result[:none, :none] {
+      if {
+            colored == :false => return BufPushStr(buf, text)
+            else => :none
+      }
+      match BufPushStr(buf, color) using err { Error[:none] => return :error else => :none }
+      match BufPushStr(buf, text) using err { Error[:none] => return :error else => :none }
+      return BufPushStr(buf, pretty_reset)
 }
 
 fun PrettyRead [T] (data opaque.&) T {
       return (data as T.&).*
 }
 
-fun PrintUsize (@ctx Context.&, n usize) IoError or :none {
-      return PrintU64(n as u64)
+fun BufPushUsize (@impl Impl.&, buf StringBuf.&mut, n usize) Result[:none, :none] {
+      return BufPushU64(buf, n as u64)
 }
 
 fun TypeInfoSize (info TypeInfo.&) usize {
@@ -38,170 +143,194 @@ fun TypeInfoSize (info TypeInfo.&) usize {
       }
 }
 
-fun PrintIndent (@ctx Context.&, indent usize) IoError or :none {
+fun BufPushIndent (@impl Impl.&, buf StringBuf.&mut, indent usize) Result[:none, :none] {
       repeat indent {
-            match PrintRaw("  ") using err { IoError => return err else => :none }
+            match BufPushStr(buf, "  ") using err { Error[:none] => return :error else => :none }
       }
       return :none
 }
 
-fun PrintWithInfo (@ctx Context.&, data opaque.&, info TypeInfo.&, indent usize, cfg PrintCfg) IoError or :none {
+fun ToStringWithInfo (@impl Impl.&, buf StringBuf.&mut, data opaque.&, info TypeInfo.&, indent usize, cfg ToStringCfg) Result[:none, :none] {
       return match info.* using ti {
             (:int, IntInfo) => {
                   ii = ti.1
-                  match PrintRaw(pretty_num) using err { IoError => return err else => :none }
+                  if {
+                        cfg.colored == :true => match BufPushStr(buf, pretty_num) using err { Error[:none] => return :error else => :none }
+                        else => :none
+                  }
                   res = if {
                         ii.is_signed == :true => if {
-                              ii.size == (1 as usize) => PrintS8(PrettyRead[s8](data))
-                              ii.size == (2 as usize) => PrintS16(PrettyRead[s16](data))
-                              ii.size == (4 as usize) => PrintS32(PrettyRead[s32](data))
-                              else => PrintS64(PrettyRead[s64](data))
+                              ii.size == (1 as usize) => BufPushS8(buf, PrettyRead[s8](data))
+                              ii.size == (2 as usize) => BufPushS16(buf, PrettyRead[s16](data))
+                              ii.size == (4 as usize) => BufPushS32(buf, PrettyRead[s32](data))
+                              else => BufPushS64(buf, PrettyRead[s64](data))
                         }
                         else => if {
-                              ii.size == (1 as usize) => PrintU8(PrettyRead[u8](data))
-                              ii.size == (2 as usize) => PrintU16(PrettyRead[u16](data))
-                              ii.size == (4 as usize) => PrintU32(PrettyRead[u32](data))
-                              else => PrintU64(PrettyRead[u64](data))
+                              ii.size == (1 as usize) => BufPushU8(buf, PrettyRead[u8](data))
+                              ii.size == (2 as usize) => BufPushU16(buf, PrettyRead[u16](data))
+                              ii.size == (4 as usize) => BufPushU32(buf, PrettyRead[u32](data))
+                              else => BufPushU64(buf, PrettyRead[u64](data))
                         }
                   }
-                  match res using err { IoError => return err else => :none }
-                  return PrintRaw(pretty_reset)
+                  match res using err { Error[:none] => return :error else => :none }
+                  return if {
+                        cfg.colored == :true => BufPushStr(buf, pretty_reset)
+                        else => :none
+                  }
             }
             (:bool, BoolInfo) => match PrettyRead[Bool](data) {
-                  :true => PrintColor(pretty_sym, ":true")
-                  :false => PrintColor(pretty_sym, ":false")
+                  :true => BufPushColor(buf, pretty_sym, ":true", cfg.colored)
+                  :false => BufPushColor(buf, pretty_sym, ":false", cfg.colored)
             }
             (:string, StringInfo) => {
-                  match PrintRaw(pretty_str) using err { IoError => return err else => :none }
-                  match PrintRaw("\"") using err { IoError => return err else => :none }
-                  match PrintRaw(PrettyRead[String](data)) using err { IoError => return err else => :none }
-                  match PrintRaw("\"") using err { IoError => return err else => :none }
-                  return PrintRaw(pretty_reset)
+                  if {
+                        cfg.colored == :true => match BufPushStr(buf, pretty_str) using err { Error[:none] => return :error else => :none }
+                        else => :none
+                  }
+                  match BufPushStr(buf, "\"") using err { Error[:none] => return :error else => :none }
+                  match BufPushStr(buf, PrettyRead[String](data)) using err { Error[:none] => return :error else => :none }
+                  match BufPushStr(buf, "\"") using err { Error[:none] => return :error else => :none }
+                  return if {
+                        cfg.colored == :true => BufPushStr(buf, pretty_reset)
+                        else => :none
+                  }
             }
             (:symbol, SymbolInfo) => {
                   si = ti.1
-                  match PrintRaw(pretty_sym) using err { IoError => return err else => :none }
-                  match PrintRaw(":") using err { IoError => return err else => :none }
-                  match PrintRaw(si.name) using err { IoError => return err else => :none }
-                  return PrintRaw(pretty_reset)
+                  if {
+                        cfg.colored == :true => match BufPushStr(buf, pretty_sym) using err { Error[:none] => return :error else => :none }
+                        else => :none
+                  }
+                  match BufPushStr(buf, ":") using err { Error[:none] => return :error else => :none }
+                  match BufPushStr(buf, si.name) using err { Error[:none] => return :error else => :none }
+                  return if {
+                        cfg.colored == :true => BufPushStr(buf, pretty_reset)
+                        else => :none
+                  }
             }
             (:pointer, PointerInfo) => {
-                  match PrintRaw(pretty_dim) using err { IoError => return err else => :none }
-                  match PrintUsize((PrettyRead[opaque.&](data)) as usize) using err { IoError => return err else => :none }
-                  match PrintRaw(".&") using err { IoError => return err else => :none }
-                  return PrintRaw(pretty_reset)
+                  if {
+                        cfg.colored == :true => match BufPushStr(buf, pretty_dim) using err { Error[:none] => return :error else => :none }
+                        else => :none
+                  }
+                  match BufPushUsize(buf, (PrettyRead[opaque.&](data)) as usize) using err { Error[:none] => return :error else => :none }
+                  match BufPushStr(buf, ".&") using err { Error[:none] => return :error else => :none }
+                  return if {
+                        cfg.colored == :true => BufPushStr(buf, pretty_reset)
+                        else => :none
+                  }
             }
             (:array, ArrayInfo) => {
                   ai = ti.1
                   if {
-                        ai.len == (0 as usize) => return PrintRaw("[]")
+                        ai.len == (0 as usize) => return BufPushStr(buf, "[]")
                         else => :none
                   }
                   open = if { cfg.oneline == :true => "[" else => "[\n" }
-                  match PrintRaw(open) using err { IoError => return err else => :none }
+                  match BufPushStr(buf, open) using err { Error[:none] => return :error else => :none }
                   elem_info = ai.element
                   elem_size = TypeInfoSize(elem_info)
                   next_indent = indent + (1 as usize)
                   repeat ai.len using i {
                         if {
                               i > (0 as usize) => if {
-                                    cfg.oneline == :true => match PrintRaw(", ") using err { IoError => return err else => :none }
-                                    else => match PrintNewline() using err { IoError => return err else => :none }
+                                    cfg.oneline == :true => match BufPushStr(buf, ", ") using err { Error[:none] => return :error else => :none }
+                                    else => match BufPushNewline(buf) using err { Error[:none] => return :error else => :none }
                               }
                               else => :none
                         }
                         if {
-                              cfg.oneline == :false => match PrintIndent(next_indent) using err { IoError => return err else => :none }
+                              cfg.oneline == :false => match BufPushIndent(buf, next_indent) using err { Error[:none] => return :error else => :none }
                               else => :none
                         }
                         elem_ptr = PtrAdd(data, i, elem_size)
-                        match PrintWithInfo(elem_ptr, elem_info, next_indent, cfg) using err { IoError => return err else => :none }
+                        match ToStringWithInfo(buf, elem_ptr, elem_info, next_indent, cfg) using err { Error[:none] => return :error else => :none }
                   }
                   if {
                         cfg.oneline == :false => {
-                              match PrintNewline() using err { IoError => return err else => :none }
-                              match PrintIndent(indent) using err { IoError => return err else => :none }
+                              match BufPushNewline(buf) using err { Error[:none] => return :error else => :none }
+                              match BufPushIndent(buf, indent) using err { Error[:none] => return :error else => :none }
                         }
                         else => :none
                   }
-                  return PrintRaw("]")
+                  return BufPushStr(buf, "]")
             }
             (:struct, StructInfo) => {
                   si = ti.1
                   if {
-                        si.field_count == (0 as usize) => return PrintRaw(".{}")
+                        si.field_count == (0 as usize) => return BufPushStr(buf, ".{}")
                         else => :none
                   }
                   open = if { cfg.oneline == :true => ".{ " else => ".{\n" }
-                  match PrintRaw(open) using err { IoError => return err else => :none }
+                  match BufPushStr(buf, open) using err { Error[:none] => return :error else => :none }
                   field_size = SizeOf!(si.fields.*)
                   next_indent = indent + (1 as usize)
                   repeat si.field_count using i {
                         if {
                               i > (0 as usize) => if {
-                                    cfg.oneline == :true => match PrintRaw(", ") using err { IoError => return err else => :none }
-                                    else => match PrintNewline() using err { IoError => return err else => :none }
+                                    cfg.oneline == :true => match BufPushStr(buf, ", ") using err { Error[:none] => return :error else => :none }
+                                    else => match BufPushNewline(buf) using err { Error[:none] => return :error else => :none }
                               }
                               else => :none
                         }
                         if {
-                              cfg.oneline == :false => match PrintIndent(next_indent) using err { IoError => return err else => :none }
+                              cfg.oneline == :false => match BufPushIndent(buf, next_indent) using err { Error[:none] => return :error else => :none }
                               else => :none
                         }
                         field_ptr = PtrAdd(si.fields as opaque.&, i, field_size)
                         field = PrettyRead[FieldInfo](field_ptr)
-                        match PrintColor(pretty_key, field.name) using err { IoError => return err else => :none }
-                        match PrintRaw(" = ") using err { IoError => return err else => :none }
+                        match BufPushColor(buf, pretty_key, field.name, cfg.colored) using err { Error[:none] => return :error else => :none }
+                        match BufPushStr(buf, " = ") using err { Error[:none] => return :error else => :none }
                         val_ptr = PtrAddBytes(data, field.offset)
-                        match PrintWithInfo(val_ptr, field.info, next_indent, cfg) using err { IoError => return err else => :none }
+                        match ToStringWithInfo(buf, val_ptr, field.info, next_indent, cfg) using err { Error[:none] => return :error else => :none }
                   }
                   return if {
-                        cfg.oneline == :true => PrintRaw(" }")
+                        cfg.oneline == :true => BufPushStr(buf, " }")
                         else => {
-                              match PrintNewline() using err { IoError => return err else => :none }
-                              match PrintIndent(indent) using err { IoError => return err else => :none }
-                              yield PrintRaw("}")
+                              match BufPushNewline(buf) using err { Error[:none] => return :error else => :none }
+                              match BufPushIndent(buf, indent) using err { Error[:none] => return :error else => :none }
+                              yield BufPushStr(buf, "}")
                         }
                   }
             }
             (:tuple, TupleInfo) => {
                   tpi = ti.1
                   if {
-                        tpi.field_count == (0 as usize) => return PrintRaw(".()")
+                        tpi.field_count == (0 as usize) => return BufPushStr(buf, ".()")
                         else => :none
                   }
                   open = if { cfg.oneline == :true => ".(" else => ".(\n" }
-                  match PrintRaw(open) using err { IoError => return err else => :none }
+                  match BufPushStr(buf, open) using err { Error[:none] => return :error else => :none }
                   field_size = SizeOf!(tpi.fields.*)
                   next_indent = indent + (1 as usize)
                   repeat tpi.field_count using i {
                         if {
                               i > (0 as usize) => if {
-                                    cfg.oneline == :true => match PrintRaw(", ") using err { IoError => return err else => :none }
-                                    else => match PrintNewline() using err { IoError => return err else => :none }
+                                    cfg.oneline == :true => match BufPushStr(buf, ", ") using err { Error[:none] => return :error else => :none }
+                                    else => match BufPushNewline(buf) using err { Error[:none] => return :error else => :none }
                               }
                               else => :none
                         }
                         if {
-                              cfg.oneline == :false => match PrintIndent(next_indent) using err { IoError => return err else => :none }
+                              cfg.oneline == :false => match BufPushIndent(buf, next_indent) using err { Error[:none] => return :error else => :none }
                               else => :none
                         }
                         field_ptr = PtrAdd(tpi.fields as opaque.&, i, field_size)
                         field = PrettyRead[FieldInfo](field_ptr)
                         val_ptr = PtrAddBytes(data, field.offset)
-                        match PrintWithInfo(val_ptr, field.info, next_indent, cfg) using err { IoError => return err else => :none }
+                        match ToStringWithInfo(buf, val_ptr, field.info, next_indent, cfg) using err { Error[:none] => return :error else => :none }
                   }
                   if {
                         cfg.oneline == :true => if {
-                              tpi.field_count == (1 as usize) => match PrintRaw(",") using err { IoError => return err else => :none }
+                              tpi.field_count == (1 as usize) => match BufPushStr(buf, ",") using err { Error[:none] => return :error else => :none }
                               else => :none
                         }
                         else => {
-                              match PrintNewline() using err { IoError => return err else => :none }
-                              match PrintIndent(indent) using err { IoError => return err else => :none }
+                              match BufPushNewline(buf) using err { Error[:none] => return :error else => :none }
+                              match BufPushIndent(buf, indent) using err { Error[:none] => return :error else => :none }
                         }
                   }
-                  return PrintRaw(")")
+                  return BufPushStr(buf, ")")
             }
             (:union, UnionInfo) => {
                   ui = ti.1
@@ -211,22 +340,33 @@ fun PrintWithInfo (@ctx Context.&, data opaque.&, info TypeInfo.&, indent usize,
                               var_ptr_ptr = PtrAdd(ui.variants as opaque.&, tag, SizeOf!(ui.variants.*))
                               var_info = PrettyRead[TypeInfo.&](var_ptr_ptr)
                               payload_ptr = PtrAddBytes(data, 8 as usize)
-                              return PrintWithInfo(payload_ptr, var_info, indent, cfg)
+                              return ToStringWithInfo(buf, payload_ptr, var_info, indent, cfg)
                         }
-                        else => PrintColor(pretty_dim, ui.name)
+                        else => BufPushColor(buf, pretty_dim, ui.name, cfg.colored)
                   }
             }
-            (:opaque, OpaqueInfo) => PrintColor(pretty_dim, "opaque")
-            (:never, NeverInfo) => PrintColor(pretty_dim, "never")
-            (:fun, FunInfo) => PrintColor(pretty_dim, "fun")
+            (:opaque, OpaqueInfo) => BufPushColor(buf, pretty_dim, "opaque", cfg.colored)
+            (:never, NeverInfo) => BufPushColor(buf, pretty_dim, "never", cfg.colored)
+            (:fun, FunInfo) => BufPushColor(buf, pretty_dim, "fun", cfg.colored)
       }
 }
 
-pub fun StdPrinter (@ctx Context.&, item String) IoError or :none {
-      return PrintString(item)
+pub fun StdToString (@impl Impl.&, data opaque.&, info TypeInfo.&, cfg ToStringCfg) Result[String, :none] {
+      mut buf = match BufNew() using res {
+            Error[:none] => return :error
+            else => res
+      }
+      match ToStringWithInfo(buf.&mut, data, info, 0 as usize, cfg) using err {
+            Error[:none] => {
+                  HeapDealloc(buf.ptr as opaque.&)
+                  return :error
+            }
+            else => :none
+      }
+      return .{ ptr = buf.ptr as u8.&, len = buf.len }
 }
 
-pub fun Print [T] (@ctx Context.&, item T, cfg PrintCfg) IoError or :none {
+pub fun ToString [T] (@impl Impl.&, item T, cfg ToStringCfg) Result[String, :none] {
       info = TypeInfo![T]()
-      return PrintWithInfo(item.& as opaque.&, info.&, 0 as usize, cfg)
+      return @impl.*.to_string(item.& as opaque.&, info.&, cfg)
 }

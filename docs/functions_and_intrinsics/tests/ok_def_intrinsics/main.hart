@@ -5,7 +5,7 @@ fun Free (ptr opaque.&) :none from "free"
 
 fun TakeMeta (src SourceLocation, own SourceLocation) :none {}
 
-fun AddOne (@ctx Context, @src SourceLocation, x s32) s32 {
+fun AddOne (@impl Impl, @src SourceLocation, x s32) s32 {
     TakeMeta(@src, Src!())
     return x + 1
 }
@@ -13,10 +13,10 @@ fun AddOne (@ctx Context, @src SourceLocation, x s32) s32 {
 fun AddOffset (@offset s32, x s32) s32 { @offset + x }
 
 fun Main () s32 {
-    @ctx = default_context
+    @impl = default_impl
     @offset = 1
     a = AddOne(@src Src!(), 41)
-    b = AddOne(@ctx default_context, @src Src!(), 100)
+    b = AddOne(@impl default_impl, @src Src!(), 100)
     c = AddOffset(41)
     d = AddOffset(@offset 100, 2)
 

@@ -1,25 +1,19 @@
 mod std
 
-fun IsLogged (target :info or :warn or :error or :never, min_level LogLevel) Bool {
-      return match target {
-            :info => min_level.info
-            :warn => min_level.warn
-            :error => min_level.error
-            :never => :false
+fun StdLogger (@impl Impl.&, @src SourceLocation, level :log_info or :log_warn or :log_error, item String) :none {
+      match ToString(.(level, @src, item), .{ oneline = :true, colored = :true }) using s {
+            Error[:none] => return :none
+            else => {
+                  defer HeapDealloc(s.ptr as opaque.&)
+                  WriteAll(stdout, s).Discard()
+                  WriteAll(stdout, "\n").Discard()
+            }
       }
-}
-
-fun StdLogger (@ctx Context.&, @src SourceLocation, level :info or :warn or :error or :never, item String) :none {
-      if {
-            IsLogged(level, @ctx.*.log_level) == :false => return :none
-      }
-      Print(.(level, @src, item), .{ oneline = :true }).Discard()
-      PrintNewline().Discard()
       return :none
 }
 
-pub fun Log (@ctx Context.&, @src SourceLocation, item String) :none { @ctx.*.logger(:info, item) }
+pub fun Log (@impl Impl.&, @src SourceLocation, item String) :none { @impl.*.logger(:log_info, item) }
 
-pub fun LogWarn (@ctx Context.&, @src SourceLocation, item String) :none { @ctx.*.logger(:warn, item) }
+pub fun LogWarn (@impl Impl.&, @src SourceLocation, item String) :none { @impl.*.logger(:log_warn, item) }
 
-pub fun LogError (@ctx Context.&, @src SourceLocation, item String) :none { @ctx.*.logger(:error, item) }
+pub fun LogError (@impl Impl.&, @src SourceLocation, item String) :none { @impl.*.logger(:log_error, item) }

@@ -7,7 +7,7 @@ pub type Vec [T] {
       cap usize
 }
 
-fun StdHeapAlloc (@ctx Context.&, size usize) opaque.&mut or :error {
+fun StdHeapAlloc (@impl Impl.&, size usize) Result[opaque.&mut, :none] {
       raw = Malloc(size)
       return if {
             (raw as usize) == (0 as usize) => :error
@@ -15,7 +15,7 @@ fun StdHeapAlloc (@ctx Context.&, size usize) opaque.&mut or :error {
       }
 }
 
-fun StdHeapRealloc (@ctx Context.&, ptr opaque.&, new_size usize) opaque.&mut or :error {
+fun StdHeapRealloc (@impl Impl.&, ptr opaque.&, new_size usize) Result[opaque.&mut, :none] {
       raw = Realloc(ptr, new_size)
       return if {
             (raw as usize) == (0 as usize) => :error
@@ -23,19 +23,19 @@ fun StdHeapRealloc (@ctx Context.&, ptr opaque.&, new_size usize) opaque.&mut or
       }
 }
 
-fun StdHeapDealloc (@ctx Context.&, ptr opaque.&) :none {
+fun StdHeapDealloc (@impl Impl.&, ptr opaque.&) :none {
       Free(ptr)
 }
 
-pub fun HeapAlloc (@ctx Context.&, size usize) opaque.&mut or :error { @ctx.*.heap_alloc(size) }
+pub fun HeapAlloc (@impl Impl.&, size usize) Result[opaque.&mut, :none] { @impl.*.heap_alloc(size) }
 
-pub fun HeapDealloc (@ctx Context.&, ptr opaque.&) :none { @ctx.*.heap_dealloc(ptr) }
+pub fun HeapDealloc (@impl Impl.&, ptr opaque.&) :none { @impl.*.heap_dealloc(ptr) }
 
-pub fun HeapRealloc (@ctx Context.&, ptr opaque.&, new_size usize) opaque.& or :error { @ctx.*.heap_realloc(ptr, new_size) }
+pub fun HeapRealloc (@impl Impl.&, ptr opaque.&, new_size usize) Result[opaque.&mut, :none] { @impl.*.heap_realloc(ptr, new_size) }
 
-pub fun HeapNew [T] (@ctx Context.&, val T) T.&mut or :error {
+pub fun HeapNew [T] (@impl Impl.&, val T) Result[T.&mut, :none] {
       match HeapAlloc(SizeOf!(val)) using raw {
-            :error => return :error
+            Error[:none] => return :error
             else => {
                   typed = raw as T.&mut
                   typed.* = val

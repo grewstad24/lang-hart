@@ -16,15 +16,16 @@ fun StreamChunk (chunk String) :none {
     }
 }
 
-fun SilentPrinter (@ctx Context.&, item String) :none or IoError {
-    if {
-        item.len == (0 as usize) => return :none
-        else => return :none
-    }
+fun SilentToString (@impl Impl.&, data opaque.&, info TypeInfo.&, cfg ToStringCfg) Result[String, :none] {
+    return ""
+}
+
+fun SilentLog (@impl Impl.&, @src SourceLocation, level :log_info or :log_warn or :log_error, item String) :none {
+    return :none
 }
 
 fun Main () s32 {
-    @ctx = default_context.&
+    @impl = default_impl.&
     @src = Src!()
 
     # 1. Boolean logic
@@ -125,43 +126,77 @@ fun Main () s32 {
     t1 = .(7,)
     t2 = .(1, "two", :three)
     u_val = 42 as s64 or String
-    Must(Print(-8 as s8, default_print_cfg))
-    Must(Print(8 as u8, default_print_cfg))
-    Must(Print(-16 as s16, default_print_cfg))
-    Must(Print(16 as u16, default_print_cfg))
-    Must(Print(-32 as s32, default_print_cfg))
-    Must(Print(32 as u32, default_print_cfg))
-    Must(Print(-64, default_print_cfg))
-    Must(Print(64 as u64, default_print_cfg))
-    Must(Print("hi", default_print_cfg))
-    Must(Print(:ok, default_print_cfg))
-    Must(Print(:true, default_print_cfg))
-    Must(Print(pt.&, default_print_cfg))
-    Must(Print([1, 2, 3], default_print_cfg))
-    Must(Print(pt, default_print_cfg))
-    Must(Print(pt, .{ oneline = :true }))
-    Must(Print(t0, default_print_cfg))
-    Must(Print(t1, .{ oneline = :true }))
-    Must(Print(t2, .{ oneline = :true }))
-    Must(Print(u_val, default_print_cfg))
+    s_s8 = Must(ToString(-8 as s8, default_to_string_cfg))
+    HeapDealloc(s_s8.ptr as opaque.&)
+    s_u8 = Must(ToString(8 as u8, default_to_string_cfg))
+    HeapDealloc(s_u8.ptr as opaque.&)
+    s_s16 = Must(ToString(-16 as s16, default_to_string_cfg))
+    HeapDealloc(s_s16.ptr as opaque.&)
+    s_u16 = Must(ToString(16 as u16, default_to_string_cfg))
+    HeapDealloc(s_u16.ptr as opaque.&)
+    s_s32 = Must(ToString(-32 as s32, default_to_string_cfg))
+    HeapDealloc(s_s32.ptr as opaque.&)
+    s_u32 = Must(ToString(32 as u32, default_to_string_cfg))
+    HeapDealloc(s_u32.ptr as opaque.&)
+    s_s64 = Must(ToString(-64, default_to_string_cfg))
+    HeapDealloc(s_s64.ptr as opaque.&)
+    s_u64 = Must(ToString(64 as u64, default_to_string_cfg))
+    HeapDealloc(s_u64.ptr as opaque.&)
+    s_str = Must(ToString("hi", default_to_string_cfg))
+    HeapDealloc(s_str.ptr as opaque.&)
+    s_sym = Must(ToString(:ok, default_to_string_cfg))
+    HeapDealloc(s_sym.ptr as opaque.&)
+    s_bool = Must(ToString(:true, default_to_string_cfg))
+    HeapDealloc(s_bool.ptr as opaque.&)
+    s_ptr = Must(ToString(pt.&, default_to_string_cfg))
+    HeapDealloc(s_ptr.ptr as opaque.&)
+    s_arr = Must(ToString([1, 2, 3], default_to_string_cfg))
+    HeapDealloc(s_arr.ptr as opaque.&)
+    s_pt = Must(ToString(pt, default_to_string_cfg))
+    HeapDealloc(s_pt.ptr as opaque.&)
+    s_nocolor = Must(ToString(-8 as s8, .{ oneline = :true, colored = :false }))
+    if {
+        s_nocolor.len != (2 as usize) => return 48
+        else => :none
+    }
+    HeapDealloc(s_nocolor.ptr as opaque.&)
+    s_pt_one = Must(ToString(pt, .{ oneline = :true, colored = :true }))
+    if {
+        s_pt_one.len == (0 as usize) => return 49
+        else => :none
+    }
+    HeapDealloc(s_pt_one.ptr as opaque.&)
+    s_t0 = Must(ToString(t0, default_to_string_cfg))
+    HeapDealloc(s_t0.ptr as opaque.&)
+    s_t1 = Must(ToString(t1, .{ oneline = :true, colored = :false }))
+    HeapDealloc(s_t1.ptr as opaque.&)
+    s_t2 = Must(ToString(t2, .{ oneline = :true, colored = :false }))
+    HeapDealloc(s_t2.ptr as opaque.&)
+    s_u = Must(ToString(u_val, default_to_string_cfg))
+    HeapDealloc(s_u.ptr as opaque.&)
 
-    # 7. Logging & Printing with overridden @ctx
-    quiet_ctx = .{
-        ...default_context
-        log_level = .{ info = :false, warn = :false, error = :false }
-        printer = SilentPrinter.&
-    } as Context
-    Must(Print(@ctx quiet_ctx.&, "silenced print", default_print_cfg))
-    Must(Print(@ctx quiet_ctx.&, .(1, "silenced"), .{ oneline = :true }))
-    mut silent_ctx = default_context
-    silent_ctx ...= .{
-        log_level ...= .{ info = :false, warn = :false, error = :false }
-        printer = SilentPrinter.&
-    } as Context
-    Log(@ctx silent_ctx.&, "info msg")
-    LogWarn(@ctx quiet_ctx.&, "warn msg")
-    LogError(@ctx quiet_ctx.&, "error msg")
-    Log(@ctx quiet_ctx.&, @src @src, "src msg")
+    # 7. Logging & ToString with overridden @impl
+    quiet_impl = .{
+        ...default_impl
+        logger = SilentLog.&
+        to_string = SilentToString.&
+    } as Impl
+    q1 = Must(ToString(@impl quiet_impl.&, "silenced print", default_to_string_cfg))
+    q2 = Must(ToString(@impl quiet_impl.&, .(1, "silenced"), .{ oneline = :true, colored = :false }))
+    if {
+        q1.len != (0 as usize) => return 50
+        q2.len != (0 as usize) => return 51
+        else => :none
+    }
+    silent_impl = .{
+        ...default_impl
+        logger = SilentLog.&
+        to_string = SilentToString.&
+    } as Impl
+    Log(@impl silent_impl.&, "info msg")
+    LogWarn(@impl quiet_impl.&, "warn msg")
+    LogError(@impl quiet_impl.&, "error msg")
+    Log(@impl quiet_impl.&, @src @src, "src msg")
 
     # 8. File & stream I/O
     path = "/tmp/hart_box_stdcore_test.txt"
@@ -211,9 +246,11 @@ fun Main () s32 {
 
     # OpenFile error path
     missing = OpenFile("/tmp/hart_definitely_missing_file_98765.txt", :read)
-    missing_ok = match missing {
-        (:error, :not_found) => 0
-        IoError => 1
+    missing_ok = match missing using err {
+        (:error, IoErrorReason) => match err.1 {
+            :not_found => 0
+            else => 1
+        }
         else => 2
     }
     if {

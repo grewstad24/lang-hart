@@ -276,7 +276,7 @@ module.exports = grammar({
 
     assignment_expression: $ => prec.right(PREC.ASSIGN, seq(
       field('left', choice($.identifier, $.captured_identifier, $.dereference_expression, $.field_expression, $.index_expression)),
-      field('operator', choice('=', '+=', '-=', '*=', '/=', '...=')),
+      field('operator', choice('=', '+=', '-=', '*=', '/=')),
       field('right', $._expression)
     )),
 
@@ -504,7 +504,7 @@ module.exports = grammar({
     struct_field_init: $ => choice(
       prec(PREC.ASSIGN + 1, seq(
         field('name', $.identifier),
-        field('operator', choice('=', '+=', '-=', '*=', '/=', '...=')),
+        field('operator', choice('=', '+=', '-=', '*=', '/=')),
         field('value', $._expression)
       )),
       $.spread_expression,

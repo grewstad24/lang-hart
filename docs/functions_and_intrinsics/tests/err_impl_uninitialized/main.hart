@@ -1,0 +1,8 @@
+use std::*
+
+fun NeedImpl (@impl Impl) :none {}
+
+fun Main () :none {
+    NeedImpl()
+}
+

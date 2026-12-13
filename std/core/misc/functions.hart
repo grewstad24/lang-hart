@@ -1,61 +1,5 @@
 mod std
 
-pub fun Not (b Bool) Bool {
-      return match b {
-            :true => :false
-            :false => :true
-      }
-}
-
-pub fun And (a Bool, b Bool) Bool {
-      return match a {
-            :true => b
-            :false => :false
-      }
-}
-
-pub fun Or (a Bool, b Bool) Bool {
-      return match a {
-            :true => :true
-            :false => b
-      }
-}
-
-pub fun Xor (a Bool, b Bool) Bool {
-      return match a {
-            :true => Not(b)
-            :false => b
-      }
-}
-
-pub fun Nand (a Bool, b Bool) Bool { And(a, b).Not() }
-
-pub fun Nor (a Bool, b Bool) Bool { Or(a, b).Not() }
-
-pub fun Xnor (a Bool, b Bool) Bool { Xor(a, b).Not() }
-
-pub fun Implies (a Bool, b Bool) Bool { Not(a).Or(b) }
-
-pub fun All (slice Slice[Bool]) Bool {
-      repeat slice.len using i {
-            match slice[i] {
-                  :false => return :false
-                  :true => :none
-            }
-      }
-      return :true
-}
-
-pub fun Any (slice Slice[Bool]) Bool {
-      repeat slice.len using i {
-            match slice[i] {
-                  :true => return :true
-                  :false => :none
-            }
-      }
-      return :false
-}
-
 pub fun PtrAddBytes (ptr opaque.&, bytes usize) opaque.& {
       return ((ptr as usize) + bytes) as opaque.&
 }
@@ -76,9 +20,9 @@ pub fun PtrSub (ptr opaque.&, count usize, element_size usize) opaque.& {
       return ((ptr as usize) - (count * element_size)) as opaque.&
 }
 
-pub fun NulTerminate (@ctx Context.&, s String) u8.& or :error {
+pub fun NulTerminate (@impl Impl.&, s String) Result[u8.&, :none] {
       raw = match HeapAlloc(s.len + 1) using res {
-            :error => return res
+            Error[:none] => return :error
             else => res
       }
       buf = (raw as usize) as u8.&mut

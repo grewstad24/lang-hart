@@ -1,20 +1,16 @@
 mod std
 
-pub const default_print_cfg PrintCfg .{
+pub const default_to_string_cfg ToStringCfg .{
       oneline = :false
+      colored = :false
 }
 
-pub const default_context Context .{
+pub const default_impl Impl .{
       logger = StdLogger
-      log_level = .{
-            info = :true
-            warn = :true
-            error = :true
-      }
       heap_alloc = StdHeapAlloc
       heap_realloc = StdHeapRealloc
       heap_dealloc = StdHeapDealloc
-      printer = StdPrinter
+      to_string = StdToString
       panic = StdPanic
       open = StdOpen
       close = StdClose

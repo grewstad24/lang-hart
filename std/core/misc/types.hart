@@ -118,32 +118,26 @@ pub type TypeInfo
       or (:never, NeverInfo)
       or (:fun, FunInfo)
 
-pub type LogLevel {
-      info  Bool
-      warn  Bool
-      error Bool
-}
-
 pub type SourceLocation {
       line u64
       file String
 }
 
-pub type PrintCfg {
+pub type ToStringCfg {
       oneline Bool
+      colored Bool
 }
 
-pub type Context {
-      logger       fun(@ctx Context.&, @src SourceLocation, :info or :warn or :error or :never, String) :none
-      log_level    LogLevel
-      heap_alloc   fun(@ctx Context.&, usize) opaque.&mut or :error
-      heap_realloc fun(@ctx Context.&, opaque.&, usize) opaque.&mut or :error
-      heap_dealloc fun(@ctx Context.&, opaque.&) :none
-      printer      fun(@ctx Context.&, String) :none or IoError
-      panic        fun(@ctx Context.&, @src SourceLocation, String) never
-      open         fun(@ctx Context.&, String, OpenMode) s32 or IoError
-      close        fun(@ctx Context.&, s32) :none or IoError
-      read         fun(@ctx Context.&, s32, u8.&mut, usize) usize or IoError
-      write        fun(@ctx Context.&, s32, u8.&, usize) usize or IoError
-      seek         fun(@ctx Context.&, s32, s64, SeekWhence) u64 or IoError
+pub type Impl {
+      logger       fun(@impl Impl.&, @src SourceLocation, :log_info or :log_warn or :log_error, String) :none
+      heap_alloc   fun(@impl Impl.&, usize) Result[opaque.&mut, :none]
+      heap_realloc fun(@impl Impl.&, opaque.&, usize) Result[opaque.&mut, :none]
+      heap_dealloc fun(@impl Impl.&, opaque.&) :none
+      to_string    fun(@impl Impl.&, opaque.&, TypeInfo.&, ToStringCfg) Result[String, :none]
+      panic        fun(@impl Impl.&, @src SourceLocation, String) never
+      open         fun(@impl Impl.&, String, OpenMode) Result[s32, IoErrorReason]
+      close        fun(@impl Impl.&, s32) Result[:none, IoErrorReason]
+      read         fun(@impl Impl.&, s32, u8.&mut, usize) Result[usize, IoErrorReason]
+      write        fun(@impl Impl.&, s32, u8.&, usize) Result[usize, IoErrorReason]
+      seek         fun(@impl Impl.&, s32, s64, SeekWhence) Result[u64, IoErrorReason]
 }

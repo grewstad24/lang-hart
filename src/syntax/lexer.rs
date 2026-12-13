@@ -21,7 +21,6 @@ pub enum Token {
     MinusEqual,
     StarEqual,
     SlashEqual,
-    DotDotDotEqual,
     Equal,
     EqualEqual,
     NotEqual,
@@ -105,7 +104,6 @@ impl fmt::Display for Token {
             Token::MinusEqual => write!(f, "'-='"),
             Token::StarEqual => write!(f, "'*='"),
             Token::SlashEqual => write!(f, "'/='"),
-            Token::DotDotDotEqual => write!(f, "'...='"),
             Token::Comma => write!(f, "','"),
             Token::Dot => write!(f, "'.'"),
             Token::Plus => write!(f, "'+'"),
@@ -319,13 +317,8 @@ impl Lexer {
                 }
                 '.' => {
                     if self.peek_char(1) == Some('.') && self.peek_char(2) == Some('.') {
-                        if self.peek_char(3) == Some('=') {
-                            self.position += 4;
-                            tokens.push(Token::DotDotDotEqual);
-                        } else {
-                            self.position += 3;
-                            tokens.push(Token::DotDotDot);
-                        }
+                        self.position += 3;
+                        tokens.push(Token::DotDotDot);
                     } else {
                         self.position += 1;
                         tokens.push(Token::Dot);

@@ -112,7 +112,7 @@ impl<'a> Checker<'a> {
         ])
     }
 
-    pub fn context_type() -> Type {
+    pub fn impl_type() -> Type {
         fn sorted_union(mut vars: Vec<Type>) -> Type {
             vars.sort_by_key(Checker::canonical_type_key);
             Type::Union(vars)
@@ -148,10 +148,9 @@ impl<'a> Checker<'a> {
             sorted_union(vars)
         };
         let log_level_variants = sorted_union(vec![
-            Type::Symbol("info".to_string()),
-            Type::Symbol("warn".to_string()),
-            Type::Symbol("error".to_string()),
-            Type::Symbol("never".to_string()),
+            Type::Symbol("log_info".to_string()),
+            Type::Symbol("log_warn".to_string()),
+            Type::Symbol("log_error".to_string()),
         ]);
         let open_mode_variants = sorted_union(vec![
             Type::Symbol("read".to_string()),
@@ -164,44 +163,25 @@ impl<'a> Checker<'a> {
             Type::Symbol("current".to_string()),
             Type::Symbol("end".to_string()),
         ]);
-        let log_level_struct = Type::Struct(vec![
-            StructFieldType {
-                name: "info".to_string(),
-                ty: Self::bool_type(),
-            },
-            StructFieldType {
-                name: "warn".to_string(),
-                ty: Self::bool_type(),
-            },
-            StructFieldType {
-                name: "error".to_string(),
-                ty: Self::bool_type(),
-            },
-        ]);
         Type::Struct(vec![
             StructFieldType {
                 name: "logger".to_string(),
                 ty: Type::Function {
                     parameters: vec![
                         log_level_variants,
-                        log_level_struct.clone(),
                         Self::source_location_type(),
                         Self::string_type(),
                     ],
                     return_type: Box::new(Type::Symbol("none".to_string())),
                     is_variadic: false,
                     captured: vec![Parameter {
-                        name: "@ctx".to_string(),
+                        name: "@impl".to_string(),
                         ty: Type::Pointer {
-                            element: Box::new(Type::Alias("Context".to_string())),
+                            element: Box::new(Type::Alias("Impl".to_string())),
                             is_mut: false,
                         },
                     }],
                 },
-            },
-            StructFieldType {
-                name: "log_level".to_string(),
-                ty: log_level_struct,
             },
             StructFieldType {
                 name: "heap_alloc".to_string(),
@@ -216,9 +196,9 @@ impl<'a> Checker<'a> {
                     ])),
                     is_variadic: false,
                     captured: vec![Parameter {
-                        name: "@ctx".to_string(),
+                        name: "@impl".to_string(),
                         ty: Type::Pointer {
-                            element: Box::new(Type::Alias("Context".to_string())),
+                            element: Box::new(Type::Alias("Impl".to_string())),
                             is_mut: false,
                         },
                     }],
@@ -243,9 +223,9 @@ impl<'a> Checker<'a> {
                     ])),
                     is_variadic: false,
                     captured: vec![Parameter {
-                        name: "@ctx".to_string(),
+                        name: "@impl".to_string(),
                         ty: Type::Pointer {
-                            element: Box::new(Type::Alias("Context".to_string())),
+                            element: Box::new(Type::Alias("Impl".to_string())),
                             is_mut: false,
                         },
                     }],
@@ -261,24 +241,47 @@ impl<'a> Checker<'a> {
                     return_type: Box::new(Type::Symbol("none".to_string())),
                     is_variadic: false,
                     captured: vec![Parameter {
-                        name: "@ctx".to_string(),
+                        name: "@impl".to_string(),
                         ty: Type::Pointer {
-                            element: Box::new(Type::Alias("Context".to_string())),
+                            element: Box::new(Type::Alias("Impl".to_string())),
                             is_mut: false,
                         },
                     }],
                 },
             },
             StructFieldType {
-                name: "printer".to_string(),
+                name: "to_string".to_string(),
                 ty: Type::Function {
-                    parameters: vec![Self::string_type()],
-                    return_type: Box::new(with_io_err(Type::Symbol("none".to_string()))),
+                    parameters: vec![
+                        Type::Pointer {
+                            element: Box::new(Type::Opaque),
+                            is_mut: false,
+                        },
+                        Type::Pointer {
+                            element: Box::new(Type::Alias("TypeInfo".to_string())),
+                            is_mut: false,
+                        },
+                        Type::Struct(vec![
+                            StructFieldType {
+                                name: "oneline".to_string(),
+                                ty: Self::bool_type(),
+                            },
+                            StructFieldType {
+                                name: "colored".to_string(),
+                                ty: Self::bool_type(),
+                            },
+                        ]),
+                    ],
+                    return_type: Box::new(sorted_union(vec![
+                        Self::string_type(),
+                        Type::Tuple(vec![Type::Symbol("error".to_string()), Type::Symbol("none".to_string())]),
+                        Type::Symbol("error".to_string()),
+                    ])),
                     is_variadic: false,
                     captured: vec![Parameter {
-                        name: "@ctx".to_string(),
+                        name: "@impl".to_string(),
                         ty: Type::Pointer {
-                            element: Box::new(Type::Alias("Context".to_string())),
+                            element: Box::new(Type::Alias("Impl".to_string())),
                             is_mut: false,
                         },
                     }],
@@ -291,9 +294,9 @@ impl<'a> Checker<'a> {
                     return_type: Box::new(Type::Never),
                     is_variadic: false,
                     captured: vec![Parameter {
-                        name: "@ctx".to_string(),
+                        name: "@impl".to_string(),
                         ty: Type::Pointer {
-                            element: Box::new(Type::Alias("Context".to_string())),
+                            element: Box::new(Type::Alias("Impl".to_string())),
                             is_mut: false,
                         },
                     }],
@@ -306,9 +309,9 @@ impl<'a> Checker<'a> {
                     return_type: Box::new(with_io_err(Type::S32)),
                     is_variadic: false,
                     captured: vec![Parameter {
-                        name: "@ctx".to_string(),
+                        name: "@impl".to_string(),
                         ty: Type::Pointer {
-                            element: Box::new(Type::Alias("Context".to_string())),
+                            element: Box::new(Type::Alias("Impl".to_string())),
                             is_mut: false,
                         },
                     }],
@@ -321,9 +324,9 @@ impl<'a> Checker<'a> {
                     return_type: Box::new(with_io_err(Type::Symbol("none".to_string()))),
                     is_variadic: false,
                     captured: vec![Parameter {
-                        name: "@ctx".to_string(),
+                        name: "@impl".to_string(),
                         ty: Type::Pointer {
-                            element: Box::new(Type::Alias("Context".to_string())),
+                            element: Box::new(Type::Alias("Impl".to_string())),
                             is_mut: false,
                         },
                     }],
@@ -343,9 +346,9 @@ impl<'a> Checker<'a> {
                     return_type: Box::new(with_io_err(Type::USize)),
                     is_variadic: false,
                     captured: vec![Parameter {
-                        name: "@ctx".to_string(),
+                        name: "@impl".to_string(),
                         ty: Type::Pointer {
-                            element: Box::new(Type::Alias("Context".to_string())),
+                            element: Box::new(Type::Alias("Impl".to_string())),
                             is_mut: false,
                         },
                     }],
@@ -365,9 +368,9 @@ impl<'a> Checker<'a> {
                     return_type: Box::new(with_io_err(Type::USize)),
                     is_variadic: false,
                     captured: vec![Parameter {
-                        name: "@ctx".to_string(),
+                        name: "@impl".to_string(),
                         ty: Type::Pointer {
-                            element: Box::new(Type::Alias("Context".to_string())),
+                            element: Box::new(Type::Alias("Impl".to_string())),
                             is_mut: false,
                         },
                     }],
@@ -380,9 +383,9 @@ impl<'a> Checker<'a> {
                     return_type: Box::new(with_io_err(Type::U64)),
                     is_variadic: false,
                     captured: vec![Parameter {
-                        name: "@ctx".to_string(),
+                        name: "@impl".to_string(),
                         ty: Type::Pointer {
-                            element: Box::new(Type::Alias("Context".to_string())),
+                            element: Box::new(Type::Alias("Impl".to_string())),
                             is_mut: false,
                         },
                     }],
@@ -917,7 +920,7 @@ impl<'a> Checker<'a> {
                 let is_handwritten = if !name.contains("__") { 0 } else { 1 };
                 let pub_rank = if is_pub { 0 } else { 1 };
                 let pref = match name {
-                    "String" | "Bool" | "IoError" | "Context" | "Record" | "SourceLocation" => 0,
+                    "String" | "Bool" | "IoError" | "Impl" | "Record" | "SourceLocation" => 0,
                     _ => 1,
                 };
                 (is_handwritten, pub_rank, pref, name.len())

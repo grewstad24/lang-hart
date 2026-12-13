@@ -1,8 +1,0 @@
-use std::*
-
-fun NeedContext (@ctx Context) :none {}
-
-fun Main () :none {
-    NeedContext()
-}
-

@@ -1,82 +1,78 @@
-# Functions, `def`, `@ctx`, and Intrinsics
+# Functions, Generics, Captured Variables, and Intrinsics
 
-## `func` and `extern func`
+## `fun` and External Functions (`from`)
 
-- **Functions (`func`)**: Monomorphic functions with explicitly typed parameters, an explicit return type, and a concrete ABI signature (can be called directly or passed as function-pointer values):
+- **Functions (`fun`)**: Declared with `PascalCase` names, explicitly typed parameters, and an explicit return type (no `=` or `->`):
   ```hart
-  func addPair(a: s32, b: s32) -> s32 {
-      return a + b
+  fun AddPair (a s32, b s32) s32 {
+        return a + b
   }
   ```
-- **External C functions (`extern func`)**: Declare external ABI symbols (e.g. from Cosmopolitan Libc). Variadic parameters (`...`) are supported on `extern func`:
+- **Function Types**: `fun(param_types...) ReturnType` (and `fun(@cap Type, ...) ReturnType` when capturing `@`-variables).
+- **External C functions (`from`)**: Bind external ABI symbols (e.g. from Cosmopolitan Libc). Variadic parameters (`...`) are supported, while generic type parameters and captured `@` variables are disallowed:
   ```hart
-  extern func printf(ptr: *u8, ...) -> s32
+  pub fun Printf (ptr u8.&, ...) s32 from "printf"
   ```
 
-## Entry Point (`main`)
+## Entry Point (`Main`)
 
-- `main` must be a `func`, **never** a `def` (`entry point 'main' must be a function ('func'), never a 'def'`).
-- `main` accepts either no parameters `func main()` or a single parameter `func main(args: Slice<String>)`.
-- `main` must return either `s32` or `:none` (returning `:none` exits with status `0`).
+- `Main` accepts either no parameters `fun Main ()` or a single parameter `fun Main (args Slice[String])`.
+- `Main` must return either `s32` or `:none` (returning `:none` exits with status `0`).
+- `Main` cannot be generic/polymorphic.
 
-## Polymorphic `def` Functions
+## Generic `fun` Declarations (`[...]`)
 
-`def` defines a compile-time specialized, polymorphic function whose parameter types and return type are inferred/specialized per call site:
+Functions can declare generic type parameters in `[...]`:
 
 ```hart
-def addOne(x) {
-    return x + 1
+pub fun Must [T, E] (@impl Context.&, @src SourceLocation, val Result[T, E]) T {
+      return match val using v {
+            Error[E] => Panic("must failed")
+            else => v
+      }
 }
 ```
-- Each distinct argument-type combination generates a monomorphized specialization.
-- Parameters may optionally specify a type (`def f(x: s32, y)`), and the return type `-> Type` is optional.
-- `def` bodies can return early with `return`, or use single-line implicit return (`def id(x) { x }`). If both `return` and a trailing expression exist, their types are unified into a sum type.
-- Calling a `def` function requires `@ctx` to be initialized in the caller's scope (`'@ctx' must be initialized before calling 'def' function`).
+- Each distinct type-argument instantiation generates a monomorphized specialization.
+- Omitted type arguments are inferred from call arguments (`Must(res)`), or can be partially inferred using `_` (`Must[_, String](res)`, `Must[_, _](res)`).
 
 ## Uniform Function Call Syntax (UFCS)
 
-Any function or `def` (or intrinsic) in scope can be called using method syntax `receiver.name(args...)`, which desugars to `name(receiver, args...)` when `receiver` does not have a struct field named `name`:
-- `print(:nl).must()` -> `must(print(:nl))`
+Any function (or unary/receiver intrinsic) in scope can be called using method syntax `receiver.Name(args...)`, which desugars to `Name(receiver, args...)` when `receiver` does not have a struct field named `Name`:
+- `ToString("hello", default_to_string_cfg).Must()` -> `Must(ToString("hello", default_to_string_cfg))`
 - `raw.AsTypeOf!(x.&mut)` -> `AsTypeOf!(raw, x.&mut)`
 
 By convention, UFCS should only be used for:
-1. Ceremonial functions such as `must()` (ideally always called postfix: `expr.must()`), or
-2. Passing a function's return value directly as the first argument to another function (e.g. `vecInit([1, 2, 3]).must()`).
+1. Ceremonial functions such as `Must()` (ideally always called postfix: `expr.Must()`), or
+2. Passing a function's return value directly as the first argument to another function, or unary/receiver intrinsics (`x.SizeOf!()`, `x.TypeInfo!()`, `raw.AsTypeOf!(x.&mut)`).
 
-For the first function in a pipeline, always pass arguments directly rather than chaining the initial value in (e.g. `readFile(path).must()`, not `path.readFile().must()`).
+For the first function in a pipeline, pass arguments directly rather than chaining the initial value in (e.g. `ReadFile(path).Must()`, not `path.ReadFile().Must()`).
 
 ## Captured Variables (`@...`) and Style Conventions
 
-Any `@`-prefixed `snake_case` variable (e.g. `@ctx`, `@src`, `@offset`) is a general **captured variable**:
+Any `@`-prefixed `snake_case` variable (e.g. `@impl`, `@src`, `@offset`) is a general **captured variable**:
 
-- **Explicitly typed in signatures**: Functions declare captured parameters with their types, e.g. `fun Log (@ctx Context.&, @src SourceLocation, item String) :none` or `fun(@ctx Context.&, String) :none`. The parameter name is part of the signature and type.
-- **Not implicitly initialized**: Captured variables are regular scoped bindings declared by the caller (e.g. `@ctx = default_context.&`, `@src = Src!()`). Calling a function without every captured `@name` initialized in scope (or overridden at the call site) is a compile error.
-- **Call-site overrides**: Any captured parameter can be overridden for a single call using `@name <value>`, e.g. `LogError(@ctx my_ctx.&, @src Src!(), "failed")`.
+- **Explicitly typed in signatures**: Functions declare captured parameters with their types, e.g. `pub fun Log (@impl Context.&, @src SourceLocation, item String) :none` or `fun(@impl Context.&, String) :none`. The parameter name is part of the signature and type.
+- **Not implicitly initialized**: Captured variables are regular scoped bindings declared by the caller (e.g. `@impl = default_impl.&`, `@src = Src!()`). Calling a function without every captured `@name` defined and initialized in scope (or overridden at the call site) is a compile error.
+- **Call-site overrides**: Any captured parameter can be overridden for a single call using `@name <value>`, e.g. `Log(@impl my_impl.&, @src Src!(), "started")`.
 
 ### Conventional Capture Names (Style)
 
-To keep stdlib and application code uniform and composable without excess `@name` overrides, always use these conventional names and types:
-
 | Capture | Type | Purpose |
 | :--- | :--- | :--- |
-| `@ctx` | `Context.&` | Active runtime capabilities (logger, allocator, printer, panic handler, file/stream I/O). |
-| `@src` | `SourceLocation` | Call-site source location (`Src!()`) for logging, diagnostics, and `Must` / error reporting. |
+| `@impl` | `Impl.&` | Active runtime capabilities (logger, allocator, to_string, panic handler, file/stream I/O). |
+| `@src` | `SourceLocation` | Call-site source location (`Src!()`) for logging, diagnostics, and `Must` / `Panic`. |
 
-When overriding a single capability in `@ctx`, create a local `Context` copy with struct spread (e.g. `my_ctx = .{ ...default_context, printer = MyPrinter }`) and pass `@ctx my_ctx.&` (or bind `@ctx = my_ctx.&` in the local scope).
+When overriding a single capability in `@impl`, create a local `Impl` copy with struct spread (e.g. `my_impl = .{ ...default_impl, to_string = MyToString.& } as Impl`) and pass `@impl my_impl.&` (or bind `@impl = my_impl.&` in the local scope).
 
 ## Compiler Intrinsics
 
 | Intrinsic | Availability | Description |
 | :--- | :--- | :--- |
 | `SizeOf!(expr)` | Anywhere | Returns the size in bytes of `expr`'s type as `usize`. |
-| `AsTypeOf!(expr, target)` | Anywhere | Reinterprets/casts `expr` to the type of `target` (commonly used to type `opaque.&mut` from `HeapAlloc`). |
+| `AsTypeOf!(expr, target)` | Anywhere | Reinterprets/casts `expr` to the type of `target`. |
 | `Src!()` | Anywhere | Expands to the current `SourceLocation` (`{ line u64, file String }`). |
 | `TypeInfo![T]()` | Anywhere | Returns a `TypeInfo.&` describing `T` at compile time. |
 
 ## Tests
 
-- [ok_def_intrinsics](tests/ok_def_intrinsics/main.hart) — `def` polymorphism, `@ctx`, `SizeOf!`, `AsTypeOf!`, `@caller_*`, `@this_*`.
-- [err_caller_outside_def](tests/err_caller_outside_def/main.hart) — Rejects `@caller_line_number` outside a `def`.
-- [err_main_is_def](tests/err_main_is_def/main.hart) — Rejects `def main`.
-- [err_ctx_uninitialized](tests/err_ctx_uninitialized/main.hart) — Rejects calling a `def` before `@ctx` is initialized.
-
+- [tests/](tests/) — Function, generic, `@impl`/`@src` capture, and intrinsic tests.
