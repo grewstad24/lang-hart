@@ -1,7 +1,9 @@
 use std::*
 
 fun Main () :none {
-      impl_val = default_impl
-      @impl = impl_val.&
-      Log("Hello World!", @src Src!())
+      @logger = default_logger
+      @fs = fs::default_fs.&
+      @heap = heap::default_heap.&
+
+      Log(.(Src!(), "Hello, World!"))
 }

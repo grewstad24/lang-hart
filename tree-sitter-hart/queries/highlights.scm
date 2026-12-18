@@ -48,10 +48,16 @@
 ; Types
 (primitive_type) @type.builtin
 (type_identifier) @type
-(qualified_type_identifier) @type
+(qualified_type_identifier
+  namespace: (identifier) @module
+  name: (type_identifier) @type)
 
 ; Variables & Identifiers (default fallback first)
 (identifier) @variable
+
+(qualified_identifier
+  namespace: (identifier) @module
+  name: (identifier) @variable)
 
 (mut_declaration
   name: (identifier) @variable)
@@ -100,6 +106,11 @@
 
 (call_expression
   function: (function_identifier) @function.call)
+
+(call_expression
+  function: (qualified_identifier
+    namespace: (identifier) @module
+    name: (identifier) @function.call))
 
 ; Intrinsics & Builtins
 "SizeOf!" @function.macro

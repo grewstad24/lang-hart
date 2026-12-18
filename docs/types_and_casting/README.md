@@ -25,7 +25,7 @@ An atom like `:ok`, `:none`, `:true`, `:false`, or `:error` (also writable with 
 - Address-of:
   - `x.&` takes an immutable pointer `T.&` to `x`.
   - `x.&mut` takes a mutable pointer `T.&mut` to a mutable binding `x`.
-- `opaque.&` / `opaque.&mut`: Untyped pointers (e.g., from `Malloc` / `HeapAlloc`). Dereferencing `opaque.&` is a compile error (`cannot dereference untyped pointer 'opaque.&'`).
+- `opaque.&` / `opaque.&mut`: Untyped pointers (e.g., from `libc::Malloc` / `heap::Alloc`). Dereferencing `opaque.&` is a compile error (`cannot dereference untyped pointer 'opaque.&'`).
 
 ## Arrays and Slices
 
@@ -39,11 +39,11 @@ An atom like `:ok`, `:none`, `:true`, `:false`, or `:error` (also writable with 
 
 ## Structs, Tuples, and Spread (`...`)
 
-- **Structs**: Structural product types `{ x s32, y s32 }`, constructed with `.{ x = 1, y = 2 }`. Two aliases with identical field names, order, and types are compatible.
+- **Structs**: Structural product types `{ x s32, y s32 }`, constructed with `.{ x 1, y 2 }`. Two aliases with identical field names, order, and types are compatible.
 - **Tuples**: Positional product types `(A, B, C)`, constructed with `.(a, b, c)` and indexed with `.0`, `.1`, `.2`. Empty tuple is `.()` (type `()`); single-element tuple requires a trailing comma `.(a,)` (type `(A,)`).
 - **Spread (`...`)**:
   - Inside array literals `[...arr, 4]`, tuple literals `.(...tup, :end)`, and call arguments `Foo(...tup)`, `...expr` expands fixed-size arrays or tuples inline.
-  - Inside struct literals `.{ ...base, x = 10 }`, `...expr` copies all fields from `base`, and later fields override earlier ones (including compound updates like `.{ ...base, count += 1 }`).
+  - Inside struct literals `.{ ...base, x 10 }`, `...expr` copies all fields from `base`, and later fields override earlier ones.
 
 ## Union Types and Type Aliases
 

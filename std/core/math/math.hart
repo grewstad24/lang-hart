@@ -1,72 +1,93 @@
 mod std
 
-pub fun Add (a s64, b s64) s64 { a + b }
-pub fun Sub (a s64, b s64) s64 { a - b }
-pub fun Mul (a s64, b s64) s64 { a * b }
-pub fun Div (a s64, b s64) s64 { a / b }
+pub {
+      Add
+      Sub
+      Mul
+      Div
+      Min
+      Max
+      Abs
+      Clamp
+      Not
+      And
+      Or
+      Xor
+      Nand
+      Nor
+      Xnor
+      Implies
+      All
+      Any
+}
 
-pub fun Min (a s64, b s64) s64 {
+fun Add (a s64, b s64) s64 { a + b }
+fun Sub (a s64, b s64) s64 { a - b }
+fun Mul (a s64, b s64) s64 { a * b }
+fun Div (a s64, b s64) s64 { a / b }
+
+fun Min (a s64, b s64) s64 {
       return if {
             a < b => a
             else => b
       }
 }
 
-pub fun Max (a s64, b s64) s64 {
+fun Max (a s64, b s64) s64 {
       return if {
             a > b => a
             else => b
       }
 }
 
-pub fun Abs (value s64) s64 {
+fun Abs (value s64) s64 {
       return if {
             value < 0 => 0 - value
             else => value
       }
 }
 
-pub fun Clamp (value s64, low s64, high s64) s64 {
+fun Clamp (value s64, low s64, high s64) s64 {
       return Min(Max(value, low), high)
 }
 
-pub fun Not (b Bool) Bool {
+fun Not (b Bool) Bool {
       return match b {
             :true => :false
             :false => :true
       }
 }
 
-pub fun And (a Bool, b Bool) Bool {
+fun And (a Bool, b Bool) Bool {
       return match a {
             :true => b
             :false => :false
       }
 }
 
-pub fun Or (a Bool, b Bool) Bool {
+fun Or (a Bool, b Bool) Bool {
       return match a {
             :true => :true
             :false => b
       }
 }
 
-pub fun Xor (a Bool, b Bool) Bool {
+fun Xor (a Bool, b Bool) Bool {
       return match a {
             :true => Not(b)
             :false => b
       }
 }
 
-pub fun Nand (a Bool, b Bool) Bool { And(a, b).Not() }
+fun Nand (a Bool, b Bool) Bool { And(a, b).Not() }
 
-pub fun Nor (a Bool, b Bool) Bool { Or(a, b).Not() }
+fun Nor (a Bool, b Bool) Bool { Or(a, b).Not() }
 
-pub fun Xnor (a Bool, b Bool) Bool { Xor(a, b).Not() }
+fun Xnor (a Bool, b Bool) Bool { Xor(a, b).Not() }
 
-pub fun Implies (a Bool, b Bool) Bool { Not(a).Or(b) }
+fun Implies (a Bool, b Bool) Bool { Not(a).Or(b) }
 
-pub fun All (slice Slice[Bool]) Bool {
+fun All (slice Slice[Bool]) Bool {
       repeat slice.len using i {
             match slice[i] {
                   :false => return :false
@@ -76,7 +97,7 @@ pub fun All (slice Slice[Bool]) Bool {
       return :true
 }
 
-pub fun Any (slice Slice[Bool]) Bool {
+fun Any (slice Slice[Bool]) Bool {
       repeat slice.len using i {
             match slice[i] {
                   :true => return :true

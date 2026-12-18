@@ -8,10 +8,15 @@ fun Helper () s32 {
 
 fun InternalOffset () s32 { 0 }
 
-pub fun Square (n s32) s32 {
+pub {
+    Square
+    MathTagged
+}
+
+fun Square (n s32) s32 {
     return (n * n) + InternalOffset()
 }
 
-pub fun MathTagged () s32 {
+fun MathTagged () s32 {
     return Helper() + secret
 }

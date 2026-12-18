@@ -1029,7 +1029,10 @@ impl<'a> Checker<'a> {
             }
 
             Expression::Identifier(name) => {
-                if self.scope.lookup_type_alias(name).is_some() {
+                if self.scope.lookup_definition(name).is_none()
+                    && self.lookup_binding(name).is_none()
+                    && self.scope.lookup_type_alias(name).is_some()
+                {
                     return Err(format!(
                         "{}: error: type alias '{}' cannot be used as an expression",
                         self.current_file_path, name
@@ -2828,10 +2831,16 @@ impl<'a> Checker<'a> {
             }
             let prev_file = self.current_file_path.clone();
             let prev_def = self.current_definition_name.clone();
+            let prev_scopes = std::mem::take(&mut self.local_scopes);
+            let prev_loop_depth = self.loop_depth;
+            self.loop_depth = 0;
             self.current_file_path = originating_file.to_string();
-            self.check_definition_body(&mut specialized_def)?;
+            let body_res = self.check_definition_body(&mut specialized_def);
+            self.local_scopes = prev_scopes;
+            self.loop_depth = prev_loop_depth;
             self.current_file_path = prev_file;
             self.current_definition_name = prev_def;
+            body_res?;
             self.specialized_definitions
                 .push((originating_file.to_string(), specialized_def));
         }

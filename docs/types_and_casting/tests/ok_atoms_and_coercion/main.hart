@@ -16,7 +16,7 @@ fun Main () s32 {
     tuple = .(1, 2)
     tuple3 = .(...tuple, 3)
     call_sum = SumThree(...tuple3)
-    record = .{ a = 1, b = 20, c = 3 }
+    record = .{ a 1, b 20, c 3 }
 
     mut value = 7
     pointer_value = ReadPtr(value.&)

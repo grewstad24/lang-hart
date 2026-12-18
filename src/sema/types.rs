@@ -112,286 +112,41 @@ impl<'a> Checker<'a> {
         ])
     }
 
-    pub fn impl_type() -> Type {
+    pub fn logger_type() -> Type {
         fn sorted_union(mut vars: Vec<Type>) -> Type {
             vars.sort_by_key(Checker::canonical_type_key);
             Type::Union(vars)
         }
-        fn err_sym(sym: &str) -> Type {
-            Type::Tuple(vec![
-                Type::Symbol("error".to_string()),
-                Type::Symbol(sym.to_string()),
-            ])
-        }
-
-        let mem_error = Type::Symbol("error".to_string());
-        let io_error_variants = vec![
-            err_sym("permission_denied"),
-            err_sym("not_found"),
-            err_sym("interrupted"),
-            err_sym("io_error"),
-            err_sym("bad_fd"),
-            err_sym("would_block"),
-            err_sym("out_of_memory"),
-            err_sym("access_denied"),
-            err_sym("already_exists"),
-            err_sym("not_a_directory"),
-            err_sym("is_a_directory"),
-            err_sym("invalid_argument"),
-            err_sym("no_space"),
-            err_sym("broken_pipe"),
-            err_sym("unknown"),
-        ];
-        let with_io_err = |ok_ty: Type| -> Type {
-            let mut vars = io_error_variants.clone();
-            vars.push(ok_ty);
-            sorted_union(vars)
-        };
         let log_level_variants = sorted_union(vec![
             Type::Symbol("log_info".to_string()),
             Type::Symbol("log_warn".to_string()),
             Type::Symbol("log_error".to_string()),
         ]);
-        let open_mode_variants = sorted_union(vec![
-            Type::Symbol("read".to_string()),
-            Type::Symbol("write".to_string()),
-            Type::Symbol("append".to_string()),
-            Type::Symbol("read_write".to_string()),
-        ]);
-        let seek_whence_variants = sorted_union(vec![
-            Type::Symbol("start".to_string()),
-            Type::Symbol("current".to_string()),
-            Type::Symbol("end".to_string()),
-        ]);
-        Type::Struct(vec![
-            StructFieldType {
-                name: "logger".to_string(),
-                ty: Type::Function {
-                    parameters: vec![
-                        log_level_variants,
-                        Self::source_location_type(),
-                        Self::string_type(),
-                    ],
-                    return_type: Box::new(Type::Symbol("none".to_string())),
-                    is_variadic: false,
-                    captured: vec![Parameter {
-                        name: "@impl".to_string(),
-                        ty: Type::Pointer {
-                            element: Box::new(Type::Alias("Impl".to_string())),
-                            is_mut: false,
-                        },
-                    }],
-                },
-            },
-            StructFieldType {
-                name: "heap_alloc".to_string(),
-                ty: Type::Function {
-                    parameters: vec![Type::USize],
-                    return_type: Box::new(sorted_union(vec![
-                        mem_error.clone(),
-                        Type::Pointer {
-                            element: Box::new(Type::Opaque),
-                            is_mut: true,
-                        },
-                    ])),
-                    is_variadic: false,
-                    captured: vec![Parameter {
-                        name: "@impl".to_string(),
-                        ty: Type::Pointer {
-                            element: Box::new(Type::Alias("Impl".to_string())),
-                            is_mut: false,
-                        },
-                    }],
-                },
-            },
-            StructFieldType {
-                name: "heap_realloc".to_string(),
-                ty: Type::Function {
-                    parameters: vec![
-                        Type::Pointer {
-                            element: Box::new(Type::Opaque),
-                            is_mut: false,
-                        },
-                        Type::USize,
-                    ],
-                    return_type: Box::new(sorted_union(vec![
-                        mem_error,
-                        Type::Pointer {
-                            element: Box::new(Type::Opaque),
-                            is_mut: true,
-                        },
-                    ])),
-                    is_variadic: false,
-                    captured: vec![Parameter {
-                        name: "@impl".to_string(),
-                        ty: Type::Pointer {
-                            element: Box::new(Type::Alias("Impl".to_string())),
-                            is_mut: false,
-                        },
-                    }],
-                },
-            },
-            StructFieldType {
-                name: "heap_dealloc".to_string(),
-                ty: Type::Function {
-                    parameters: vec![Type::Pointer {
-                        element: Box::new(Type::Opaque),
+        Type::Function {
+            parameters: vec![
+                log_level_variants,
+                Self::source_location_type(),
+                Self::string_type(),
+            ],
+            return_type: Box::new(Type::Symbol("none".to_string())),
+            is_variadic: false,
+            captured: vec![
+                Parameter {
+                    name: "@fs".to_string(),
+                    ty: Type::Pointer {
+                        element: Box::new(Type::Alias("fs::Fs".to_string())),
                         is_mut: false,
-                    }],
-                    return_type: Box::new(Type::Symbol("none".to_string())),
-                    is_variadic: false,
-                    captured: vec![Parameter {
-                        name: "@impl".to_string(),
-                        ty: Type::Pointer {
-                            element: Box::new(Type::Alias("Impl".to_string())),
-                            is_mut: false,
-                        },
-                    }],
+                    },
                 },
-            },
-            StructFieldType {
-                name: "to_string".to_string(),
-                ty: Type::Function {
-                    parameters: vec![
-                        Type::Pointer {
-                            element: Box::new(Type::Opaque),
-                            is_mut: false,
-                        },
-                        Type::Pointer {
-                            element: Box::new(Type::Alias("TypeInfo".to_string())),
-                            is_mut: false,
-                        },
-                        Type::Struct(vec![
-                            StructFieldType {
-                                name: "oneline".to_string(),
-                                ty: Self::bool_type(),
-                            },
-                            StructFieldType {
-                                name: "colored".to_string(),
-                                ty: Self::bool_type(),
-                            },
-                        ]),
-                    ],
-                    return_type: Box::new(sorted_union(vec![
-                        Self::string_type(),
-                        Type::Tuple(vec![Type::Symbol("error".to_string()), Type::Symbol("none".to_string())]),
-                        Type::Symbol("error".to_string()),
-                    ])),
-                    is_variadic: false,
-                    captured: vec![Parameter {
-                        name: "@impl".to_string(),
-                        ty: Type::Pointer {
-                            element: Box::new(Type::Alias("Impl".to_string())),
-                            is_mut: false,
-                        },
-                    }],
+                Parameter {
+                    name: "@heap".to_string(),
+                    ty: Type::Pointer {
+                        element: Box::new(Type::Alias("heap::Heap".to_string())),
+                        is_mut: false,
+                    },
                 },
-            },
-            StructFieldType {
-                name: "panic".to_string(),
-                ty: Type::Function {
-                    parameters: vec![Self::string_type()],
-                    return_type: Box::new(Type::Never),
-                    is_variadic: false,
-                    captured: vec![Parameter {
-                        name: "@impl".to_string(),
-                        ty: Type::Pointer {
-                            element: Box::new(Type::Alias("Impl".to_string())),
-                            is_mut: false,
-                        },
-                    }],
-                },
-            },
-            StructFieldType {
-                name: "open".to_string(),
-                ty: Type::Function {
-                    parameters: vec![Self::string_type(), open_mode_variants],
-                    return_type: Box::new(with_io_err(Type::S32)),
-                    is_variadic: false,
-                    captured: vec![Parameter {
-                        name: "@impl".to_string(),
-                        ty: Type::Pointer {
-                            element: Box::new(Type::Alias("Impl".to_string())),
-                            is_mut: false,
-                        },
-                    }],
-                },
-            },
-            StructFieldType {
-                name: "close".to_string(),
-                ty: Type::Function {
-                    parameters: vec![Type::S32],
-                    return_type: Box::new(with_io_err(Type::Symbol("none".to_string()))),
-                    is_variadic: false,
-                    captured: vec![Parameter {
-                        name: "@impl".to_string(),
-                        ty: Type::Pointer {
-                            element: Box::new(Type::Alias("Impl".to_string())),
-                            is_mut: false,
-                        },
-                    }],
-                },
-            },
-            StructFieldType {
-                name: "read".to_string(),
-                ty: Type::Function {
-                    parameters: vec![
-                        Type::S32,
-                        Type::Pointer {
-                            element: Box::new(Type::U8),
-                            is_mut: true,
-                        },
-                        Type::USize,
-                    ],
-                    return_type: Box::new(with_io_err(Type::USize)),
-                    is_variadic: false,
-                    captured: vec![Parameter {
-                        name: "@impl".to_string(),
-                        ty: Type::Pointer {
-                            element: Box::new(Type::Alias("Impl".to_string())),
-                            is_mut: false,
-                        },
-                    }],
-                },
-            },
-            StructFieldType {
-                name: "write".to_string(),
-                ty: Type::Function {
-                    parameters: vec![
-                        Type::S32,
-                        Type::Pointer {
-                            element: Box::new(Type::U8),
-                            is_mut: false,
-                        },
-                        Type::USize,
-                    ],
-                    return_type: Box::new(with_io_err(Type::USize)),
-                    is_variadic: false,
-                    captured: vec![Parameter {
-                        name: "@impl".to_string(),
-                        ty: Type::Pointer {
-                            element: Box::new(Type::Alias("Impl".to_string())),
-                            is_mut: false,
-                        },
-                    }],
-                },
-            },
-            StructFieldType {
-                name: "seek".to_string(),
-                ty: Type::Function {
-                    parameters: vec![Type::S32, Type::S64, seek_whence_variants],
-                    return_type: Box::new(with_io_err(Type::U64)),
-                    is_variadic: false,
-                    captured: vec![Parameter {
-                        name: "@impl".to_string(),
-                        ty: Type::Pointer {
-                            element: Box::new(Type::Alias("Impl".to_string())),
-                            is_mut: false,
-                        },
-                    }],
-                },
-            },
-        ])
+            ],
+        }
     }
 
     pub fn find_target_member_for_downcast(
@@ -698,7 +453,9 @@ impl<'a> Checker<'a> {
     pub(super) fn validate_user_type(&self, ty: &Type) -> Result<(), String> {
         match ty {
             Type::Alias(name) => {
-                if self.scope.lookup_type_alias(name).is_none() {
+                if self.scope.lookup_type_alias(name).is_none()
+                    && !self.scope.home_type_aliases.contains_key(name)
+                {
                     return Err(format!(
                         "{}: error: unknown type '{}'",
                         self.current_file_path, name
@@ -707,7 +464,9 @@ impl<'a> Checker<'a> {
                 Ok(())
             }
             Type::Generic { name, type_arguments } => {
-                if self.scope.lookup_type_alias(name).is_none() {
+                if self.scope.lookup_type_alias(name).is_none()
+                    && !self.scope.home_type_aliases.contains_key(name)
+                {
                     return Err(format!(
                         "{}: error: unknown type '{}'",
                         self.current_file_path, name
@@ -920,7 +679,7 @@ impl<'a> Checker<'a> {
                 let is_handwritten = if !name.contains("__") { 0 } else { 1 };
                 let pub_rank = if is_pub { 0 } else { 1 };
                 let pref = match name {
-                    "String" | "Bool" | "IoError" | "Impl" | "Record" | "SourceLocation" => 0,
+                    "String" | "Bool" | "FsError" | "Logger" | "Fs" | "Heap" | "Record" | "SourceLocation" => 0,
                     _ => 1,
                 };
                 (is_handwritten, pub_rank, pref, name.len())
@@ -1132,16 +891,98 @@ impl<'a> Checker<'a> {
         Self::types_compatible_with_aliases(provided, expected, &HashMap::new())
     }
 
+    fn expand_generics_in_type(&self, ty: &Type, visited: &mut HashSet<String>) -> Type {
+        match ty {
+            Type::Generic { name, type_arguments } => {
+                let alias = self
+                    .scope
+                    .lookup_type_alias(name)
+                    .or_else(|| self.scope.home_type_aliases.get(name).map(|p| &p.item));
+                if let Some(alias) = alias {
+                    if alias.type_parameters.len() == type_arguments.len() && visited.insert(name.clone()) {
+                        let mut subs = HashMap::new();
+                        for (tp, ta) in alias.type_parameters.iter().zip(type_arguments.iter()) {
+                            subs.insert(tp.clone(), self.expand_generics_in_type(ta, visited));
+                        }
+                        let instantiated = crate::sema::checker::substitute_type_ast(&alias.target, &subs);
+                        let expanded = self.expand_generics_in_type(&instantiated, visited);
+                        visited.remove(name);
+                        return expanded;
+                    }
+                }
+                Type::Generic {
+                    name: name.clone(),
+                    type_arguments: type_arguments
+                        .iter()
+                        .map(|ta| self.expand_generics_in_type(ta, visited))
+                        .collect(),
+                }
+            }
+            Type::Pointer { element, is_mut } => Type::Pointer {
+                element: Box::new(self.expand_generics_in_type(element, visited)),
+                is_mut: *is_mut,
+            },
+            Type::Array { element, size } => Type::Array {
+                element: Box::new(self.expand_generics_in_type(element, visited)),
+                size: *size,
+            },
+            Type::Struct(fields) => Type::Struct(
+                fields
+                    .iter()
+                    .map(|f| StructFieldType {
+                        name: f.name.clone(),
+                        ty: self.expand_generics_in_type(&f.ty, visited),
+                    })
+                    .collect(),
+            ),
+            Type::Tuple(elements) => Type::Tuple(
+                elements
+                    .iter()
+                    .map(|e| self.expand_generics_in_type(e, visited))
+                    .collect(),
+            ),
+            Type::Union(variants) => Type::Union(
+                variants
+                    .iter()
+                    .map(|v| self.expand_generics_in_type(v, visited))
+                    .collect(),
+            ),
+            Type::Function { captured, parameters, return_type, is_variadic } => Type::Function {
+                captured: captured
+                    .iter()
+                    .map(|c| crate::syntax::Parameter {
+                        name: c.name.clone(),
+                        ty: self.expand_generics_in_type(&c.ty, visited),
+                    })
+                    .collect(),
+                parameters: parameters
+                    .iter()
+                    .map(|p| self.expand_generics_in_type(p, visited))
+                    .collect(),
+                return_type: Box::new(self.expand_generics_in_type(return_type, visited)),
+                is_variadic: *is_variadic,
+            },
+            other => other.clone(),
+        }
+    }
+
     pub(super) fn alias_targets(&self) -> HashMap<String, Type> {
-        let mut map: HashMap<String, Type> = self.scope
+        let mut raw: HashMap<String, Type> = self.scope
             .type_aliases
             .iter()
             .map(|(name, provenance)| (name.clone(), provenance.item.target.clone()))
             .collect();
         for (name, provenance) in &self.scope.home_type_aliases {
-            map.entry(name.clone()).or_insert_with(|| provenance.item.target.clone());
+            raw.entry(name.clone()).or_insert_with(|| provenance.item.target.clone());
         }
-        map
+        raw.into_iter()
+            .map(|(name, target)| {
+                let mut visited = HashSet::new();
+                visited.insert(name.clone());
+                let expanded = self.expand_generics_in_type(&target, &mut visited);
+                (name, expanded)
+            })
+            .collect()
     }
 
     pub fn types_equivalent_with_aliases(

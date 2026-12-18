@@ -20,8 +20,8 @@ fun Main () s32 {
     first = arr[0]
     arr_sum = SumArray(arr)
     pair = .(42, 1)
-    mut bx = .{ val = 99 } as Box
-    point = .{ x = 1, y = 2 } as PointA
+    mut bx = .{ val 99 } as Box
+    point = .{ x 1, y 2 } as PointA
     mut raw = 0 as s32
     ptr = AsTypeOf!(raw.&mut , bx.val.&mut)
     ptr.* = 99

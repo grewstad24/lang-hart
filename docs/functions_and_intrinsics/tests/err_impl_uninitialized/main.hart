@@ -1,6 +1,6 @@
 use std::*
 
-fun NeedImpl (@impl Impl) :none {}
+fun NeedImpl (@logger Logger) :none {}
 
 fun Main () :none {
     NeedImpl()

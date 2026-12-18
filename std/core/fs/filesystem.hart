@@ -1,0 +1,304 @@
+mod std::fs
+use std::*
+
+pub {
+      FsErrorReason
+      FsError
+      OpenMode
+      SeekWhence
+      File
+      Fs
+      stdin
+      stdout
+      stderr
+      default_buffer_size
+      default_fs
+      Open
+      Close
+      Read
+      Write
+      Seek
+      WriteAll
+      ReadAll
+      ReadFile
+      WriteFile
+      AppendToFile
+      CopyStream
+      StreamFile
+}
+
+type FsErrorReason
+      :permission_denied
+      or :not_found
+      or :interrupted
+      or :io_error
+      or :bad_fd
+      or :would_block
+      or :out_of_memory
+      or :access_denied
+      or :already_exists
+      or :not_a_directory
+      or :is_a_directory
+      or :invalid_argument
+      or :no_space
+      or :broken_pipe
+      or :unknown
+
+type FsError Error[FsErrorReason]
+
+type OpenMode :read or :write or :append or :read_write
+
+type SeekWhence :start or :current or :end
+
+type File {
+      fd s32
+}
+
+type Fs {
+      open  fun(@fs Fs.&, @heap heap::Heap.&, String, OpenMode) Result[s32, FsErrorReason]
+      close fun(@fs Fs.&, s32) Result[:none, FsErrorReason]
+      read  fun(@fs Fs.&, s32, u8.&mut, usize) Result[usize, FsErrorReason]
+      write fun(@fs Fs.&, s32, u8.&, usize) Result[usize, FsErrorReason]
+      seek  fun(@fs Fs.&, s32, s64, SeekWhence) Result[u64, FsErrorReason]
+}
+
+const stdin File .{ fd 0 }
+const stdout File .{ fd 1 }
+const stderr File .{ fd 2 }
+const default_buffer_size usize 8192 as usize
+
+fun ErrnoToError () FsError {
+      err = libc::ErrnoLocation().*
+      return if {
+            err == 1 => .(:error, :permission_denied)
+            err == 2 => .(:error, :not_found)
+            err == 4 => .(:error, :interrupted)
+            err == 5 => .(:error, :io_error)
+            err == 9 => .(:error, :bad_fd)
+            err == 11 => .(:error, :would_block)
+            err == 12 => .(:error, :out_of_memory)
+            err == 13 => .(:error, :access_denied)
+            err == 17 => .(:error, :already_exists)
+            err == 20 => .(:error, :not_a_directory)
+            err == 21 => .(:error, :is_a_directory)
+            err == 22 => .(:error, :invalid_argument)
+            err == 28 => .(:error, :no_space)
+            err == 32 => .(:error, :broken_pipe)
+            else => .(:error, :unknown)
+      }
+}
+
+fun StdOpen (@fs Fs.&, @heap heap::Heap.&, path String, mode OpenMode) Result[s32, FsErrorReason] {
+      flags = match mode {
+            :read => 0
+            :write => 577
+            :append => 1089
+            :read_write => 2
+      }
+      perm = match mode {
+            :read => 0
+            else => 420
+      }
+      c_path = match NulTerminate(path) using res {
+            Error[:none] => return .(:error, :out_of_memory)
+            else => res
+      }
+      defer heap::Dealloc(c_path as opaque.&)
+      fd = libc::Open(c_path as u8.&, flags, perm)
+      return if {
+            fd < 0 => ErrnoToError()
+            else => fd
+      }
+}
+
+fun StdClose (@fs Fs.&, fd s32) Result[:none, FsErrorReason] {
+      ret = libc::Close(fd)
+      return if {
+            ret == 0 => :none
+            else => ErrnoToError()
+      }
+}
+
+fun StdRead (@fs Fs.&, fd s32, buf u8.&mut, count usize) Result[usize, FsErrorReason] {
+      n = libc::Read(fd, buf as u8.&, count)
+      return if {
+            n < 0 => ErrnoToError()
+            else => n as usize
+      }
+}
+
+fun StdWrite (@fs Fs.&, fd s32, buf u8.&, count usize) Result[usize, FsErrorReason] {
+      n = libc::Write(fd, buf, count)
+      return if {
+            n < 0 => ErrnoToError()
+            else => n as usize
+      }
+}
+
+fun StdSeek (@fs Fs.&, fd s32, offset s64, whence SeekWhence) Result[u64, FsErrorReason] {
+      w = match whence {
+            :start => 0
+            :current => 1
+            :end => 2
+      }
+      pos = libc::Lseek(fd, offset, w)
+      return if {
+            pos < 0 => ErrnoToError()
+            else => pos as u64
+      }
+}
+
+const default_fs Fs .{
+      open StdOpen
+      close StdClose
+      read StdRead
+      write StdWrite
+      seek StdSeek
+}
+
+fun Open (@fs Fs.&, @heap heap::Heap.&, path String, mode OpenMode) Result[File, FsErrorReason] {
+      return match @fs.*.open(path, mode) using res {
+            FsError => res
+            else => .{ fd res }
+      }
+}
+
+fun Close (@fs Fs.&, file File) Result[:none, FsErrorReason] { @fs.*.close(file.fd) }
+
+fun Read (@fs Fs.&, file File, buf u8.&mut, count usize) Result[usize, FsErrorReason] { @fs.*.read(file.fd, buf, count) }
+
+fun Write (@fs Fs.&, file File, buf u8.&, count usize) Result[usize, FsErrorReason] { @fs.*.write(file.fd, buf, count) }
+
+fun Seek (@fs Fs.&, file File, offset s64, whence SeekWhence) Result[u64, FsErrorReason] { @fs.*.seek(file.fd, offset, whence) }
+
+fun WriteAll (@fs Fs.&, file File, data String) Result[:none, FsErrorReason] {
+      mut remaining = data.len
+      mut curr_ptr = data.ptr
+      while remaining > 0 {
+            written = match Write(file, curr_ptr, remaining) using res {
+                  FsError => return res
+                  else => res
+            }
+            if {
+                  written == 0 => return .(:error, :io_error)
+            }
+            curr_ptr = ((curr_ptr as usize) + written) as u8.&
+            remaining -= written
+      }
+      return :none
+}
+
+fun ReadAll (@fs Fs.&, @heap heap::Heap.&, file File) Result[String, FsErrorReason] {
+      size = match Seek(file, 0 as s64, :end) using res {
+            FsError => return res
+            else => res
+      }
+      match Seek(file, 0 as s64, :start) using res {
+            FsError => return res
+            else => :none
+      }
+      u_size = size as usize
+      buf = match heap::Alloc(u_size) using res {
+            Error[:none] => return :error
+            else => res
+      }
+      mut total_read = 0 as usize
+      mut byte_ptr = (buf as usize) as u8.&mut
+      while total_read < u_size {
+            n = match Read(file, byte_ptr, u_size - total_read) using res {
+                  FsError => {
+                        heap::Dealloc(buf)
+                        return res
+                  }
+                  else => res
+            }
+            if {
+                  n == 0 => break
+            }
+            byte_ptr = ((byte_ptr as usize) + n) as u8.&mut
+            total_read += n
+      }
+      return .{ ptr buf as u8.&, len total_read }
+}
+
+fun ReadFile (@fs Fs.&, @heap heap::Heap.&, path String) Result[String, FsErrorReason] {
+      file = match Open(path, :read) using res {
+            FsError => return res
+            else => res
+      }
+      read_res = ReadAll(file)
+      close_res = Close(file)
+      match read_res {
+            FsError => return read_res
+            else => match close_res {
+                  FsError => return close_res
+                  else => return read_res
+            }
+      }
+}
+
+fun WriteFile (@fs Fs.&, @heap heap::Heap.&, path String, data String) Result[:none, FsErrorReason] {
+      file = match Open(path, :write) using res {
+            FsError => return res
+            else => res
+      }
+      write_res = WriteAll(file, data)
+      close_res = Close(file)
+      match write_res {
+            FsError => return write_res
+            else => return close_res
+      }
+}
+
+fun AppendToFile (@fs Fs.&, @heap heap::Heap.&, path String, data String) Result[:none, FsErrorReason] {
+      file = match Open(path, :append) using res {
+            FsError => return res
+            else => res
+      }
+      write_res = WriteAll(file, data)
+      close_res = Close(file)
+      match write_res {
+            FsError => return write_res
+            else => return close_res
+      }
+}
+
+fun CopyStream (@fs Fs.&, @heap heap::Heap.&, src File, dst File, chunk_size usize) Result[:none, FsErrorReason] {
+      buf = match heap::Alloc(chunk_size) using res {
+            Error[:none] => return :error
+            else => res
+      }
+      defer heap::Dealloc(buf)
+      while :true {
+            n = match Read(src, (buf as usize) as u8.&mut, chunk_size) using res {
+                  FsError => return res
+                  else => res
+            }
+            if {
+                  n == 0 => break
+            }
+            match WriteAll(dst, .{ ptr buf as u8.&, len n }) using res {
+                  FsError => return res
+                  else => :none
+            }
+      }
+      return :none
+}
+
+fun StreamFile (@fs Fs.&, @heap heap::Heap.&, file File, chunk_size usize, callback fun(String) :none) Result[:none, FsErrorReason] {
+      buf = match heap::Alloc(chunk_size) using res {
+            Error[:none] => return :error
+            else => res
+      }
+      defer heap::Dealloc(buf)
+      while :true {
+            n = match Read(file, (buf as usize) as u8.&mut, chunk_size) using res {
+                  FsError => return res
+                  else => res
+            }
+            if {
+                  n == 0 => break
+            }
+            callback(.{ ptr buf as u8.&, len n })
+      }
+}

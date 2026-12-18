@@ -15,12 +15,8 @@ module.exports = grammar({
   name: 'hart',
 
   extras: $ => [
-    /\s/,
+    /[ \t\r]/,
     $.comment,
-  ],
-
-  externals: $ => [
-    $._arm_terminator,
   ],
 
   conflicts: $ => [
@@ -29,22 +25,31 @@ module.exports = grammar({
     [$.symbol_literal, $.symbol_type],
     [$.tuple_type, $.argument_list],
     [$.call_override, $._non_assignment_expression],
-    [$.index_expression, $.type_arguments],
+    [$.struct_type, $.block],
   ],
 
   rules: {
-    source_file: $ => repeat($._item),
+    source_file: $ => repeat(choice($._item, $._nl)),
+
+    _nl: $ => /\n/,
 
     _item: $ => choice(
       $.mod_declaration,
+      $.pub_block,
       $.use_directive,
       $.type_definition,
       $.const_declaration,
       $.function_declaration,
     ),
 
+    pub_block: $ => seq(
+      'pub',
+      '{',
+      repeat(choice(seq(choice($.use_directive, $.identifier), optional(',')), $._nl)),
+      '}'
+    ),
+
     function_declaration: $ => seq(
-      optional('pub'),
       'fun',
       field('name', $.identifier),
       optional($.type_parameter_list),
@@ -63,7 +68,6 @@ module.exports = grammar({
     ),
 
     const_declaration: $ => prec.right(PREC.ASSIGN, seq(
-      optional('pub'),
       'const',
       field('name', $.identifier),
       optional(field('type', $._type)),
@@ -81,7 +85,6 @@ module.exports = grammar({
     ),
 
     use_directive: $ => seq(
-      optional('pub'),
       'use',
       field('path', $.module_path),
       optional(choice(
@@ -92,10 +95,10 @@ module.exports = grammar({
 
     // Type Definitions
     type_definition: $ => seq(
-      optional('pub'),
       'type',
       field('name', $.type_identifier),
       optional($.type_parameter_list),
+      repeat($._nl),
       field('type', $._type)
     ),
 
@@ -157,8 +160,8 @@ module.exports = grammar({
     )),
 
     qualified_type_identifier: $ => prec(PREC.PRIMARY, seq(
-      $.type_identifier,
-      repeat1(seq('::', $.type_identifier))
+      repeat1(seq(field('namespace', $.identifier), '::')),
+      field('name', $.type_identifier)
     )),
 
     primitive_type: $ => choice(
@@ -184,7 +187,7 @@ module.exports = grammar({
 
     struct_type: $ => seq(
       '{',
-      repeat(seq($.struct_field_type, optional(','))),
+      repeat(choice(seq($.struct_field_type, optional(',')), $._nl)),
       '}'
     ),
 
@@ -206,7 +209,8 @@ module.exports = grammar({
 
     union_type: $ => prec.left(PREC.UNION, seq(
       field('left', $._type),
-      'or',
+      choice('or', token(seq(repeat1(seq(/\n/, /[ \t\r]*/)), 'or', /[ \t\r\n]/))),
+      repeat($._nl),
       field('right', $._type)
     )),
 
@@ -215,7 +219,7 @@ module.exports = grammar({
     // Block
     block: $ => prec(PREC.PRIMARY - 1, seq(
       '{',
-      repeat($._expression),
+      repeat(choice($._expression, $._nl)),
       '}'
     )),
 
@@ -264,8 +268,8 @@ module.exports = grammar({
     ),
 
     qualified_identifier: $ => prec(PREC.PRIMARY, seq(
-      $.identifier,
-      repeat1(seq('::', $.identifier))
+      repeat1(seq(field('namespace', $.identifier), '::')),
+      field('name', $.identifier)
     )),
 
     mut_declaration: $ => prec.right(PREC.ASSIGN, seq(
@@ -330,7 +334,7 @@ module.exports = grammar({
       prec.left(PREC.CALL, seq(
         field('function', choice(
           prec(1, alias($.identifier, $.function_identifier)),
-          prec(1, alias($.qualified_identifier, $.function_identifier)),
+          prec(1, $.qualified_identifier),
           $._expression
         )),
         field('arguments', $.argument_list)
@@ -370,15 +374,16 @@ module.exports = grammar({
     if_expression: $ => seq(
       'if',
       '{',
-      repeat($.if_arm),
+      repeat(choice($.if_arm, $._nl)),
       '}'
     ),
 
     if_arm: $ => prec.right(seq(
       field('condition', choice($._expression, 'else')),
       '=>',
+      repeat($._nl),
       field('body', $._expression),
-      choice(',', ';', $._arm_terminator)
+      optional(choice(',', ';', repeat1($._nl)))
     )),
 
     match_expression: $ => seq(
@@ -389,15 +394,16 @@ module.exports = grammar({
         field('binder', $.identifier)
       )),
       '{',
-      repeat($.match_arm),
+      repeat(choice($.match_arm, $._nl)),
       '}'
     ),
 
     match_arm: $ => prec.right(seq(
       field('pattern', choice($._type, 'else')),
       '=>',
+      repeat($._nl),
       field('body', $._expression),
-      choice(',', ';', $._arm_terminator)
+      optional(choice(',', ';', repeat1($._nl)))
     )),
 
     repeat_expression: $ => prec.right(seq(
@@ -490,7 +496,7 @@ module.exports = grammar({
     struct_literal: $ => prec(PREC.PRIMARY, seq(
       '.',
       '{',
-      repeat1(seq($.struct_field_init, optional(','))),
+      repeat1(choice(seq($.struct_field_init, optional(',')), $._nl)),
       '}'
     )),
 
@@ -504,7 +510,6 @@ module.exports = grammar({
     struct_field_init: $ => choice(
       prec(PREC.ASSIGN + 1, seq(
         field('name', $.identifier),
-        field('operator', choice('=', '+=', '-=', '*=', '/=')),
         field('value', $._expression)
       )),
       $.spread_expression,

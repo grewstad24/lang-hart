@@ -11,6 +11,7 @@ struct FileParseState {
     type_aliases: Vec<TypeAlias>,
     is_pub: bool,
     decl_span: Span,
+    pub_exports: Vec<(String, Span)>,
 }
 
 impl Default for FileParseState {
@@ -34,6 +35,7 @@ impl FileParseState {
                 line: 1,
                 col: 1,
             },
+            pub_exports: Vec::new(),
         }
     }
 }
@@ -420,7 +422,34 @@ impl Parser {
     pub fn parse_file_declarations(&mut self, file_path: &str) -> Result<ParsedFile, String> {
         self.file_state = FileParseState::new(file_path);
         self.run_ll1(NonTerminal::Program)?;
-        let state = std::mem::take(&mut self.file_state);
+        let mut state = std::mem::take(&mut self.file_state);
+        for (export_name, export_span) in &state.pub_exports {
+            let mut found = false;
+            for def in &mut state.definitions {
+                if def.name == *export_name {
+                    def.is_pub = true;
+                    found = true;
+                }
+            }
+            for ext in &mut state.extern_functions {
+                if ext.name == *export_name {
+                    ext.is_pub = true;
+                    found = true;
+                }
+            }
+            for alias in &mut state.type_aliases {
+                if alias.name == *export_name {
+                    alias.is_pub = true;
+                    found = true;
+                }
+            }
+            if !found {
+                return Err(format_error(
+                    export_span,
+                    &format!("cannot export undefined symbol '{}' in 'pub' block", export_name),
+                ));
+            }
+        }
         Ok(ParsedFile {
             module_name: state.module_name,
             uses: state.uses,
@@ -1148,10 +1177,8 @@ impl Parser {
     pub fn parse_struct_fields(
         &mut self,
         closing_token: Token,
-        implicit_spread: Option<Expression>,
     ) -> Result<Vec<StructFieldInit>, String> {
         let mut fields = Vec::new();
-        let mut last_spread = implicit_spread;
         self.skip_newlines();
 
         while !self.is(closing_token.clone()) && !self.is(Token::Eof) {
@@ -1163,48 +1190,12 @@ impl Parser {
             if self.is(Token::DotDotDot) {
                 self.advance();
                 let value = self.parse_expression()?;
-                last_spread = Some(value.clone());
                 fields.push(StructFieldInit { name: None, value });
             } else {
                 let name = self.expect_field_name()?;
                 check_snake_case(&self.current_span(), "field name", &name)?;
                 self.skip_newlines();
-
-                let value = if self.is(Token::Equal) {
-                    self.advance();
-                    self.skip_newlines();
-                    self.parse_expression()?
-                } else if let Some(op) = match self.peek() {
-                    Token::PlusEqual => Some(BinaryOperator::Add),
-                    Token::MinusEqual => Some(BinaryOperator::Subtract),
-                    Token::StarEqual => Some(BinaryOperator::Multiply),
-                    Token::SlashEqual => Some(BinaryOperator::Divide),
-                    _ => None,
-                } {
-                    let base = last_spread.as_ref().ok_or_else(|| {
-                        format!(
-                            "compound field assignment for '{}' requires a preceding '...base' spread in struct literal",
-                            name
-                        )
-                    })?;
-                    self.advance();
-                    self.skip_newlines();
-                    let rhs = self.parse_expression()?;
-                    Expression::Binary {
-                        left: Box::new(Expression::Member {
-                            expression: Box::new(base.clone()),
-                            field: name.clone(),
-                        }),
-                        operator: op,
-                        right: Box::new(rhs),
-                    }
-                } else {
-                    return Err(format_error(
-                        self.current_span(),
-                        "expected '=', '+=', '-=', '*=', or '/=' after struct field name",
-                    ));
-                };
-
+                let value = self.parse_expression()?;
                 fields.push(StructFieldInit {
                     name: Some(name),
                     value,
@@ -1540,10 +1531,27 @@ impl Parser {
                     self.peek()
                 ),
             ),
+            NonTerminal::PubExportList => match self.peek() {
+                Token::Mod => format_error(
+                    self.current_span(),
+                    "'pub' cannot be used on 'mod' declarations",
+                ),
+                Token::Pub => format_error(
+                    self.current_span(),
+                    "'pub' blocks cannot be nested",
+                ),
+                tok => format_error(
+                    self.current_span(),
+                    &format!(
+                        "unexpected token inside 'pub' block: {}. Expected an exported symbol name or 'use' directive",
+                        tok
+                    ),
+                ),
+            },
             NonTerminal::TopDeclKind => format_error(
                 self.current_span(),
                 &format!(
-                    "unexpected token after 'pub': {}. Declarations must start with 'mod', 'use', 'fun', 'type', or 'const'",
+                    "unexpected token in declaration: {}. Declarations must start with 'mod', 'use', 'fun', 'type', or 'const'",
                     self.peek()
                 ),
             ),
@@ -1605,6 +1613,11 @@ impl Parser {
             }
             Action::MarkPub(is_pub) => {
                 self.file_state.is_pub = is_pub;
+            }
+            Action::PushPubExport => {
+                let span = self.current_span().clone();
+                let name = self.expect_identifier()?;
+                self.file_state.pub_exports.push((name, span));
             }
             Action::ParseModDecl => {
                 self.parse_mod_decl()?;
@@ -1939,7 +1952,7 @@ impl Parser {
             Action::ParseStructLiteral => {
                 self.advance();
                 self.skip_newlines();
-                let fields = self.parse_struct_fields(Token::RBrace, None)?;
+                let fields = self.parse_struct_fields(Token::RBrace)?;
                 self.expr_stack.push(Expression::Struct(fields));
             }
             Action::ParseTupleLiteral => {
@@ -2251,7 +2264,7 @@ mod tests {
         let src = r#"
 mod my_app::core
 use std::*
-pub use std::libc::Malloc
+const typed_k s32 42
 type PtrPair [T] {
     ptr T.&mut
     ro T.&.&
@@ -2261,9 +2274,14 @@ type PtrPair [T] {
     single (s64,)
     cb fun(@impl opaque.&, s32, ...) :none or s32
 }
-const typed_k s32 42
-pub const inferred_k 99
-pub fun ExternalFn (x s32, ...) s32 from "ext_fn"
+const inferred_k 99
+fun ExternalFn (x s32, ...) s32 from "ext_fn"
+pub {
+    use std::libc::Malloc
+    PtrPair
+    inferred_k
+    ExternalFn
+}
 "#;
         let parsed = parse_str(src).expect("expected top-level declarations to parse");
         assert_eq!(parsed.module_name.as_deref(), Some("my_app::core"));
@@ -2318,9 +2336,12 @@ fun Demo (@impl opaque.&) s32 {
 
     #[test]
     fn ll1_reports_expected_parse_errors() {
-        assert!(parse_str("pub mod foo")
+        assert!(parse_str("pub { mod foo }")
             .unwrap_err()
             .contains("'pub' cannot be used on 'mod' declarations"));
+        assert!(parse_str("pub { Missing }")
+            .unwrap_err()
+            .contains("cannot export undefined symbol 'Missing'"));
         assert!(parse_str("mod a\nmod b")
             .unwrap_err()
             .contains("more than one module declaration"));
@@ -2329,7 +2350,7 @@ fun Demo (@impl opaque.&) s32 {
             .contains("unexpected token at top level"));
         assert!(parse_str("pub 123")
             .unwrap_err()
-            .contains("unexpected token after 'pub'"));
+            .contains("expected '{', found 123"));
         assert!(parse_str("fun Main () s32 { return s32 }")
             .unwrap_err()
             .contains("unexpected type token 's32' in expression position"));

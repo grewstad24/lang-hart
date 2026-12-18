@@ -11,7 +11,7 @@
 - **Function Types**: `fun(param_types...) ReturnType` (and `fun(@cap Type, ...) ReturnType` when capturing `@`-variables).
 - **External C functions (`from`)**: Bind external ABI symbols (e.g. from Cosmopolitan Libc). Variadic parameters (`...`) are supported, while generic type parameters and captured `@` variables are disallowed:
   ```hart
-  pub fun Printf (ptr u8.&, ...) s32 from "printf"
+  fun Printf (ptr u8.&, ...) s32 from "printf"
   ```
 
 ## Entry Point (`Main`)
@@ -25,7 +25,7 @@
 Functions can declare generic type parameters in `[...]`:
 
 ```hart
-pub fun Must [T, E] (@impl Context.&, @src SourceLocation, val Result[T, E]) T {
+fun Must [T, E] (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, val Result[T, E]) T {
       return match val using v {
             Error[E] => Panic("must failed")
             else => v
@@ -52,17 +52,19 @@ For the first function in a pipeline, pass arguments directly rather than chaini
 Any `@`-prefixed `snake_case` variable (e.g. `@impl`, `@src`, `@offset`) is a general **captured variable**:
 
 - **Explicitly typed in signatures**: Functions declare captured parameters with their types, e.g. `pub fun Log (@impl Context.&, @src SourceLocation, item String) :none` or `fun(@impl Context.&, String) :none`. The parameter name is part of the signature and type.
-- **Not implicitly initialized**: Captured variables are regular scoped bindings declared by the caller (e.g. `@impl = default_impl.&`, `@src = Src!()`). Calling a function without every captured `@name` defined and initialized in scope (or overridden at the call site) is a compile error.
+- **Not implicitly initialized**: Captured variables are regular scoped bindings declared by the caller (e.g. `@logger = default_logger`, `@fs = fs::default_fs.&`, `@heap = heap::default_heap.&`, `@src = Src!()`). Calling a function without every captured `@name` defined and initialized in scope (or overridden at the call site) is a compile error.
 - **Call-site overrides**: Any captured parameter can be overridden for a single call using `@name <value>`, e.g. `Log(@impl my_impl.&, @src Src!(), "started")`.
 
 ### Conventional Capture Names (Style)
 
 | Capture | Type | Purpose |
 | :--- | :--- | :--- |
-| `@impl` | `Impl.&` | Active runtime capabilities (logger, allocator, to_string, panic handler, file/stream I/O). |
+| `@logger` | `Logger` | Active logging callback (`fun(@fs fs::Fs.&, @heap heap::Heap.&, ToStringCfg, opaque.&, TypeInfo.&) :none`). |
+| `@fs` | `fs::Fs.&` | Active filesystem / stream I/O capabilities (`open`, `close`, `read`, `write`, `seek`). |
+| `@heap` | `heap::Heap.&` | Active heap allocator (`alloc`, `realloc`, `dealloc`). |
 | `@src` | `SourceLocation` | Call-site source location (`Src!()`) for logging, diagnostics, and `Must` / `Panic`. |
 
-When overriding a single capability in `@impl`, create a local `Impl` copy with struct spread (e.g. `my_impl = .{ ...default_impl, to_string = MyToString.& } as Impl`) and pass `@impl my_impl.&` (or bind `@impl = my_impl.&` in the local scope).
+When overriding `@logger`, pass `@logger MyLog` directly (e.g. `Log(@logger MyLog, "started")`) or rebind `@logger = MyLog` in the local scope. When overriding a capability in `@fs` or `@heap`, create a local copy with struct spread (e.g. `my_fs = .{ ...fs::default_fs, write MyWrite.& } as fs::Fs`) and pass `@fs my_fs.&`.
 
 ## Compiler Intrinsics
 

@@ -341,7 +341,7 @@ impl fmt::Display for Expression {
                         write!(f, ", ")?;
                     }
                     if let Some(name) = &field.name {
-                        write!(f, "{} = {}", name, field.value)?;
+                        write!(f, "{} {}", name, field.value)?;
                     } else {
                         write!(f, "...{}", field.value)?;
                     }

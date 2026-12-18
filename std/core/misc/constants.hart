@@ -1,20 +1,13 @@
 mod std
 
-pub const default_to_string_cfg ToStringCfg .{
-      oneline = :false
-      colored = :false
+pub {
+      default_to_string_cfg
+      default_logger
 }
 
-pub const default_impl Impl .{
-      logger = StdLogger
-      heap_alloc = StdHeapAlloc
-      heap_realloc = StdHeapRealloc
-      heap_dealloc = StdHeapDealloc
-      to_string = StdToString
-      panic = StdPanic
-      open = StdOpen
-      close = StdClose
-      read = StdRead
-      write = StdWrite
-      seek = StdSeek
+const default_to_string_cfg ToStringCfg .{
+      oneline :false
+      colored :true
 }
+
+const default_logger Logger StdLogger

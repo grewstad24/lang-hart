@@ -1,0 +1,204 @@
+mod std::heap
+use std::*
+
+pub {
+      Vec
+      Heap
+      default_heap
+      Alloc
+      Dealloc
+      Realloc
+      New
+      EmptyVec
+      VecReserve
+      VecPush
+      VecPushSlice
+      VecPop
+      VecGet
+      VecAsSlice
+      VecClear
+      VecFree
+}
+
+fun StdAlloc (@heap Heap.&, size usize) Result[opaque.&mut, :none] {
+      raw = libc::Malloc(size)
+      return if {
+            (raw as usize) == (0 as usize) => :error
+            else => raw
+      }
+}
+
+fun StdRealloc (@heap Heap.&, ptr opaque.&, new_size usize) Result[opaque.&mut, :none] {
+      raw = libc::Realloc(ptr, new_size)
+      return if {
+            (raw as usize) == (0 as usize) => :error
+            else => raw
+      }
+}
+
+fun StdDealloc (@heap Heap.&, ptr opaque.&) :none {
+      libc::Free(ptr)
+}
+
+type Vec [T] {
+      data Option[T.&mut]
+      len usize
+      cap usize
+}
+
+type Heap {
+      alloc   fun(@heap Heap.&, usize) Result[opaque.&mut, :none]
+      realloc fun(@heap Heap.&, opaque.&, usize) Result[opaque.&mut, :none]
+      dealloc fun(@heap Heap.&, opaque.&) :none
+}
+
+const default_heap Heap .{
+      alloc StdAlloc
+      realloc StdRealloc
+      dealloc StdDealloc
+}
+
+fun Alloc (@heap Heap.&, size usize) Result[opaque.&mut, :none] { @heap.*.alloc(size) }
+
+fun Dealloc (@heap Heap.&, ptr opaque.&) :none { @heap.*.dealloc(ptr) }
+
+fun Realloc (@heap Heap.&, ptr opaque.&, new_size usize) Result[opaque.&mut, :none] { @heap.*.realloc(ptr, new_size) }
+
+fun New [T] (@heap Heap.&, val T) Result[T.&mut, :none] {
+      match @heap.*.alloc(SizeOf!(val)) using raw {
+            Error[:none] => return :error
+            else => {
+                  typed = raw as T.&mut
+                  typed.* = val
+                  return typed
+            }
+      }
+}
+
+fun EmptyVec [T]() Vec[T] {
+      return .{
+            data :none
+            len 0 as usize
+            cap 0 as usize
+      }
+}
+
+fun VecReserve [T] (@heap Heap.&, vec Vec[T].&mut, min_cap usize) Result[:none, :none] {
+      if {
+            min_cap <= vec.*.cap => return :none
+            else => :none
+      }
+      mut new_cap = if {
+            vec.*.cap == (0 as usize) => 16 as usize
+            else => vec.*.cap
+      }
+      while new_cap < min_cap {
+            new_cap *= 2 as usize
+      }
+      dummy = (0 as usize) as T.&mut
+      elem_sz = SizeOf!(dummy.*)
+      bytes = new_cap * elem_sz
+      raw = match vec.*.data using d {
+            :none => match @heap.*.alloc(bytes) using r {
+                  Error[:none] => return :error
+                  else => r
+            }
+            else => match @heap.*.realloc(d as opaque.&, bytes) using r {
+                  Error[:none] => return :error
+                  else => r
+            }
+      }
+      vec.*.data = raw as T.&mut
+      vec.*.cap = new_cap
+      return :none
+}
+
+fun VecPush [T] (@heap Heap.&, vec Vec[T].&mut, item T) Result[:none, :none] {
+      match heap::VecReserve(vec, vec.*.len + (1 as usize)) using err {
+            Error[:none] => return :error
+            else => :none
+      }
+      match vec.*.data using d {
+            :none => return :error
+            else => {
+                  slot = (PtrAdd(d as opaque.&, vec.*.len, SizeOf!(item)) as usize) as T.&mut
+                  slot.* = item
+                  vec.*.len += 1 as usize
+                  return :none
+            }
+      }
+}
+
+fun VecPushSlice [T] (@heap Heap.&, vec Vec[T].&mut, items Slice[T]) Result[:none, :none] {
+      if {
+            items.len == (0 as usize) => return :none
+            else => :none
+      }
+      match heap::VecReserve(vec, vec.*.len + items.len) using err {
+            Error[:none] => return :error
+            else => :none
+      }
+      match vec.*.data using d {
+            :none => return :error
+            else => {
+                  elem_sz = SizeOf!(d.*)
+                  repeat items.len using i {
+                        slot = (PtrAdd(d as opaque.&, vec.*.len + i, elem_sz) as usize) as T.&mut
+                        slot.* = items[i]
+                  }
+                  vec.*.len += items.len
+                  return :none
+            }
+      }
+}
+
+fun VecPop [T] (vec Vec[T].&mut) Option[T] {
+      if {
+            vec.*.len == (0 as usize) => return :none
+            else => :none
+      }
+      match vec.*.data using d {
+            :none => return :none
+            else => {
+                  vec.*.len -= 1 as usize
+                  slot = PtrAdd(d as opaque.&, vec.*.len, SizeOf!(d.*)) as T.&
+                  return slot.*
+            }
+      }
+}
+
+fun VecGet [T] (vec Vec[T], index usize) Option[T] {
+      if {
+            index >= vec.len => return :none
+            else => :none
+      }
+      return match vec.data using d {
+            :none => :none
+            else => {
+                  slot = PtrAdd(d as opaque.&, index, SizeOf!(d.*)) as T.&
+                  yield slot.*
+            }
+      }
+}
+
+fun VecAsSlice [T] (vec Vec[T]) Slice[T] {
+      ptr = match vec.data using d {
+            :none => (0 as usize) as T.&
+            else => d as T.&
+      }
+      return .{ ptr ptr, len vec.len }
+}
+
+fun VecClear [T] (vec Vec[T].&mut) :none {
+      vec.*.len = 0 as usize
+}
+
+fun VecFree [T] (@heap Heap.&, vec Vec[T].&mut) :none {
+      match vec.*.data using d {
+            :none => :none
+            else => @heap.*.dealloc(d as opaque.&)
+      }
+      vec.*.data = :none
+      vec.*.len = 0 as usize
+      vec.*.cap = 0 as usize
+}

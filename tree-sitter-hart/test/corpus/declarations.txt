@@ -4,13 +4,17 @@ Functions and modules
 
 mod mylib::io
 use std::*
-pub use mylib::raw as raw
+pub {
+    use mylib::raw as raw
+    Add
+    Write
+}
 
-pub fun Add (a s32, b s32) s32 {
+fun Add (a s32, b s32) s32 {
     a + b
 }
 
-pub fun Write (fd s32, buf u8.&, len u64) s64 from "write"
+fun Write (fd s32, buf u8.&, len u64) s64 from "write"
 
 ---
 
@@ -22,10 +26,13 @@ pub fun Write (fd s32, buf u8.&, len u64) s64 from "write"
   (use_directive
     (module_path
       (identifier)))
-  (use_directive
-    (module_path
-      (identifier)
+  (pub_block
+    (use_directive
+      (module_path
+        (identifier)
+        (identifier))
       (identifier))
+    (identifier)
     (identifier))
   (function_declaration
     (identifier)
@@ -61,7 +68,10 @@ pub fun Write (fd s32, buf u8.&, len u64) s64 from "write"
 Types
 ==================
 
-pub type String Slice
+pub {
+    String
+}
+type String Slice
 type Integer s32 or s64 or u32 or u64
 type Node {
     val s32,
@@ -75,6 +85,8 @@ type ResizeableArray {
 ---
 
 (source_file
+  (pub_block
+    (identifier))
   (type_definition
     (type_identifier)
     (type_identifier))
@@ -113,9 +125,13 @@ type ResizeableArray {
 pub const declarations, generic defs, and mutable pointers
 ==================
 
-pub const max_size usize  1024
+pub {
+    max_size
+    Resize
+}
+const max_size usize  1024
 const default_limit 10
-pub fun Resize (vec opaque.&, len usize) opaque.& {
+fun Resize (vec opaque.&, len usize) opaque.& {
     Realloc(vec, len)
 }
 fun Identity (x u8.&mut) u8.& {
@@ -125,6 +141,9 @@ fun Identity (x u8.&mut) u8.& {
 ---
 
 (source_file
+  (pub_block
+    (identifier)
+    (identifier))
   (const_declaration
     (identifier)
     (primitive_type)

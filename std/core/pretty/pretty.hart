@@ -7,68 +7,15 @@ const pretty_sym String  "\u{1B}[36m"
 const pretty_dim String  "\u{1B}[90m"
 const pretty_key String  "\u{1B}[34m"
 
-type StringBuf {
-      ptr u8.&mut
-      len usize
-      cap usize
+fun BufPushStr (@heap heap::Heap.&, buf DynamicString.&mut, s String) Result[:none, :none] {
+      return heap::VecPushSlice(buf, s)
 }
 
-fun BufNew (@impl Impl.&) Result[StringBuf, :none] {
-      init_cap = 64 as usize
-      raw = match HeapAlloc(init_cap) using res {
-            Error[:none] => return :error
-            else => res
-      }
-      return .{
-            ptr = raw as u8.&mut
-            len = 0 as usize
-            cap = init_cap
-      }
-}
-
-fun BufEnsure (@impl Impl.&, buf StringBuf.&mut, extra usize) Result[:none, :none] {
-      needed = buf.*.len + extra
-      if {
-            needed <= buf.*.cap => return :none
-            else => :none
-      }
-      mut new_cap = buf.*.cap
-      while new_cap < needed {
-            new_cap *= 2 as usize
-      }
-      raw = match HeapRealloc(buf.*.ptr as opaque.&, new_cap) using res {
-            Error[:none] => return :error
-            else => res
-      }
-      buf.*.ptr = raw as u8.&mut
-      buf.*.cap = new_cap
-      return :none
-}
-
-fun BufPushStr (@impl Impl.&, buf StringBuf.&mut, s String) Result[:none, :none] {
-      if {
-            s.len == (0 as usize) => return :none
-            else => :none
-      }
-      match BufEnsure(buf, s.len) using err {
-            Error[:none] => return :error
-            else => :none
-      }
-      base = buf.*.ptr as usize
-      repeat s.len using i {
-            dst = (base + buf.*.len + i) as u8.&mut
-            src = ((s.ptr as usize) + i) as u8.&
-            dst.* = src.*
-      }
-      buf.*.len += s.len
-      return :none
-}
-
-fun BufPushNewline (@impl Impl.&, buf StringBuf.&mut) Result[:none, :none] {
+fun BufPushNewline (@heap heap::Heap.&, buf DynamicString.&mut) Result[:none, :none] {
       return BufPushStr(buf, "\n")
 }
 
-fun BufPushU64 (@impl Impl.&, buf StringBuf.&mut, value u64) Result[:none, :none] {
+fun BufPushU64 (@heap heap::Heap.&, buf DynamicString.&mut, value u64) Result[:none, :none] {
       if {
             value == (0 as u64) => return BufPushStr(buf, "0")
             else => :none
@@ -82,10 +29,10 @@ fun BufPushU64 (@impl Impl.&, buf StringBuf.&mut, value u64) Result[:none, :none
             (((tmp.&mut as usize) + idx) as u8.&mut).* = (48 as u8) + digit
             v = v / (10 as u64)
       }
-      return BufPushStr(buf, .{ ptr = ((tmp.& as usize) + idx) as u8.&, len = (24 as usize) - idx })
+      return BufPushStr(buf, .{ ptr ((tmp.& as usize) + idx) as u8.&, len (24 as usize) - idx })
 }
 
-fun BufPushS64 (@impl Impl.&, buf StringBuf.&mut, value s64) Result[:none, :none] {
+fun BufPushS64 (@heap heap::Heap.&, buf DynamicString.&mut, value s64) Result[:none, :none] {
       if {
             value < 0 => {
                   match BufPushStr(buf, "-") using err {
@@ -101,14 +48,14 @@ fun BufPushS64 (@impl Impl.&, buf StringBuf.&mut, value s64) Result[:none, :none
       }
 }
 
-fun BufPushS32 (@impl Impl.&, buf StringBuf.&mut, value s32) Result[:none, :none] { return BufPushS64(buf, value as s64) }
-fun BufPushU32 (@impl Impl.&, buf StringBuf.&mut, value u32) Result[:none, :none] { return BufPushU64(buf, value as u64) }
-fun BufPushS8 (@impl Impl.&, buf StringBuf.&mut, value s8) Result[:none, :none] { return BufPushS64(buf, value as s64) }
-fun BufPushU8 (@impl Impl.&, buf StringBuf.&mut, value u8) Result[:none, :none] { return BufPushU64(buf, value as u64) }
-fun BufPushS16 (@impl Impl.&, buf StringBuf.&mut, value s16) Result[:none, :none] { return BufPushS64(buf, value as s64) }
-fun BufPushU16 (@impl Impl.&, buf StringBuf.&mut, value u16) Result[:none, :none] { return BufPushU64(buf, value as u64) }
+fun BufPushS32 (@heap heap::Heap.&, buf DynamicString.&mut, value s32) Result[:none, :none] { return BufPushS64(buf, value as s64) }
+fun BufPushU32 (@heap heap::Heap.&, buf DynamicString.&mut, value u32) Result[:none, :none] { return BufPushU64(buf, value as u64) }
+fun BufPushS8 (@heap heap::Heap.&, buf DynamicString.&mut, value s8) Result[:none, :none] { return BufPushS64(buf, value as s64) }
+fun BufPushU8 (@heap heap::Heap.&, buf DynamicString.&mut, value u8) Result[:none, :none] { return BufPushU64(buf, value as u64) }
+fun BufPushS16 (@heap heap::Heap.&, buf DynamicString.&mut, value s16) Result[:none, :none] { return BufPushS64(buf, value as s64) }
+fun BufPushU16 (@heap heap::Heap.&, buf DynamicString.&mut, value u16) Result[:none, :none] { return BufPushU64(buf, value as u64) }
 
-fun BufPushColor (@impl Impl.&, buf StringBuf.&mut, color String, text String, colored Bool) Result[:none, :none] {
+fun BufPushColor (@heap heap::Heap.&, buf DynamicString.&mut, color String, text String, colored Bool) Result[:none, :none] {
       if {
             colored == :false => return BufPushStr(buf, text)
             else => :none
@@ -122,7 +69,7 @@ fun PrettyRead [T] (data opaque.&) T {
       return (data as T.&).*
 }
 
-fun BufPushUsize (@impl Impl.&, buf StringBuf.&mut, n usize) Result[:none, :none] {
+fun BufPushUsize (@heap heap::Heap.&, buf DynamicString.&mut, n usize) Result[:none, :none] {
       return BufPushU64(buf, n as u64)
 }
 
@@ -143,14 +90,115 @@ fun TypeInfoSize (info TypeInfo.&) usize {
       }
 }
 
-fun BufPushIndent (@impl Impl.&, buf StringBuf.&mut, indent usize) Result[:none, :none] {
+fun BufPushIndent (@heap heap::Heap.&, buf DynamicString.&mut, indent usize) Result[:none, :none] {
       repeat indent {
             match BufPushStr(buf, "  ") using err { Error[:none] => return :error else => :none }
       }
       return :none
 }
 
-fun ToStringWithInfo (@impl Impl.&, buf StringBuf.&mut, data opaque.&, info TypeInfo.&, indent usize, cfg ToStringCfg) Result[:none, :none] {
+fun BufPushTypeName (@heap heap::Heap.&, buf DynamicString.&mut, info TypeInfo.&, cfg ToStringCfg) Result[:none, :none] {
+      return match info.* using ti {
+            (:int, IntInfo) => {
+                  ii = ti.1
+                  name = if {
+                        ii.is_signed == :true => if {
+                              ii.size == (1 as usize) => "s8"
+                              ii.size == (2 as usize) => "s16"
+                              ii.size == (4 as usize) => "s32"
+                              else => "s64"
+                        }
+                        else => if {
+                              ii.size == (1 as usize) => "u8"
+                              ii.size == (2 as usize) => "u16"
+                              ii.size == (4 as usize) => "u32"
+                              else => "u64"
+                        }
+                  }
+                  return BufPushColor(buf, pretty_sym, name, cfg.colored)
+            }
+            (:bool, BoolInfo) => BufPushColor(buf, pretty_sym, "Bool", cfg.colored)
+            (:string, StringInfo) => BufPushColor(buf, pretty_sym, "String", cfg.colored)
+            (:symbol, SymbolInfo) => {
+                  match BufPushStr(buf, ":") using err { Error[:none] => return :error else => :none }
+                  return BufPushColor(buf, pretty_sym, ti.1.name, cfg.colored)
+            }
+            (:pointer, PointerInfo) => {
+                  pi = ti.1
+                  match BufPushTypeName(buf, pi.element, cfg) using err { Error[:none] => return :error else => :none }
+                  suffix = if { pi.is_mut == :true => ".&mut" else => ".&" }
+                  return BufPushStr(buf, suffix)
+            }
+            (:array, ArrayInfo) => {
+                  ai = ti.1
+                  match BufPushStr(buf, "[") using err { Error[:none] => return :error else => :none }
+                  match BufPushUsize(buf, ai.len) using err { Error[:none] => return :error else => :none }
+                  match BufPushStr(buf, "]") using err { Error[:none] => return :error else => :none }
+                  return BufPushTypeName(buf, ai.element, cfg)
+            }
+            (:struct, StructInfo) => BufPushColor(buf, pretty_sym, ti.1.name, cfg.colored)
+            (:tuple, TupleInfo) => {
+                  tpi = ti.1
+                  match BufPushStr(buf, "(") using err { Error[:none] => return :error else => :none }
+                  repeat tpi.fields.len using i {
+                        if {
+                              i > (0 as usize) => match BufPushStr(buf, ", ") using err { Error[:none] => return :error else => :none }
+                              else => :none
+                        }
+                        field = tpi.fields[i]
+                        match BufPushTypeName(buf, field.info, cfg) using err { Error[:none] => return :error else => :none }
+                  }
+                  if {
+                        tpi.fields.len == (1 as usize) => match BufPushStr(buf, ",") using err { Error[:none] => return :error else => :none }
+                        else => :none
+                  }
+                  return BufPushStr(buf, ")")
+            }
+            (:union, UnionInfo) => BufPushColor(buf, pretty_sym, ti.1.name, cfg.colored)
+            (:opaque, OpaqueInfo) => BufPushColor(buf, pretty_dim, "opaque", cfg.colored)
+            (:never, NeverInfo) => BufPushColor(buf, pretty_dim, "never", cfg.colored)
+            (:fun, FunInfo) => BufPushFunSig(buf, ti.1, cfg)
+      }
+}
+
+fun BufPushFunSig (@heap heap::Heap.&, buf DynamicString.&mut, fi FunInfo, cfg ToStringCfg) Result[:none, :none] {
+      match BufPushColor(buf, pretty_dim, "fun(", cfg.colored) using err { Error[:none] => return :error else => :none }
+      mut has_item = :false as Bool
+      repeat fi.captured.len using i {
+            if {
+                  has_item == :true => match BufPushStr(buf, ", ") using err { Error[:none] => return :error else => :none }
+                  else => :none
+            }
+            has_item = :true
+            cap = fi.captured[i]
+            match BufPushColor(buf, pretty_key, cap.name, cfg.colored) using err { Error[:none] => return :error else => :none }
+            match BufPushStr(buf, " ") using err { Error[:none] => return :error else => :none }
+            match BufPushTypeName(buf, cap.info, cfg) using err { Error[:none] => return :error else => :none }
+      }
+      repeat fi.params.len using i {
+            if {
+                  has_item == :true => match BufPushStr(buf, ", ") using err { Error[:none] => return :error else => :none }
+                  else => :none
+            }
+            has_item = :true
+            param_info = fi.params[i]
+            match BufPushTypeName(buf, param_info, cfg) using err { Error[:none] => return :error else => :none }
+      }
+      if {
+            fi.is_variadic == :true => {
+                  if {
+                        has_item == :true => match BufPushStr(buf, ", ") using err { Error[:none] => return :error else => :none }
+                        else => :none
+                  }
+                  match BufPushColor(buf, pretty_dim, "...", cfg.colored) using err { Error[:none] => return :error else => :none }
+            }
+            else => :none
+      }
+      match BufPushColor(buf, pretty_dim, ") ", cfg.colored) using err { Error[:none] => return :error else => :none }
+      return BufPushTypeName(buf, fi.return_type, cfg)
+}
+
+fun ToStringWithInfo (@heap heap::Heap.&, buf DynamicString.&mut, data opaque.&, info TypeInfo.&, indent usize, cfg ToStringCfg) Result[:none, :none] {
       return match info.* using ti {
             (:int, IntInfo) => {
                   ii = ti.1
@@ -258,14 +306,13 @@ fun ToStringWithInfo (@impl Impl.&, buf StringBuf.&mut, data opaque.&, info Type
             (:struct, StructInfo) => {
                   si = ti.1
                   if {
-                        si.field_count == (0 as usize) => return BufPushStr(buf, ".{}")
+                        si.fields.len == (0 as usize) => return BufPushStr(buf, ".{}")
                         else => :none
                   }
                   open = if { cfg.oneline == :true => ".{ " else => ".{\n" }
                   match BufPushStr(buf, open) using err { Error[:none] => return :error else => :none }
-                  field_size = SizeOf!(si.fields.*)
                   next_indent = indent + (1 as usize)
-                  repeat si.field_count using i {
+                  repeat si.fields.len using i {
                         if {
                               i > (0 as usize) => if {
                                     cfg.oneline == :true => match BufPushStr(buf, ", ") using err { Error[:none] => return :error else => :none }
@@ -277,10 +324,9 @@ fun ToStringWithInfo (@impl Impl.&, buf StringBuf.&mut, data opaque.&, info Type
                               cfg.oneline == :false => match BufPushIndent(buf, next_indent) using err { Error[:none] => return :error else => :none }
                               else => :none
                         }
-                        field_ptr = PtrAdd(si.fields as opaque.&, i, field_size)
-                        field = PrettyRead[FieldInfo](field_ptr)
+                        field = si.fields[i]
                         match BufPushColor(buf, pretty_key, field.name, cfg.colored) using err { Error[:none] => return :error else => :none }
-                        match BufPushStr(buf, " = ") using err { Error[:none] => return :error else => :none }
+                        match BufPushStr(buf, " ") using err { Error[:none] => return :error else => :none }
                         val_ptr = PtrAddBytes(data, field.offset)
                         match ToStringWithInfo(buf, val_ptr, field.info, next_indent, cfg) using err { Error[:none] => return :error else => :none }
                   }
@@ -296,14 +342,13 @@ fun ToStringWithInfo (@impl Impl.&, buf StringBuf.&mut, data opaque.&, info Type
             (:tuple, TupleInfo) => {
                   tpi = ti.1
                   if {
-                        tpi.field_count == (0 as usize) => return BufPushStr(buf, ".()")
+                        tpi.fields.len == (0 as usize) => return BufPushStr(buf, ".()")
                         else => :none
                   }
                   open = if { cfg.oneline == :true => ".(" else => ".(\n" }
                   match BufPushStr(buf, open) using err { Error[:none] => return :error else => :none }
-                  field_size = SizeOf!(tpi.fields.*)
                   next_indent = indent + (1 as usize)
-                  repeat tpi.field_count using i {
+                  repeat tpi.fields.len using i {
                         if {
                               i > (0 as usize) => if {
                                     cfg.oneline == :true => match BufPushStr(buf, ", ") using err { Error[:none] => return :error else => :none }
@@ -315,14 +360,13 @@ fun ToStringWithInfo (@impl Impl.&, buf StringBuf.&mut, data opaque.&, info Type
                               cfg.oneline == :false => match BufPushIndent(buf, next_indent) using err { Error[:none] => return :error else => :none }
                               else => :none
                         }
-                        field_ptr = PtrAdd(tpi.fields as opaque.&, i, field_size)
-                        field = PrettyRead[FieldInfo](field_ptr)
+                        field = tpi.fields[i]
                         val_ptr = PtrAddBytes(data, field.offset)
                         match ToStringWithInfo(buf, val_ptr, field.info, next_indent, cfg) using err { Error[:none] => return :error else => :none }
                   }
                   if {
                         cfg.oneline == :true => if {
-                              tpi.field_count == (1 as usize) => match BufPushStr(buf, ",") using err { Error[:none] => return :error else => :none }
+                              tpi.fields.len == (1 as usize) => match BufPushStr(buf, ",") using err { Error[:none] => return :error else => :none }
                               else => :none
                         }
                         else => {
@@ -336,9 +380,8 @@ fun ToStringWithInfo (@impl Impl.&, buf StringBuf.&mut, data opaque.&, info Type
                   ui = ti.1
                   tag = (data as u8.&).* as usize
                   return if {
-                        tag < ui.variant_count => {
-                              var_ptr_ptr = PtrAdd(ui.variants as opaque.&, tag, SizeOf!(ui.variants.*))
-                              var_info = PrettyRead[TypeInfo.&](var_ptr_ptr)
+                        tag < ui.variants.len => {
+                              var_info = ui.variants[tag]
                               payload_ptr = PtrAddBytes(data, 8 as usize)
                               return ToStringWithInfo(buf, payload_ptr, var_info, indent, cfg)
                         }
@@ -347,26 +390,27 @@ fun ToStringWithInfo (@impl Impl.&, buf StringBuf.&mut, data opaque.&, info Type
             }
             (:opaque, OpaqueInfo) => BufPushColor(buf, pretty_dim, "opaque", cfg.colored)
             (:never, NeverInfo) => BufPushColor(buf, pretty_dim, "never", cfg.colored)
-            (:fun, FunInfo) => BufPushColor(buf, pretty_dim, "fun", cfg.colored)
+            (:fun, FunInfo) => BufPushFunSig(buf, ti.1, cfg)
       }
 }
 
-pub fun StdToString (@impl Impl.&, data opaque.&, info TypeInfo.&, cfg ToStringCfg) Result[String, :none] {
-      mut buf = match BufNew() using res {
-            Error[:none] => return :error
-            else => res
-      }
+pub {
+      ToString
+}
+
+fun ToStringFromInfo (@heap heap::Heap.&, data opaque.&, info TypeInfo.&, cfg ToStringCfg) Result[String, :none] {
+      mut buf = heap::EmptyVec[u8]()
       match ToStringWithInfo(buf.&mut, data, info, 0 as usize, cfg) using err {
             Error[:none] => {
-                  HeapDealloc(buf.ptr as opaque.&)
+                  heap::VecFree(buf.&mut)
                   return :error
             }
             else => :none
       }
-      return .{ ptr = buf.ptr as u8.&, len = buf.len }
+      return heap::VecAsSlice(buf)
 }
 
-pub fun ToString [T] (@impl Impl.&, item T, cfg ToStringCfg) Result[String, :none] {
-      info = TypeInfo![T]()
-      return @impl.*.to_string(item.& as opaque.&, info.&, cfg)
+fun ToString [T] (@heap heap::Heap.&, item T, cfg ToStringCfg) Result[String, :none] {
+      ti = TypeInfo![T]()
+      return ToStringFromInfo(item.& as opaque.&, ti.&, cfg)
 }

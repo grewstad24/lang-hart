@@ -495,6 +495,81 @@ fn canonicalize_expression(expr: &Expression, checker: &Checker) -> Result<Expre
     }
 }
 
+fn insert_qualified_global_def(
+    global_resolved_definitions: &mut HashMap<String, Type>,
+    module_name: Option<&str>,
+    def_name: &str,
+    ty: Type,
+) {
+    global_resolved_definitions.insert(def_name.to_string(), ty.clone());
+    if let Some(name) = module_name {
+        let segments: Vec<&str> = name.split("::").collect();
+        for start in 0..segments.len() {
+            let qualified = format!("{}::{}", segments[start..].join("::"), def_name);
+            global_resolved_definitions.insert(qualified, ty.clone());
+        }
+    }
+}
+
+fn canonicalize_module_aliases(
+    modules: &mut [crate::syntax::LogicalModule],
+    module_scopes: &mut [crate::sema::ModuleScope],
+) {
+    for _ in 0..3 {
+        let mut shared_canonical_targets: HashMap<(String, String), Type> = HashMap::new();
+        for (module, scope) in modules.iter().zip(module_scopes.iter()) {
+            let checker = Checker::new(scope);
+            for (name, prov) in &scope.type_aliases {
+                if !prov.item.type_parameters.is_empty() {
+                    continue;
+                }
+                if module.source_files.iter().any(|f| f.file_path == prov.originating_file) || !module.uses.is_empty() {
+                    if let Ok(target) = canonicalize_type(&prov.item.target, &checker) {
+                        shared_canonical_targets.entry((prov.originating_file.clone(), name.clone())).or_insert(target);
+                    }
+                }
+            }
+            for (name, prov) in &scope.home_type_aliases {
+                if !prov.item.type_parameters.is_empty() {
+                    continue;
+                }
+                if module.source_files.iter().any(|f| f.file_path == prov.originating_file) || !module.uses.is_empty() {
+                    if let Ok(target) = canonicalize_type(&prov.item.target, &checker) {
+                        shared_canonical_targets.entry((prov.originating_file.clone(), name.clone())).or_insert(target);
+                    }
+                }
+            }
+            for file in &module.source_files {
+                for alias in &file.type_aliases {
+                    if let Ok(target) = canonicalize_type(&alias.target, &checker) {
+                        shared_canonical_targets.entry((file.file_path.clone(), alias.name.clone())).or_insert(target);
+                    }
+                }
+            }
+        }
+
+        for (module, scope) in modules.iter_mut().zip(module_scopes.iter_mut()) {
+            for (name, prov) in scope.type_aliases.iter_mut() {
+                if let Some(target) = shared_canonical_targets.get(&(prov.originating_file.clone(), name.clone())) {
+                    prov.item.target = target.clone();
+                }
+            }
+            for (name, prov) in scope.home_type_aliases.iter_mut() {
+                if let Some(target) = shared_canonical_targets.get(&(prov.originating_file.clone(), name.clone())) {
+                    prov.item.target = target.clone();
+                }
+            }
+            for file in &mut module.source_files {
+                for alias in &mut file.type_aliases {
+                    if let Some(target) = shared_canonical_targets.get(&(file.file_path.clone(), alias.name.clone())) {
+                        alias.target = target.clone();
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub fn check_project(project_dir: &Path) -> Result<(), String> {
     let mut search_dirs = Vec::new();
     let local_std = PathBuf::from("std");
@@ -513,7 +588,8 @@ pub fn check_project(project_dir: &Path) -> Result<(), String> {
     }
 
     let resolver = ModuleResolver::new();
-    let module_scopes = resolver.resolve_modules(&modules)?;
+    let mut module_scopes = resolver.resolve_modules(&modules)?;
+    canonicalize_module_aliases(&mut modules, &mut module_scopes);
 
     let mut global_resolved_definitions: HashMap<String, Type> = HashMap::new();
     for _ in 0..10 {
@@ -524,9 +600,13 @@ pub fn check_project(project_dir: &Path) -> Result<(), String> {
             for file in &mut module.source_files {
                 checker.current_file_path = file.file_path.clone();
                 for def in &file.definitions {
-                    if !def.is_polymorphic && def.signature.is_none() && !global_resolved_definitions.contains_key(&def.name) {
+                    let full_key = match &module.name {
+                        Some(name) => format!("{}::{}", name, def.name),
+                        None => def.name.clone(),
+                    };
+                    if !def.is_polymorphic && def.signature.is_none() && !global_resolved_definitions.contains_key(&full_key) {
                         if let Ok(ty) = checker.resolve_definition(&def.name) {
-                            global_resolved_definitions.insert(def.name.clone(), ty);
+                            insert_qualified_global_def(&mut global_resolved_definitions, module.name.as_deref(), &def.name, ty);
                             progress = true;
                         }
                     }
@@ -598,60 +678,7 @@ pub fn compile_project_to(project_dir: &Path, output_dir: &Path) -> Result<PathB
     println!("  [2/6] Resolve module scopes      ({})", format_duration(step_start.elapsed()));
 
     let step_start = Instant::now();
-
-    for _ in 0..3 {
-        let mut shared_canonical_targets: HashMap<(String, String), Type> = HashMap::new();
-        for (module, scope) in modules.iter().zip(module_scopes.iter()) {
-            let checker = Checker::new(scope);
-            for (name, prov) in &scope.type_aliases {
-                if !prov.item.type_parameters.is_empty() {
-                    continue;
-                }
-                if module.source_files.iter().any(|f| f.file_path == prov.originating_file) || !module.uses.is_empty() {
-                    if let Ok(target) = canonicalize_type(&prov.item.target, &checker) {
-                        shared_canonical_targets.entry((prov.originating_file.clone(), name.clone())).or_insert(target);
-                    }
-                }
-            }
-            for (name, prov) in &scope.home_type_aliases {
-                if !prov.item.type_parameters.is_empty() {
-                    continue;
-                }
-                if module.source_files.iter().any(|f| f.file_path == prov.originating_file) || !module.uses.is_empty() {
-                    if let Ok(target) = canonicalize_type(&prov.item.target, &checker) {
-                        shared_canonical_targets.entry((prov.originating_file.clone(), name.clone())).or_insert(target);
-                    }
-                }
-            }
-            for file in &module.source_files {
-                for alias in &file.type_aliases {
-                    if let Ok(target) = canonicalize_type(&alias.target, &checker) {
-                        shared_canonical_targets.entry((file.file_path.clone(), alias.name.clone())).or_insert(target);
-                    }
-                }
-            }
-        }
-
-        for (module, scope) in modules.iter_mut().zip(module_scopes.iter_mut()) {
-            for (name, prov) in scope.type_aliases.iter_mut() {
-                if let Some(target) = shared_canonical_targets.get(&(prov.originating_file.clone(), name.clone())) {
-                    prov.item.target = target.clone();
-                }
-            }
-            for (name, prov) in scope.home_type_aliases.iter_mut() {
-                if let Some(target) = shared_canonical_targets.get(&(prov.originating_file.clone(), name.clone())) {
-                    prov.item.target = target.clone();
-                }
-            }
-            for file in &mut module.source_files {
-                for alias in &mut file.type_aliases {
-                    if let Some(target) = shared_canonical_targets.get(&(file.file_path.clone(), alias.name.clone())) {
-                        alias.target = target.clone();
-                    }
-                }
-            }
-        }
-    }
+    canonicalize_module_aliases(&mut modules, &mut module_scopes);
     println!("  [3/6] Specialise & monomorphize  ({})", format_duration(step_start.elapsed()));
 
     let step_start = Instant::now();
@@ -665,9 +692,13 @@ pub fn compile_project_to(project_dir: &Path, output_dir: &Path) -> Result<PathB
             for file in &mut module.source_files {
                 checker.current_file_path = file.file_path.clone();
                 for def in &file.definitions {
-                    if !def.is_polymorphic && def.signature.is_none() && !global_resolved_definitions.contains_key(&def.name) {
+                    let full_key = match &module.name {
+                        Some(name) => format!("{}::{}", name, def.name),
+                        None => def.name.clone(),
+                    };
+                    if !def.is_polymorphic && def.signature.is_none() && !global_resolved_definitions.contains_key(&full_key) {
                         if let Ok(ty) = checker.resolve_definition(&def.name) {
-                            global_resolved_definitions.insert(def.name.clone(), ty);
+                            insert_qualified_global_def(&mut global_resolved_definitions, module.name.as_deref(), &def.name, ty);
                             progress = true;
                         }
                     }

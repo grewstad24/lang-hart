@@ -178,6 +178,9 @@ impl ModuleResolver {
                         continue;
                     }
                     let mut resolved_def = def.clone();
+                    if let Some(const_ty) = &mut resolved_def.const_type {
+                        *const_ty = expand_type_aliases_with_map(const_ty, &module_aliases);
+                    }
                     if let Some(sig) = &mut resolved_def.signature {
                         for p in &mut sig.parameters {
                             p.ty = expand_type_aliases_with_map(&p.ty, &module_aliases);
@@ -442,8 +445,22 @@ impl ModuleResolver {
                 }
             }
 
+            let mut seen_uses: HashSet<(String, bool)> = HashSet::new();
+            let mut imported_submodules: HashSet<String> = HashSet::new();
+
             for u in &module.uses {
                 let path_str = u.path.join("::");
+                let display_use = if u.is_glob {
+                    format!("{}::*", path_str)
+                } else {
+                    path_str.clone()
+                };
+                if !seen_uses.insert((path_str.clone(), u.is_glob)) {
+                    return Err(format_error(
+                        &u.span,
+                        &format!("duplicate 'use {}' directive", display_use),
+                    ));
+                }
                 if u.is_glob {
                     let Some(exported) = self.namespace_registry.get(&path_str) else {
                         return Err(format_error(
@@ -473,12 +490,19 @@ impl ModuleResolver {
                     }
                     if let Some(subs) = self.submodules.get(&path_str) {
                         for (short_name, full_name) in subs {
+                            imported_submodules.insert(full_name.clone());
                             local_mod_aliases
                                 .entry(short_name.clone())
                                 .or_insert_with(|| full_name.clone());
                         }
                     }
                 } else if self.namespace_registry.contains_key(&path_str) || self.submodules.contains_key(&path_str) {
+                    if !imported_submodules.insert(path_str.clone()) {
+                        return Err(format_error(
+                            &u.span,
+                            &format!("duplicate 'use {}' directive", display_use),
+                        ));
+                    }
                     let short = u.path.last().unwrap().clone();
                     local_mod_aliases.insert(short, path_str);
                 } else if u.path.len() >= 2 {

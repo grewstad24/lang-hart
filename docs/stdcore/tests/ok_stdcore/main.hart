@@ -16,16 +16,14 @@ fun StreamChunk (chunk String) :none {
     }
 }
 
-fun SilentToString (@impl Impl.&, data opaque.&, info TypeInfo.&, cfg ToStringCfg) Result[String, :none] {
-    return ""
-}
-
-fun SilentLog (@impl Impl.&, @src SourceLocation, level :log_info or :log_warn or :log_error, item String) :none {
+fun SilentLog (@fs fs::Fs.&, @heap heap::Heap.&, cfg ToStringCfg, data opaque.&, info TypeInfo.&) :none {
     return :none
 }
 
 fun Main () s32 {
-    @impl = default_impl.&
+    @logger = default_logger
+    @fs = fs::default_fs.&
+    @heap = heap::default_heap.&
     @src = Src!()
 
     # 1. Boolean logic
@@ -87,31 +85,71 @@ fun Main () s32 {
         else => :none
     }
 
-    # 4. Heap allocation, HeapNew, EmptyVec, NulTerminate
-    raw = Must(HeapAlloc(16 as usize))
-    raw2 = Must(HeapRealloc(raw, 32 as usize))
-    HeapDealloc(raw2)
+    # 4. Allocation, New, EmptyVec, NulTerminate
+    raw = Must(heap::Alloc(16 as usize))
+    raw2 = Must(heap::Realloc(raw, 32 as usize))
+    heap::Dealloc(raw2)
 
-    boxed = Must(HeapNew[s64](99))
+    boxed = Must(heap::New[s64](99))
     if {
         boxed.* != 99 => return 45
         else => :none
     }
-    HeapDealloc(boxed as opaque.&)
+    heap::Dealloc(boxed as opaque.&)
 
-    empty_v = EmptyVec[s32]()
+    empty_v = heap::EmptyVec[s32]()
     if {
         empty_v.len != (0 as usize) => return 46
         empty_v.cap != (0 as usize) => return 47
         else => :none
     }
+    match empty_v.data {
+        :none => :none
+        else => return 61
+    }
+
+    mut nums = heap::EmptyVec[s32]()
+    Must(heap::VecPush(nums.&mut, 10 as s32))
+    Must(heap::VecPush(nums.&mut, 20 as s32))
+    if {
+        nums.len != (2 as usize) => return 62
+        else => :none
+    }
+    match heap::VecGet(nums, 1 as usize) {
+        s32 => :none
+        else => return 63
+    }
+    match heap::VecPop(nums.&mut) {
+        s32 => :none
+        else => return 64
+    }
+    nums_slice = heap::VecAsSlice(nums)
+    if {
+        nums_slice.len != (1 as usize) => return 65
+        else => :none
+    }
+    heap::VecClear(nums.&mut)
+    if {
+        nums.len != (0 as usize) => return 66
+        else => :none
+    }
+    heap::VecFree(nums.&mut)
+
+    mut ds = heap::EmptyVec[u8]() as DynamicString
+    Must(heap::VecPushSlice(ds.&mut, "hi"))
+    ds_str = heap::VecAsSlice(ds) as String
+    if {
+        ds_str.len != (2 as usize) => return 67
+        else => :none
+    }
+    heap::VecFree(ds.&mut)
 
     cstr = Must(NulTerminate("abc"))
     if {
         (PtrAddBytes(cstr as opaque.&, 3 as usize) as u8.&).* != (0 as u8) => return 48
         else => :none
     }
-    HeapDealloc(cstr as opaque.&)
+    heap::Dealloc(cstr as opaque.&)
 
     # 5. Must on Result[T, E] and partial [_] inference
     if {
@@ -121,133 +159,115 @@ fun Main () s32 {
     }
 
     # 6. Print (integers, strings, atoms, bools, ptrs, arrays, structs, tuples, unions)
-    pt = .{ x = 10, y = 20 } as Point
+    pt = .{ x 10, y 20 } as Point
     t0 = .()
     t1 = .(7,)
     t2 = .(1, "two", :three)
     u_val = 42 as s64 or String
     s_s8 = Must(ToString(-8 as s8, default_to_string_cfg))
-    HeapDealloc(s_s8.ptr as opaque.&)
+    heap::Dealloc(s_s8.ptr as opaque.&)
     s_u8 = Must(ToString(8 as u8, default_to_string_cfg))
-    HeapDealloc(s_u8.ptr as opaque.&)
+    heap::Dealloc(s_u8.ptr as opaque.&)
     s_s16 = Must(ToString(-16 as s16, default_to_string_cfg))
-    HeapDealloc(s_s16.ptr as opaque.&)
+    heap::Dealloc(s_s16.ptr as opaque.&)
     s_u16 = Must(ToString(16 as u16, default_to_string_cfg))
-    HeapDealloc(s_u16.ptr as opaque.&)
+    heap::Dealloc(s_u16.ptr as opaque.&)
     s_s32 = Must(ToString(-32 as s32, default_to_string_cfg))
-    HeapDealloc(s_s32.ptr as opaque.&)
+    heap::Dealloc(s_s32.ptr as opaque.&)
     s_u32 = Must(ToString(32 as u32, default_to_string_cfg))
-    HeapDealloc(s_u32.ptr as opaque.&)
+    heap::Dealloc(s_u32.ptr as opaque.&)
     s_s64 = Must(ToString(-64, default_to_string_cfg))
-    HeapDealloc(s_s64.ptr as opaque.&)
+    heap::Dealloc(s_s64.ptr as opaque.&)
     s_u64 = Must(ToString(64 as u64, default_to_string_cfg))
-    HeapDealloc(s_u64.ptr as opaque.&)
+    heap::Dealloc(s_u64.ptr as opaque.&)
     s_str = Must(ToString("hi", default_to_string_cfg))
-    HeapDealloc(s_str.ptr as opaque.&)
+    heap::Dealloc(s_str.ptr as opaque.&)
     s_sym = Must(ToString(:ok, default_to_string_cfg))
-    HeapDealloc(s_sym.ptr as opaque.&)
+    heap::Dealloc(s_sym.ptr as opaque.&)
     s_bool = Must(ToString(:true, default_to_string_cfg))
-    HeapDealloc(s_bool.ptr as opaque.&)
+    heap::Dealloc(s_bool.ptr as opaque.&)
     s_ptr = Must(ToString(pt.&, default_to_string_cfg))
-    HeapDealloc(s_ptr.ptr as opaque.&)
+    heap::Dealloc(s_ptr.ptr as opaque.&)
     s_arr = Must(ToString([1, 2, 3], default_to_string_cfg))
-    HeapDealloc(s_arr.ptr as opaque.&)
+    heap::Dealloc(s_arr.ptr as opaque.&)
     s_pt = Must(ToString(pt, default_to_string_cfg))
-    HeapDealloc(s_pt.ptr as opaque.&)
-    s_nocolor = Must(ToString(-8 as s8, .{ oneline = :true, colored = :false }))
+    heap::Dealloc(s_pt.ptr as opaque.&)
+    s_nocolor = Must(ToString(-8 as s8, .{ oneline :true, colored :false }))
     if {
         s_nocolor.len != (2 as usize) => return 48
         else => :none
     }
-    HeapDealloc(s_nocolor.ptr as opaque.&)
-    s_pt_one = Must(ToString(pt, .{ oneline = :true, colored = :true }))
+    heap::Dealloc(s_nocolor.ptr as opaque.&)
+    s_pt_one = Must(ToString(pt, .{ oneline :true, colored :true }))
     if {
         s_pt_one.len == (0 as usize) => return 49
         else => :none
     }
-    HeapDealloc(s_pt_one.ptr as opaque.&)
+    heap::Dealloc(s_pt_one.ptr as opaque.&)
     s_t0 = Must(ToString(t0, default_to_string_cfg))
-    HeapDealloc(s_t0.ptr as opaque.&)
-    s_t1 = Must(ToString(t1, .{ oneline = :true, colored = :false }))
-    HeapDealloc(s_t1.ptr as opaque.&)
-    s_t2 = Must(ToString(t2, .{ oneline = :true, colored = :false }))
-    HeapDealloc(s_t2.ptr as opaque.&)
+    heap::Dealloc(s_t0.ptr as opaque.&)
+    s_t1 = Must(ToString(t1, .{ oneline :true, colored :false }))
+    heap::Dealloc(s_t1.ptr as opaque.&)
+    s_t2 = Must(ToString(t2, .{ oneline :true, colored :false }))
+    heap::Dealloc(s_t2.ptr as opaque.&)
     s_u = Must(ToString(u_val, default_to_string_cfg))
-    HeapDealloc(s_u.ptr as opaque.&)
+    heap::Dealloc(s_u.ptr as opaque.&)
 
-    # 7. Logging & ToString with overridden @impl
-    quiet_impl = .{
-        ...default_impl
-        logger = SilentLog.&
-        to_string = SilentToString.&
-    } as Impl
-    q1 = Must(ToString(@impl quiet_impl.&, "silenced print", default_to_string_cfg))
-    q2 = Must(ToString(@impl quiet_impl.&, .(1, "silenced"), .{ oneline = :true, colored = :false }))
-    if {
-        q1.len != (0 as usize) => return 50
-        q2.len != (0 as usize) => return 51
-        else => :none
-    }
-    silent_impl = .{
-        ...default_impl
-        logger = SilentLog.&
-        to_string = SilentToString.&
-    } as Impl
-    Log(@impl silent_impl.&, "info msg")
-    LogWarn(@impl quiet_impl.&, "warn msg")
-    LogError(@impl quiet_impl.&, "error msg")
-    Log(@impl quiet_impl.&, @src @src, "src msg")
+    # 7. Logging with overridden @logger
+    Log(@logger SilentLog, "info msg")
+    Log(@logger SilentLog, .(:log_warn, @src, 42 as s32))
+    Log(@logger SilentLog, .(:log_error, @src, .{ ok :true, code 7 }))
 
     # 8. File & stream I/O
     path = "/tmp/hart_box_stdcore_test.txt"
     path_copy = "/tmp/hart_box_stdcore_copy.txt"
-    Must(WriteFile(path, "box "))
-    Must(AppendToFile(path, "runtime!"))
-    content = Must(ReadFile(path))
+    Must(fs::WriteFile(path, "box "))
+    Must(fs::AppendToFile(path, "runtime!"))
+    content = Must(fs::ReadFile(path))
     if {
         content.len != (12 as usize) => return 60
         else => :none
     }
-    HeapDealloc(content.ptr as opaque.&)
+    heap::Dealloc(content.ptr as opaque.&)
 
-    # OpenFile + SeekFile + ReadBytes
-    f = Must(OpenFile(path, :read))
-    end_pos = Must(SeekFile(f, 0, :end))
+    # FsOpen + FsSeek + FsRead
+    f = Must(fs::Open(path, :read))
+    end_pos = Must(fs::Seek(f, 0, :end))
     if {
         end_pos != (12 as u64) => return 61
         else => :none
     }
-    Must(SeekFile(f, 0, :start))
+    Must(fs::Seek(f, 0, :start))
     mut buf = [0 as u8, 0 as u8, 0 as u8, 0 as u8]
-    n_read = Must(ReadBytes(f, buf[0].&mut, 4 as usize))
+    n_read = Must(fs::Read(f, buf[0].&mut, 4 as usize))
     if {
         n_read != (4 as usize) => return 62
         else => :none
     }
-    Must(CloseFile(f))
+    Must(fs::Close(f))
 
     # CopyStream
-    src_f = Must(OpenFile(path, :read))
-    dst_f = Must(OpenFile(path_copy, :write))
-    Must(CopyStream(src_f, dst_f, 4 as usize))
-    Must(CloseFile(src_f))
-    Must(CloseFile(dst_f))
-    copied = Must(ReadFile(path_copy))
+    src_f = Must(fs::Open(path, :read))
+    dst_f = Must(fs::Open(path_copy, :write))
+    Must(fs::CopyStream(src_f, dst_f, 4 as usize))
+    Must(fs::Close(src_f))
+    Must(fs::Close(dst_f))
+    copied = Must(fs::ReadFile(path_copy))
     if {
         copied.len != (12 as usize) => return 63
         else => :none
     }
-    HeapDealloc(copied.ptr as opaque.&)
+    heap::Dealloc(copied.ptr as opaque.&)
 
     # StreamFile
-    stream_f = Must(OpenFile(path, :read))
-    Must(StreamFile(stream_f, 4 as usize, StreamChunk.&))
-    Must(CloseFile(stream_f))
+    stream_f = Must(fs::Open(path, :read))
+    Must(fs::StreamFile(stream_f, 4 as usize, StreamChunk.&))
+    Must(fs::Close(stream_f))
 
-    # OpenFile error path
-    missing = OpenFile("/tmp/hart_definitely_missing_file_98765.txt", :read)
+    # FsOpen error path
+    missing = fs::Open("/tmp/hart_definitely_missing_file_98765.txt", :read)
     missing_ok = match missing using err {
-        (:error, IoErrorReason) => match err.1 {
+        (:error, fs::FsErrorReason) => match err.1 {
             :not_found => 0
             else => 1
         }

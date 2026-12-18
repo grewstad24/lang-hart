@@ -1,6 +1,6 @@
 # Hart Language & `std/core` Semantics
 
-Hart is a statically typed, compiled systems language targeting native executables via LLVM and Cosmopolitan Libc (`cosmocc`). The `std/core` library provides core types (`Bool`, `String`, `Integer`, `Slice[T]`, `Vec[T]`, `Error[E]`, `Result[T, E]`, `TypeInfo`, `Impl`, etc.), `default_impl`, and core operations in `std/core/` which are automatically discovered by the compiler.
+Hart is a statically typed, compiled systems language targeting native executables via LLVM and Cosmopolitan Libc (`cosmocc`). The `std/core` library provides core types (`Bool`, `String`, `Integer`, `Slice[T]`, `Vec[T]`, `Error[E]`, `Result[T, E]`, `TypeInfo`, `Logger`, `Fs`, `Heap`, `default_logger`, `default_fs`, `default_heap`, and core operations in `std/core/` which are automatically discovered by the compiler.
 
 ## Documentation Index
 
@@ -9,7 +9,7 @@ Hart is a statically typed, compiled systems language targeting native executabl
 | [Types & Casting](types_and_casting/README.md) | Primitives, atoms, pointers (`.&` / `.&mut`), arrays, slices, structs, tuples, unions (`or`), mutability, coercions, and `as` casts | [tests](types_and_casting/tests/) |
 | [Control Flow](control_flow/README.md) | Blocks & `yield`, `if`, `match`, loops (`repeat`, `for`, `while`, `until`), `break`, `continue`, `return`, `defer`, and error-discarding rules | [tests](control_flow/tests/) |
 | [Functions & Intrinsics](functions_and_intrinsics/README.md) | `fun`, `fun ... from`, `Main` entry point, generics (`[...]`), UFCS, captured `@variables`, and `@` / `!` intrinsics | [tests](functions_and_intrinsics/tests/) |
-| [Modules & Namespaces](modules_and_namespaces/README.md) | Directory discovery, `mod`, `use`, `pub use`, `pub` visibility, `::` access, and `std/core` namespaces | [tests](modules_and_namespaces/tests/) |
+| [Modules & Namespaces](modules_and_namespaces/README.md) | Directory discovery, `mod`, `use`, `pub use`, `pub { ... }` visibility, `::` access, and `std/core` namespaces | [tests](modules_and_namespaces/tests/) |
 | [Escape Analysis](escape_analysis/README.md) | Compile-time stack pointer escape rules across returns, aliases, aggregates, casts, and out-parameters | [tests](escape_analysis/tests/) |
 | [`std/core` Reference](stdcore/README.md) | `Impl`, `default_impl`, `TypeInfo` reflection, error handling, pretty-printing, logging, heap memory, math, and file I/O | [tests](stdcore/tests/) |
 | [Style Guide](../style/README.md) | Default formatting, naming, and idiomatic conventions | — |

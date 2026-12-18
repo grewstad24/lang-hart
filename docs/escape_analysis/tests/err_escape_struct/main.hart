@@ -1,6 +1,6 @@
 fun Bad () { p s32.&, v s32 } {
     x = 42
-    return .{ p = x.&, v = 10 }
+    return .{ p x.&, v 10 }
 }
 
 fun Main () :none {}

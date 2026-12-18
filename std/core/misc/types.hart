@@ -1,110 +1,145 @@
 mod std
+use std::heap
+use std::fs
 
-pub type String {
-      ptr u8.&
-      len usize
+pub {
+      String
+      DynamicString
+      Slice
+      Integer
+      SignedInteger
+      UnsignedInteger
+      Bool
+      ErrorWithReason
+      Error
+      Result
+      Option
+      FieldInfo
+      IntInfo
+      SymbolInfo
+      StringInfo
+      BoolInfo
+      PointerInfo
+      ArrayInfo
+      StructInfo
+      TupleInfo
+      UnionInfo
+      OpaqueInfo
+      NeverInfo
+      FunInfo
+      TypeInfo
+      SourceLocation
+      ToStringCfg
+      Logger
 }
 
-pub type Slice [T] {
+type String Slice[u8]
+
+type DynamicString heap::Vec[u8]
+
+type Slice [T] {
       ptr T.&
       len usize
 }
 
-pub type Integer SignedInteger or UnsignedInteger
+type Integer SignedInteger or UnsignedInteger
 
-pub type SignedInteger s8 or s16 or s32 or s64 or ssize
+type SignedInteger s8 or s16 or s32 or s64 or ssize
 
-pub type UnsignedInteger u8 or u16 or u32 or u64 or usize
+type UnsignedInteger u8 or u16 or u32 or u64 or usize
 
-pub type Bool :true or :false
+type Bool :true or :false
 
-pub type ErrorWithReason [T] (:error, T)
+type ErrorWithReason [T] (:error, T)
 
-pub type Error [E] ErrorWithReason[E] or :error
+type Error [E] ErrorWithReason[E] or :error
 
-pub type Result [T, E] T or Error[E]
+type Result [T, E] T or Error[E]
 
-pub type FieldInfo {
+type Option [T] T or :none
+
+type FieldInfo {
       name   String
       offset usize
       info   TypeInfo.&
 }
 
-pub type IntInfo {
+type IntInfo {
       size      usize
       align     usize
       is_signed Bool
 }
 
-pub type SymbolInfo {
+type SymbolInfo {
       name  String
       size  usize
       align usize
 }
 
-pub type StringInfo {
+type StringInfo {
       size  usize
       align usize
 }
 
-pub type BoolInfo {
+type BoolInfo {
       size usize
       align usize
 }
 
-pub type PointerInfo {
+type PointerInfo {
       size    usize
       align   usize
       is_mut  Bool
       element TypeInfo.&
 }
 
-pub type ArrayInfo {
+type ArrayInfo {
       size    usize
       align   usize
       len     usize
       element TypeInfo.&
 }
 
-pub type StructInfo {
-      name        String
+type StructInfo {
+      name   String
+      size   usize
+      align  usize
+      fields Slice[FieldInfo]
+}
+
+type TupleInfo {
+      size   usize
+      align  usize
+      fields Slice[FieldInfo]
+}
+
+type UnionInfo {
+      name     String
+      size     usize
+      align    usize
+      variants Slice[TypeInfo.&]
+}
+
+type OpaqueInfo {
+      size  usize
+      align usize
+}
+
+type NeverInfo {
+      size  usize
+      align usize
+}
+
+type FunInfo {
       size        usize
       align       usize
-      fields      FieldInfo.&
-      field_count usize
+      captured    Slice[FieldInfo]
+      params      Slice[TypeInfo.&]
+      return_type TypeInfo.&
+      is_variadic Bool
 }
 
-pub type TupleInfo {
-      size        usize
-      align       usize
-      fields      FieldInfo.&
-      field_count usize
-}
-
-pub type UnionInfo {
-      name          String
-      size          usize
-      align         usize
-      variants      TypeInfo.&.&
-      variant_count usize
-}
-
-pub type OpaqueInfo {
-      size  usize
-      align usize
-}
-
-pub type NeverInfo {
-      size  usize
-      align usize
-}
-
-pub type FunInfo {
-      size  usize
-      align usize
-}
-
-pub type TypeInfo
+type TypeInfo
       (:int, IntInfo)
       or (:symbol, SymbolInfo)
       or (:string, StringInfo)
@@ -118,26 +153,14 @@ pub type TypeInfo
       or (:never, NeverInfo)
       or (:fun, FunInfo)
 
-pub type SourceLocation {
+type SourceLocation {
       line u64
       file String
 }
 
-pub type ToStringCfg {
+type ToStringCfg {
       oneline Bool
       colored Bool
 }
 
-pub type Impl {
-      logger       fun(@impl Impl.&, @src SourceLocation, :log_info or :log_warn or :log_error, String) :none
-      heap_alloc   fun(@impl Impl.&, usize) Result[opaque.&mut, :none]
-      heap_realloc fun(@impl Impl.&, opaque.&, usize) Result[opaque.&mut, :none]
-      heap_dealloc fun(@impl Impl.&, opaque.&) :none
-      to_string    fun(@impl Impl.&, opaque.&, TypeInfo.&, ToStringCfg) Result[String, :none]
-      panic        fun(@impl Impl.&, @src SourceLocation, String) never
-      open         fun(@impl Impl.&, String, OpenMode) Result[s32, IoErrorReason]
-      close        fun(@impl Impl.&, s32) Result[:none, IoErrorReason]
-      read         fun(@impl Impl.&, s32, u8.&mut, usize) Result[usize, IoErrorReason]
-      write        fun(@impl Impl.&, s32, u8.&, usize) Result[usize, IoErrorReason]
-      seek         fun(@impl Impl.&, s32, s64, SeekWhence) Result[u64, IoErrorReason]
-}
+type Logger fun(@fs fs::Fs.&, @heap heap::Heap.&, ToStringCfg, opaque.&, TypeInfo.&) :none

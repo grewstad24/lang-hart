@@ -1,27 +1,36 @@
 mod std
 
-pub fun PtrAddBytes (ptr opaque.&, bytes usize) opaque.& {
+pub {
+      PtrAddBytes
+      PtrSubBytes
+      PtrDiffBytes
+      PtrAdd
+      PtrSub
+      NulTerminate
+}
+
+fun PtrAddBytes (ptr opaque.&, bytes usize) opaque.& {
       return ((ptr as usize) + bytes) as opaque.&
 }
 
-pub fun PtrSubBytes (ptr opaque.&, bytes usize) opaque.& {
+fun PtrSubBytes (ptr opaque.&, bytes usize) opaque.& {
       return ((ptr as usize) - bytes) as opaque.&
 }
 
-pub fun PtrDiffBytes (a opaque.&, b opaque.&) usize {
+fun PtrDiffBytes (a opaque.&, b opaque.&) usize {
       return (a as usize) - (b as usize)
 }
 
-pub fun PtrAdd (ptr opaque.&, count usize, element_size usize) opaque.& {
+fun PtrAdd (ptr opaque.&, count usize, element_size usize) opaque.& {
       return ((ptr as usize) + (count * element_size)) as opaque.&
 }
 
-pub fun PtrSub (ptr opaque.&, count usize, element_size usize) opaque.& {
+fun PtrSub (ptr opaque.&, count usize, element_size usize) opaque.& {
       return ((ptr as usize) - (count * element_size)) as opaque.&
 }
 
-pub fun NulTerminate (@impl Impl.&, s String) Result[u8.&, :none] {
-      raw = match HeapAlloc(s.len + 1) using res {
+fun NulTerminate (@heap heap::Heap.&, s String) Result[u8.&, :none] {
+      raw = match heap::Alloc(s.len + 1) using res {
             Error[:none] => return :error
             else => res
       }

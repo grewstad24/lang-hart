@@ -7,38 +7,46 @@ use crate::syntax::Type;
 use super::{Binding, Codegen};
 
 impl<'ctx> Codegen<'ctx> {
-    fn normalize_type_for_info(&self, ty: &Type, visited: &mut HashSet<String>) -> Result<Type, String> {
+    fn normalize_type_for_info(&self, ty: &Type, visited: &mut HashSet<String>, indirect: bool) -> Result<Type, String> {
         match ty {
             Type::Alias(name) => {
+                if indirect {
+                    return Ok(Type::Alias(name.clone()));
+                }
                 if !visited.insert(name.clone()) {
                     return Err(format!("recursive type alias '{}' reached TypeInfo generation", name));
                 }
                 let target = self.type_aliases.get(name)
                     .ok_or_else(|| format!("unknown type alias '{}' in TypeInfo generation", name))?;
-                let normalized = self.normalize_type_for_info(target, visited)?;
+                let normalized = self.normalize_type_for_info(target, visited, indirect)?;
                 visited.remove(name);
                 Ok(normalized)
             }
             Type::Pointer { element, is_mut } => Ok(Type::Pointer {
-                element: Box::new(self.normalize_type_for_info(element, visited)?),
+                element: Box::new(self.normalize_type_for_info(element, visited, true)?),
                 is_mut: *is_mut,
             }),
             Type::Array { element, size } => Ok(Type::Array {
-                element: Box::new(self.normalize_type_for_info(element, visited)?),
+                element: Box::new(self.normalize_type_for_info(element, visited, indirect)?),
                 size: *size,
             }),
             Type::Struct(fields) => Ok(Type::Struct(fields.iter().map(|field| {
                 Ok(crate::syntax::StructFieldType {
                     name: field.name.clone(),
-                    ty: self.normalize_type_for_info(&field.ty, visited)?,
+                    ty: self.normalize_type_for_info(&field.ty, visited, indirect)?,
                 })
             }).collect::<Result<Vec<_>, String>>()?)),
-            Type::Tuple(elements) => Ok(Type::Tuple(elements.iter().map(|element| self.normalize_type_for_info(element, visited)).collect::<Result<Vec<_>, _>>()?)),
-            Type::Union(variants) => Ok(Type::Union(variants.iter().map(|variant| self.normalize_type_for_info(variant, visited)).collect::<Result<Vec<_>, _>>()?)),
+            Type::Tuple(elements) => Ok(Type::Tuple(elements.iter().map(|element| self.normalize_type_for_info(element, visited, indirect)).collect::<Result<Vec<_>, _>>()?)),
+            Type::Union(variants) => Ok(Type::Union(variants.iter().map(|variant| self.normalize_type_for_info(variant, visited, indirect)).collect::<Result<Vec<_>, _>>()?)),
             Type::Function { captured, parameters, return_type, is_variadic } => Ok(Type::Function {
-                captured: captured.clone(),
-                parameters: parameters.iter().map(|parameter| self.normalize_type_for_info(parameter, visited)).collect::<Result<Vec<_>, _>>()?,
-                return_type: Box::new(self.normalize_type_for_info(return_type, visited)?),
+                captured: captured.iter().map(|cap| {
+                    Ok(crate::syntax::Parameter {
+                        name: cap.name.clone(),
+                        ty: self.normalize_type_for_info(&cap.ty, visited, indirect)?,
+                    })
+                }).collect::<Result<Vec<_>, String>>()?,
+                parameters: parameters.iter().map(|parameter| self.normalize_type_for_info(parameter, visited, indirect)).collect::<Result<Vec<_>, _>>()?,
+                return_type: Box::new(self.normalize_type_for_info(return_type, visited, indirect)?),
                 is_variadic: *is_variadic,
             }),
             other => Ok(other.clone()),
@@ -117,7 +125,7 @@ impl<'ctx> Codegen<'ctx> {
     }
 
     pub(super) fn type_info_pointer(&mut self, ty: &Type) -> Result<PointerValue<'ctx>, String> {
-        let resolved = self.normalize_type_for_info(ty, &mut HashSet::new())?;
+        let resolved = self.normalize_type_for_info(ty, &mut HashSet::new(), false)?;
         let key = Checker::canonical_type_key(&resolved);
         if let Some(pointer) = self.type_info_globals.get(&key) {
             return Ok(*pointer);
@@ -132,21 +140,32 @@ impl<'ctx> Codegen<'ctx> {
             _ => return Err("TypeInfo must resolve to a union".to_string()),
         };
 
-        let (kind, is_signed, is_mut, len, element_type, named_fields, union_variants):
-            (&str, bool, bool, usize, Option<Type>, Vec<(String, Type)>, Vec<Type>) = match &resolved {
-                Type::Opaque => ("opaque", false, false, 0, None, Vec::new(), Vec::new()),
-                Type::Never => ("never", false, false, 0, None, Vec::new(), Vec::new()),
-                Type::S8 | Type::S16 | Type::S32 | Type::S64 | Type::SSize => ("int", true, false, 0, None, Vec::new(), Vec::new()),
-                Type::U8 | Type::U16 | Type::U32 | Type::U64 | Type::USize => ("int", false, false, 0, None, Vec::new(), Vec::new()),
-                Type::Symbol(_) => ("symbol", false, false, 0, None, Vec::new(), Vec::new()),
-                Type::Pointer { element, is_mut } => ("pointer", false, *is_mut, 0, Some((**element).clone()), Vec::new(), Vec::new()),
-                Type::Array { element, size } => ("array", false, false, *size, Some((**element).clone()), Vec::new(), Vec::new()),
-                Type::Struct(_) if self.is_string_type(&resolved)? => ("string", false, false, 0, None, Vec::new(), Vec::new()),
-                Type::Struct(fields) => ("struct", false, false, fields.len(), None, fields.iter().map(|field| (field.name.clone(), field.ty.clone())).collect(), Vec::new()),
-                Type::Tuple(elements) => ("tuple", false, false, elements.len(), None, elements.iter().enumerate().map(|(index, ty)| (index.to_string(), ty.clone())).collect(), Vec::new()),
-                Type::Union(variants) if variants.len() == 2 && variants.iter().all(|variant| matches!(variant, Type::Symbol(name) if name == "true" || name == "false")) => ("bool", false, false, 0, None, Vec::new(), Vec::new()),
-                Type::Union(variants) => ("union", false, false, variants.len(), None, Vec::new(), variants.clone()),
-                Type::Function { parameters, .. } => ("fun", false, false, parameters.len(), None, Vec::new(), Vec::new()),
+        let (kind, is_signed, is_mut, is_variadic, len, element_type, return_type, named_fields, union_variants, param_types):
+            (&str, bool, bool, bool, usize, Option<Type>, Option<Type>, Vec<(String, Type)>, Vec<Type>, Vec<Type>) = match &resolved {
+                Type::Opaque => ("opaque", false, false, false, 0, None, None, Vec::new(), Vec::new(), Vec::new()),
+                Type::Never => ("never", false, false, false, 0, None, None, Vec::new(), Vec::new(), Vec::new()),
+                Type::S8 | Type::S16 | Type::S32 | Type::S64 | Type::SSize => ("int", true, false, false, 0, None, None, Vec::new(), Vec::new(), Vec::new()),
+                Type::U8 | Type::U16 | Type::U32 | Type::U64 | Type::USize => ("int", false, false, false, 0, None, None, Vec::new(), Vec::new(), Vec::new()),
+                Type::Symbol(_) => ("symbol", false, false, false, 0, None, None, Vec::new(), Vec::new(), Vec::new()),
+                Type::Pointer { element, is_mut } => ("pointer", false, *is_mut, false, 0, Some((**element).clone()), None, Vec::new(), Vec::new(), Vec::new()),
+                Type::Array { element, size } => ("array", false, false, false, *size, Some((**element).clone()), None, Vec::new(), Vec::new(), Vec::new()),
+                Type::Struct(_) if self.is_string_type(&resolved)? => ("string", false, false, false, 0, None, None, Vec::new(), Vec::new(), Vec::new()),
+                Type::Struct(fields) => ("struct", false, false, false, fields.len(), None, None, fields.iter().map(|field| (field.name.clone(), field.ty.clone())).collect(), Vec::new(), Vec::new()),
+                Type::Tuple(elements) => ("tuple", false, false, false, elements.len(), None, None, elements.iter().enumerate().map(|(index, ty)| (index.to_string(), ty.clone())).collect(), Vec::new(), Vec::new()),
+                Type::Union(variants) if variants.len() == 2 && variants.iter().all(|variant| matches!(variant, Type::Symbol(name) if name == "true" || name == "false")) => ("bool", false, false, false, 0, None, None, Vec::new(), Vec::new(), Vec::new()),
+                Type::Union(variants) => ("union", false, false, false, variants.len(), None, None, Vec::new(), variants.clone(), Vec::new()),
+                Type::Function { captured, parameters, return_type, is_variadic } => (
+                    "fun",
+                    false,
+                    false,
+                    *is_variadic,
+                    parameters.len(),
+                    None,
+                    Some((**return_type).clone()),
+                    captured.iter().map(|cap| (cap.name.clone(), cap.ty.clone())).collect(),
+                    Vec::new(),
+                    parameters.clone(),
+                ),
                 Type::Alias(_) | Type::Generic { .. } | Type::Inferred | Type::SelfType => return Err("unresolved type in TypeInfo generation".to_string()),
             };
 
@@ -190,8 +209,10 @@ impl<'ctx> Codegen<'ctx> {
             _ => format!("{}", resolved),
         };
         let name_value = self.constant_string(type_name_str.as_bytes())?;
-        let size = self.llvm_type_size(&resolved)?;
-        let align = self.llvm_type_align(&resolved)?;
+        let (size, align) = match &resolved {
+            Type::Opaque => (0, 0),
+            _ => (self.llvm_type_size(&resolved)?, self.llvm_type_align(&resolved)?),
+        };
         let null_ptr = self.context.ptr_type(AddressSpace::default()).const_null();
 
         let mut field_values = Vec::new();
@@ -245,29 +266,8 @@ impl<'ctx> Codegen<'ctx> {
             }
         };
 
-        let variants_pointer = if union_variants.is_empty() {
-            null_ptr
-        } else {
-            let ptr_ty = self.context.ptr_type(AddressSpace::default());
-            let mut var_ptrs = Vec::with_capacity(union_variants.len());
-            for uv in &union_variants {
-                var_ptrs.push(self.type_info_pointer(uv)?);
-            }
-            let vars_array_type = ptr_ty.array_type(var_ptrs.len() as u32);
-            let vars_global = self.module.add_global(
-                vars_array_type,
-                Some(AddressSpace::default()),
-                &format!("hart.typeinfo.variants.{}", self.type_info_name(&resolved)),
-            );
-            vars_global.set_linkage(inkwell::module::Linkage::Internal);
-            vars_global.set_initializer(&ptr_ty.const_array(&var_ptrs));
-            unsafe {
-                vars_global.as_pointer_value().const_gep(
-                    vars_array_type,
-                    &[self.ptr_sized_int_type().const_zero(), self.ptr_sized_int_type().const_zero()],
-                )
-            }
-        };
+        let variants_pointer = self.build_typeinfo_ptr_array(&union_variants, "variants", &resolved)?;
+        let params_pointer = self.build_typeinfo_ptr_array(&param_types, "params", &resolved)?;
 
         let payload_fields = match self.resolve_alias_root(&payload_ty)? {
             Type::Struct(fields) => fields.clone(),
@@ -282,12 +282,13 @@ impl<'ctx> Codegen<'ctx> {
                 "align" => self.ptr_sized_int_type().const_int(align, false).into(),
                 "is_signed" => self.constant_bool(&field.ty, is_signed)?,
                 "is_mut" => self.constant_bool(&field.ty, is_mut)?,
+                "is_variadic" => self.constant_bool(&field.ty, is_variadic)?,
                 "len" => self.ptr_sized_int_type().const_int(len as u64, false).into(),
                 "element" => if let Some(element) = &element_type { self.type_info_pointer(element)?.into() } else { null_ptr.into() },
-                "fields" => fields_pointer.into(),
-                "field_count" => self.ptr_sized_int_type().const_int(named_fields.len() as u64, false).into(),
-                "variants" => variants_pointer.into(),
-                "variant_count" => self.ptr_sized_int_type().const_int(union_variants.len() as u64, false).into(),
+                "fields" | "captured" => self.constant_slice(&field.ty, fields_pointer, named_fields.len())?,
+                "variants" => self.constant_slice(&field.ty, variants_pointer, union_variants.len())?,
+                "params" => self.constant_slice(&field.ty, params_pointer, param_types.len())?,
+                "return_type" => if let Some(rt) = &return_type { self.type_info_pointer(rt)?.into() } else { null_ptr.into() },
                 _ => return Err(format!("unknown TypeInfo payload field '{}'", field.name)),
             };
             payload_values.push(value);
@@ -302,6 +303,49 @@ impl<'ctx> Codegen<'ctx> {
             pad_end_ty.const_zero().into(),
         ]));
         Ok(pointer)
+    }
+
+    fn constant_slice(
+        &self,
+        slice_ty: &Type,
+        ptr: PointerValue<'ctx>,
+        len: usize,
+    ) -> Result<BasicValueEnum<'ctx>, String> {
+        let slice_llvm_ty = self.llvm_type(slice_ty)?.into_struct_type();
+        Ok(slice_llvm_ty.const_named_struct(&[
+            ptr.into(),
+            self.ptr_sized_int_type().const_int(len as u64, false).into(),
+        ]).into())
+    }
+
+    fn build_typeinfo_ptr_array(
+        &mut self,
+        types: &[Type],
+        suffix: &str,
+        owner: &Type,
+    ) -> Result<PointerValue<'ctx>, String> {
+        let ptr_ty = self.context.ptr_type(AddressSpace::default());
+        if types.is_empty() {
+            return Ok(ptr_ty.const_null());
+        }
+        let mut ptrs = Vec::with_capacity(types.len());
+        for t in types {
+            ptrs.push(self.type_info_pointer(t)?);
+        }
+        let array_type = ptr_ty.array_type(ptrs.len() as u32);
+        let global = self.module.add_global(
+            array_type,
+            Some(AddressSpace::default()),
+            &format!("hart.typeinfo.{}.{}", suffix, self.type_info_name(owner)),
+        );
+        global.set_linkage(inkwell::module::Linkage::Internal);
+        global.set_initializer(&ptr_ty.const_array(&ptrs));
+        Ok(unsafe {
+            global.as_pointer_value().const_gep(
+                array_type,
+                &[self.ptr_sized_int_type().const_zero(), self.ptr_sized_int_type().const_zero()],
+            )
+        })
     }
 
     pub(super) fn coerce_to_type(

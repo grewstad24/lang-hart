@@ -6,11 +6,11 @@ fun Test () :none {
     mut x = 1 + 2 * 3
     mut b = not(:false)
     mut r = .{
-        name = "alice",
-        age = 30
+        name "alice",
+        age 30
     } as Record
     mut s = .{
-        key = "val"
+        key "val"
     }
     mut sz = SizeOf! s
     mut p = alloc(42)

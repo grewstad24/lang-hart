@@ -20,7 +20,7 @@ An expression is marked `may_point_to_stack` when it originates from:
 ## Safe Patterns
 
 - Returning **values** (integers, structs, tuples, slices of static/heap data).
-- Returning pointers obtained from **heap allocation** (`HeapAlloc`, `HeapNew`) or **parameters** passed in by the caller.
+- Returning pointers obtained from **heap allocation** (`heap::Alloc`, `heap::New`) or **parameters** passed in by the caller.
 - Storing a stack pointer into another local stack variable (`local_ptr.* = local.&`).
 
 ## Tests

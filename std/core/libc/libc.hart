@@ -1,14 +1,28 @@
 mod std::libc
 
-pub fun Malloc (size usize) opaque.&mut from "malloc"
-pub fun Free (ptr opaque.&) :none from "free"
-pub fun Realloc (ptr opaque.&, new_size usize) opaque.&mut from "realloc"
-pub fun Abort () never from "abort"
-pub fun Printf (ptr u8.&, ...) s32 from "printf"
-pub fun ErrnoLocation () s32.& from "__errno_location"
+pub {
+      Malloc
+      Free
+      Realloc
+      Abort
+      Printf
+      ErrnoLocation
+      Open
+      Close
+      Read
+      Write
+      Lseek
+}
 
-pub fun Open (path u8.&, flags s32, mode s32) s32 from "open"
-pub fun Close (fd s32) s32 from "close"
-pub fun Read (fd s32, buf u8.&, bytes usize) s64 from "read"
-pub fun Write (fd s32, buf u8.&, bytes usize) s64 from "write"
-pub fun Lseek (fd s32, offset s64, whence s32) s64 from "lseek"
+fun Malloc (size usize) opaque.&mut from "malloc"
+fun Free (ptr opaque.&) :none from "free"
+fun Realloc (ptr opaque.&, new_size usize) opaque.&mut from "realloc"
+fun Abort () never from "abort"
+fun Printf (ptr u8.&, ...) s32 from "printf"
+fun ErrnoLocation () s32.& from "__errno_location"
+
+fun Open (path u8.&, flags s32, mode s32) s32 from "open"
+fun Close (fd s32) s32 from "close"
+fun Read (fd s32, buf u8.&, bytes usize) s64 from "read"
+fun Write (fd s32, buf u8.&, bytes usize) s64 from "write"
+fun Lseek (fd s32, offset s64, whence s32) s64 from "lseek"

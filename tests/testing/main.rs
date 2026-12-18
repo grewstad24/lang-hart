@@ -105,7 +105,7 @@ fn ok_stdcore() {
 fn err_impl_uninitialized() {
     assert_dir_err(
         "functions_and_intrinsics/tests/err_impl_uninitialized",
-        "captured variable '@impl' is not defined in this scope",
+        "captured variable '@logger' is not defined in this scope",
     );}
 
 #[test]
@@ -246,7 +246,7 @@ fn err_casing_enforcement() {
     // Functions (including external `from` functions) must be PascalCase
     assert!(parse_hart_str("fun bad_name () :none {}").unwrap_err().contains("must be PascalCase"));
     assert!(parse_hart_str("fun badName () :none {}").unwrap_err().contains("must be PascalCase"));
-    assert!(parse_hart_str("pub fun c_func_name (x s32) s32 from \"c_func_name\"").unwrap_err().contains("must be PascalCase"));
+    assert!(parse_hart_str("fun c_func_name (x s32) s32 from \"c_func_name\"\npub { c_func_name }").unwrap_err().contains("must be PascalCase"));
 
     // Type names must be PascalCase
     assert!(parse_hart_str("type my_type s32").unwrap_err().contains("must be PascalCase"));
@@ -261,10 +261,10 @@ fn err_casing_enforcement() {
     assert!(parse_hart_str("mod MyMod").unwrap_err().contains("must be snake_case"));
 
     // External `from` functions use PascalCase in Hart and a string linker symbol after `from`
-    assert!(parse_hart_str("pub fun CFuncName (x s32) s32 from \"c_func_name\"").is_ok());
+    assert!(parse_hart_str("fun CFuncName (x s32) s32 from \"c_func_name\"\npub { CFuncName }").is_ok());
     // Optional type annotation on const
     assert!(parse_hart_str("const inferred_c 42").is_ok());
-    assert!(parse_hart_str("pub const typed_c s32 42").is_ok());
+    assert!(parse_hart_str("const typed_c s32 42\npub { typed_c }").is_ok());
 }
 
 #[test]
@@ -326,7 +326,7 @@ fn generic_must_explicit_and_inferred() {
     fs::create_dir_all(&dir).unwrap();
     fs::write(
         dir.join("main.hart"),
-        "use std::*\nfun Second [A, B](a A, b B) B { return b }\nfun Main () :none {\n    @impl = default_impl.&\n    @src = Src!()\n    Must[String, _](ToString(\"partial_first\", default_to_string_cfg))\n    Must[_, _](ToString(\"explicit_inferred\", default_to_string_cfg))\n    Must(ToString(\"inferred\", default_to_string_cfg))\n    Second[_, s32](\"hi\", 42 as s32)\n}\n",
+        "use std::*\nfun Second [A, B](a A, b B) B { return b }\nfun Main () :none {\n    @logger = default_logger\n    @fs = fs::default_fs.&\n    @heap = heap::default_heap.&\n    @src = Src!()\n    Must[String, _](ToString(\"partial_first\", default_to_string_cfg))\n    Must[_, _](ToString(\"explicit_inferred\", default_to_string_cfg))\n    Must(ToString(\"inferred\", default_to_string_cfg))\n    Second[_, s32](\"hi\", 42 as s32)\n}\n",
     )
     .unwrap();
     let out_dir = temp_out_dir("generic_must_out");
@@ -344,7 +344,7 @@ fn generic_type_explicit() {
     fs::create_dir_all(&dir).unwrap();
     fs::write(
         dir.join("main.hart"),
-        "use std::*\ntype Pair [A, B] { first A, second B }\nfun Main () s32 {\n    p = .{ first = 10 as s32, second = \"hi\" } as Pair[s32, String]\n    return p.first\n}\n",
+        "use std::*\ntype Pair [A, B] { first A, second B }\nfun Helper (@src SourceLocation, x s32) s32 { return x }\nfun Main () s32 {\n    p = .{ first 10 as s32, second \"hi\" } as Pair[s32, String]\n    return p.first\n}\n",
     )
     .unwrap();
     let out_dir = temp_out_dir("generic_type_explicit_out");
@@ -359,7 +359,7 @@ fn generic_type_explicit() {
     fs::create_dir_all(&err_dir).unwrap();
     fs::write(
         err_dir.join("main.hart"),
-        "type Pair [A, B] { first A, second B }\nfun Main () s32 {\n    p = .{ first = 10 as s32, second = 20 as s32 } as Pair[s32]\n    return p.first\n}\n",
+        "type Pair [A, B] { first A, second B }\nfun Main () s32 {\n    p = .{ first 10 as s32, second 20 as s32 } as Pair[s32]\n    return p.first\n}\n",
     )
     .unwrap();
     let err = hart::driver::compile_project(&err_dir).unwrap_err();
@@ -378,7 +378,28 @@ fn type_info_intrinsic() {
     fs::create_dir_all(&dir).unwrap();
     fs::write(
         dir.join("main.hart"),
-        "use std::*\ntype Pair [A, B] { first A, second B }\nfun Main () s32 {\n    x = 42 as s32\n    ti = x.TypeInfo!()\n    sz = x.SizeOf!()\n    if { sz != (4 as usize) => return 9 else => :none }\n    pti = TypeInfo![Pair[s32, String]]()\n    uti = TypeInfo![s32 or String]()\n    r1 = match ti using v {\n        (:int, IntInfo) => if {\n            v.1.size == (4 as usize) => if {\n                v.1.align == (4 as usize) => if {\n                    v.1.is_signed == :true => 0\n                    else => 4\n                }\n                else => 3\n            }\n            else => 2\n        }\n        else => 1\n    }\n    if { r1 != 0 => return r1 else => :none }\n    r2 = match pti using v {\n        (:struct, StructInfo) => if {\n            v.1.field_count == (2 as usize) => 0\n            else => 6\n        }\n        else => 5\n    }\n    if { r2 != 0 => return r2 else => :none }\n    return match uti using v {\n        (:union, UnionInfo) => if {\n            v.1.variant_count == (2 as usize) => 0\n            else => 8\n        }\n        else => 7\n    }\n}\n",
+        "use std::*\ntype Pair [A, B] { first A, second B }\nfun Helper (@src SourceLocation, x s32) s32 { return x }\nfun Main () s32 {\n    x = 42 as s32\n    ti = x.TypeInfo!()\n    sz = x.SizeOf!()\n    if { sz != (4 as usize) => return 9 else => :none }\n    pti = TypeInfo![Pair[s32, String]]()\n    uti = TypeInfo![s32 or String]()\n    r1 = match ti using v {\n        (:int, IntInfo) => if {\n            v.1.size == (4 as usize) => if {\n                v.1.align == (4 as usize) => if {\n                    v.1.is_signed == :true => 0\n                    else => 4\n                }\n                else => 3\n            }\n            else => 2\n        }\n        else => 1\n    }\n    if { r1 != 0 => return r1 else => :none }\n    r2 = match pti using v {\n        (:struct, StructInfo) => if {\n            v.1.fields.len == (2 as usize) => 0\n            else => 6\n        }\n        else => 5\n    }\n    if { r2 != 0 => return r2 else => :none }\n    fti = TypeInfo![fun(@src SourceLocation, s32, ...) :none]()
+    r4 = match fti using v {
+        (:fun, FunInfo) => if {
+            v.1.captured.len != (1 as usize) => 10
+            v.1.params.len != (1 as usize) => 11
+            v.1.is_variadic != :true => 12
+            else => 0
+        }
+        else => 13
+    }
+    if { r4 != 0 => return r4 else => :none }
+
+    @heap = heap::default_heap.&
+    @logger = default_logger
+    @fs = fs::default_fs.&
+    @src = Src!()
+    fn_val = Helper
+    fn_str = Must(ToString(fn_val, .{ oneline :true, colored :false }))
+    if { fn_str.len == (0 as usize) => return 14 else => :none }
+    heap::Dealloc(fn_str.ptr as opaque.&)
+
+    return match uti using v {\n        (:union, UnionInfo) => if {\n            v.1.variants.len == (2 as usize) => 0\n            else => 8\n        }\n        else => 7\n    }\n}\n",
     )
     .unwrap();
     let out_dir = temp_out_dir("type_info_intrinsic_out");
@@ -401,7 +422,7 @@ fn stdcore_must_panic_at_caller() {
     fs::create_dir_all(&dir).unwrap();
     fs::write(
         dir.join("main.hart"),
-        "use std::*\nfun Fail () Result[s64, String] { return .(:error, \"boom\") }\nfun Main () s32 {\n    @impl = default_impl.&\n    @src = Src!()\n    Must(Fail())\n    return 0\n}\n",
+        "use std::*\nfun Fail () Result[s64, String] { return .(:error, \"boom\") }\nfun Main () s32 {\n    @logger = default_logger\n    @fs = fs::default_fs.&\n    @heap = heap::default_heap.&\n    @src = Src!()\n    Must(Fail())\n    return 0\n}\n",
     )
     .unwrap();
     let out_dir = temp_out_dir("stdcore_must_panic_out");
@@ -421,7 +442,7 @@ fn stdcore_must_panic_at_caller() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(
-        combined.contains("main.hart") && combined.contains("5") && combined.contains("must failed"),
+        combined.contains("main.hart") && combined.contains("7") && combined.contains("must failed"),
         "expected propagated @src location in output, got:\n{}",
         combined
     );
@@ -461,44 +482,28 @@ fun Main () :none {
 }
 
 #[test]
-fn struct_compound_field_assignment() {
-    let dir = temp_out_dir("struct_compound");
+fn err_struct_compound_field_assignment() {
+    let dir = temp_out_dir("err_struct_compound");
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     fs::write(
         dir.join("main.hart"),
-        r#"type Inner { a s64, b s64 }
-type Outer { count s64, inner Inner }
+        r#"type Outer { count s64 }
 
 fun Main () s32 {
-    mut o = .{ count = 10, inner = .{ a = 2, b = 3 } } as Outer
+    mut o = .{ count 10 } as Outer
     o = .{
         ...o
         count += 5
-        inner = .{ ...o.inner, a *= 4 }
-    }
-    if {
-        o.count != 15 => return 1
-        o.inner.a != 8 => return 2
-        o.inner.b != 3 => return 3
-        else => :none
     }
     return 0
 }
 "#,
     )
     .unwrap();
-    let out_dir = temp_out_dir("struct_compound_out");
-    let _ = fs::remove_dir_all(&out_dir);
-    let bin = hart::driver::compile_project_to(&dir, &out_dir).expect("expected struct_compound to compile");
-    let status = std::process::Command::new("sh")
-        .env("HOME", "/tmp")
-        .arg(&bin)
-        .status()
-        .unwrap();
+    let res = hart::driver::check_project(&dir);
     let _ = fs::remove_dir_all(&dir);
-    let _ = fs::remove_dir_all(&out_dir);
-    assert_eq!(status.code(), Some(0));
+    assert!(res.is_err(), "expected compound field assignment in struct literal to fail");
 }
 
 #[test]
@@ -525,10 +530,10 @@ fun Main () s32 {
     sum = 1 as s32
         + 2
         + 3
-    bx = .{ x = sum, y = 4 } as Box
+    bx = .{ x sum, y 4 } as Box
     if { bx.x != 6 => return 1 else => :none }
 
-    field_from_cast = (.{ x = 7 as s32, y = 8 as s32 } as Box).x
+    field_from_cast = (.{ x 7 as s32, y 8 as s32 } as Box).x
     if { field_from_cast != 7 => return 2 else => :none }
 
     sz = (10 as s32).SizeOf!()
@@ -549,7 +554,7 @@ fun Main () s32 {
     applied = Apply(Mul, 4 as s32)
     if { applied != 12 => return 5 else => :none }
 
-    mut b2 = .{ ...bx, x = 20 } as Box
+    mut b2 = .{ ...bx, x 20 } as Box
     if { b2.x != 20 => return 6 else => :none }
     if { b2.y != 4 => return 7 else => :none }
 
@@ -570,4 +575,23 @@ fun Main () s32 {
     let _ = fs::remove_dir_all(&dir);
     let _ = fs::remove_dir_all(&out_dir);
     assert_eq!(status.code(), Some(0));
+}
+
+#[test]
+fn err_duplicate_use() {
+    let dir1 = temp_out_dir("dup_use_exact");
+    let _ = fs::remove_dir_all(&dir1);
+    fs::create_dir_all(&dir1).unwrap();
+    fs::write(dir1.join("main.hart"), "use std::*\nuse std::*\nfun Main () :none {}\n").unwrap();
+    let err1 = hart::driver::check_project(&dir1).expect_err("expected duplicate use error");
+    let _ = fs::remove_dir_all(&dir1);
+    assert!(err1.contains("duplicate 'use std::*' directive"), "unexpected error: {}", err1);
+
+    let dir2 = temp_out_dir("dup_use_submodule");
+    let _ = fs::remove_dir_all(&dir2);
+    fs::create_dir_all(&dir2).unwrap();
+    fs::write(dir2.join("main.hart"), "use std::*\nuse std::libc\nfun Main () :none {}\n").unwrap();
+    let err2 = hart::driver::check_project(&dir2).expect_err("expected duplicate submodule use error");
+    let _ = fs::remove_dir_all(&dir2);
+    assert!(err2.contains("duplicate 'use std::libc' directive"), "unexpected error: {}", err2);
 }

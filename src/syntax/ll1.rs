@@ -248,6 +248,7 @@ impl Terminal {
 pub enum NonTerminal {
     Program = 0,
     TopDeclList,
+    PubExportList,
     TopDecl,
     TopDeclKind,
     ModDecl,
@@ -285,6 +286,7 @@ pub enum Action {
     // Top-level declarations
     MarkDeclStart,
     MarkPub(bool),
+    PushPubExport,
     ParseModDecl,
     ParseUseDecl,
     ParseTypeDecl,
@@ -445,8 +447,37 @@ impl LL1Table {
                 Act(A::MarkDeclStart),
                 T(K::Pub),
                 Act(A::SkipNewlines),
+                T(K::LBrace),
+                Act(A::SkipNewlines),
+                NT(N::PubExportList),
+                T(K::RBrace),
+            ],
+        );
+        add(N::PubExportList, &[K::RBrace], &[]);
+        add(
+            N::PubExportList,
+            &[K::Comma],
+            &[T(K::Comma), Act(A::SkipNewlines), NT(N::PubExportList)],
+        );
+        add(
+            N::PubExportList,
+            &[K::Use],
+            &[
+                Act(A::MarkDeclStart),
                 Act(A::MarkPub(true)),
-                NT(N::TopDeclKind),
+                NT(N::UseDecl),
+                Act(A::MarkPub(false)),
+                Act(A::SkipNewlines),
+                NT(N::PubExportList),
+            ],
+        );
+        add(
+            N::PubExportList,
+            &[K::Identifier],
+            &[
+                Act(A::PushPubExport),
+                Act(A::SkipNewlines),
+                NT(N::PubExportList),
             ],
         );
         add(

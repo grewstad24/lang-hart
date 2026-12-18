@@ -48,7 +48,7 @@ fun OkDownward () s32 {
 
 fun OkStructNonPtrField () s32 {
     x = 42
-    r = .{ p = x.&, v = 10 }
+    r = .{ p x.&, v 10 }
     return r.v
 }
 
