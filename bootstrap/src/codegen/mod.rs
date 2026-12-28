@@ -102,6 +102,22 @@ pub(super) fn block_contains_yield(expr: &Expression) -> bool {
     }
 }
 
+pub(super) struct DebugInfoState<'ctx> {
+    pub(super) builder: inkwell::debug_info::DebugInfoBuilder<'ctx>,
+    #[allow(dead_code)]
+    pub(super) compile_unit: inkwell::debug_info::DICompileUnit<'ctx>,
+    pub(super) default_file: inkwell::debug_info::DIFile<'ctx>,
+    pub(super) files: HashMap<String, inkwell::debug_info::DIFile<'ctx>>,
+    pub(super) subroutine_ty: inkwell::debug_info::DISubroutineType<'ctx>,
+    pub(super) current_scope: Option<inkwell::debug_info::DIScope<'ctx>>,
+}
+
+pub enum CodegenUnit<'a> {
+    All,
+    ModuleConsts,
+    Function(&'a str),
+}
+
 pub struct Codegen<'ctx> {
     pub(super) context: &'ctx Context,
     pub(super) module: Module<'ctx>,
@@ -111,20 +127,14 @@ pub struct Codegen<'ctx> {
     pub(super) local_scopes: Vec<HashMap<String, LocalVar<'ctx>>>,
     pub(super) scope_stack_ptrs: Vec<PointerValue<'ctx>>,
     pub(super) global_vars: HashMap<String, GlobalVar<'ctx>>,
-    pub(super) pending_global_records: Vec<(String, Expression)>,
-    pub(super) pending_global_record_ptrs: Vec<(
-        PointerValue<'ctx>,
-        Expression,
-        HashMap<String, FunctionValue<'ctx>>,
-        HashMap<String, Signature>,
-        HashMap<String, Type>,
-        HashMap<String, (Option<String>, String)>,
-    )>,
     pub(super) extern_functions: HashMap<String, (String, Signature)>,
     pub(super) functions: HashMap<String, FunctionValue<'ctx>>,
     pub(super) function_signatures: HashMap<String, Signature>,
     pub(super) exported_functions: HashMap<String, HashMap<String, (FunctionValue<'ctx>, Signature)>>,
     pub(super) exported_globals: HashMap<String, HashMap<String, GlobalVar<'ctx>>>,
+    pub(super) const_values: HashMap<String, Binding<'ctx>>,
+    pub(super) exported_const_values: HashMap<String, HashMap<String, Binding<'ctx>>>,
+    pub(super) external_headers: HashMap<String, crate::header::ModuleHeader>,
     pub(super) current_symbol_origins: HashMap<String, (Option<String>, String)>,
     pub(super) type_aliases: HashMap<String, Type>,
     pub(super) type_info_globals: HashMap<String, PointerValue<'ctx>>,
@@ -139,14 +149,73 @@ pub struct Codegen<'ctx> {
     pub(super) branch_counter: usize,
     pub(super) cast_self_source: Option<Type>,
     pub(super) cast_self_target: Option<Type>,
+    pub(super) debug_info: Option<DebugInfoState<'ctx>>,
 }
 
 impl<'ctx> Codegen<'ctx> {
     pub fn new(context: &'ctx Context, module_name: &str, target_machine: &TargetMachine) -> Self {
+        Self::with_debug_info(context, module_name, target_machine, false)
+    }
+
+    pub fn with_debug_info(
+        context: &'ctx Context,
+        module_name: &str,
+        target_machine: &TargetMachine,
+        emit_debug_info: bool,
+    ) -> Self {
         let module = context.create_module(module_name);
         let target_data = target_machine.get_target_data();
         module.set_triple(&target_machine.get_triple());
         module.set_data_layout(&target_data.get_data_layout());
+
+        let debug_info = if emit_debug_info {
+            let i32_ty = context.i32_type();
+            module.add_basic_value_flag(
+                "Dwarf Version",
+                inkwell::module::FlagBehavior::Warning,
+                i32_ty.const_int(4, false),
+            );
+            module.add_basic_value_flag(
+                "Debug Info Version",
+                inkwell::module::FlagBehavior::Warning,
+                i32_ty.const_int(inkwell::debug_info::debug_metadata_version() as u64, false),
+            );
+            let (di_builder, compile_unit) = module.create_debug_info_builder(
+                true,
+                inkwell::debug_info::DWARFSourceLanguage::C,
+                module_name,
+                ".",
+                "hart",
+                false,
+                "",
+                0,
+                "",
+                inkwell::debug_info::DWARFEmissionKind::Full,
+                0,
+                false,
+                false,
+                "",
+                "",
+            );
+            use inkwell::debug_info::DIFlagsConstants;
+            let default_file = compile_unit.get_file();
+            let subroutine_ty = di_builder.create_subroutine_type(
+                default_file,
+                None,
+                &[],
+                inkwell::debug_info::DIFlags::ZERO,
+            );
+            Some(DebugInfoState {
+                builder: di_builder,
+                compile_unit,
+                default_file,
+                files: HashMap::new(),
+                subroutine_ty,
+                current_scope: None,
+            })
+        } else {
+            None
+        };
 
         Self {
             context,
@@ -156,13 +225,14 @@ impl<'ctx> Codegen<'ctx> {
             local_scopes: Vec::new(),
             scope_stack_ptrs: Vec::new(),
             global_vars: HashMap::new(),
-            pending_global_records: Vec::new(),
-            pending_global_record_ptrs: Vec::new(),
             extern_functions: HashMap::new(),
             functions: HashMap::new(),
             function_signatures: HashMap::new(),
             exported_functions: HashMap::new(),
             exported_globals: HashMap::new(),
+            const_values: HashMap::new(),
+            exported_const_values: HashMap::new(),
+            external_headers: HashMap::new(),
             current_symbol_origins: HashMap::new(),
             type_aliases: HashMap::new(),
             type_info_globals: HashMap::new(),
@@ -175,6 +245,7 @@ impl<'ctx> Codegen<'ctx> {
             branch_counter: 0,
             cast_self_source: None,
             cast_self_target: None,
+            debug_info,
         }
     }
 
@@ -222,6 +293,16 @@ impl<'ctx> Codegen<'ctx> {
     pub(super) fn bool_binding(&mut self, cond: IntValue<'ctx>) -> Result<Binding<'ctx>, String> {
         let bool_ty = self.bool_type();
         let llvm_bool_ty = self.llvm_type(&bool_ty)?.into_struct_type();
+        if self.builder.get_insert_block().is_none() {
+            let tag_val = cond.get_zero_extended_constant().unwrap_or(0);
+            let tag_i8 = self.context.i8_type().const_int(tag_val, false);
+            let payload_zero = llvm_bool_ty.get_field_type_at_index(1).unwrap().const_zero();
+            return Ok(Binding::Union {
+                ty: bool_ty,
+                value: llvm_bool_ty.const_named_struct(&[tag_i8.into(), payload_zero]),
+                storage: None,
+            });
+        }
         let tag_i8 = self
             .builder
             .build_int_z_extend(cond, self.context.i8_type(), "bool_tag")
@@ -453,6 +534,46 @@ impl<'ctx> Codegen<'ctx> {
     }
 
     pub(super) fn slice_binding(&mut self, binding: Binding<'ctx>) -> Result<Binding<'ctx>, String> {
+        if self.builder.get_insert_block().is_none() {
+            if let Binding::Array { ty, value, .. } = &binding {
+                let (elem_ty, size) = match ty {
+                    Type::Array { element, size } => ((**element).clone(), *size),
+                    _ => return Err("expected array type".to_string()),
+                };
+                let llvm_arr_ty = value.get_type();
+                let global_name = format!(".hart.const.slice.{}", self.string_counter);
+                self.string_counter += 1;
+                let global = self.module.add_global(llvm_arr_ty, Some(AddressSpace::default()), &global_name);
+                global.set_linkage(inkwell::module::Linkage::Internal);
+                global.set_constant(true);
+                global.set_initializer(value);
+                let zero = self.ptr_sized_int_type().const_zero();
+                let first_elem_ptr = unsafe {
+                    global.as_pointer_value().const_gep(llvm_arr_ty, &[zero, zero])
+                };
+                let slice_ty = Type::Struct(vec![
+                    StructFieldType {
+                        name: "ptr".to_string(),
+                        ty: Type::Pointer {
+                            element: Box::new(elem_ty),
+                            is_mut: false,
+                        },
+                    },
+                    StructFieldType {
+                        name: "len".to_string(),
+                        ty: Type::USize,
+                    },
+                ]);
+                let slice_llvm_ty = self.slice_type();
+                let len_val = self.ptr_sized_int_type().const_int(size as u64, false);
+                return Ok(Binding::Struct {
+                    ty: slice_ty,
+                    value: slice_llvm_ty.const_named_struct(&[first_elem_ptr.into(), len_val.into()]),
+                    storage: None,
+                });
+            }
+        }
+
         let (elem_ty, size, storage_ptr) = match &binding {
             Binding::Array { ty, value, storage } => {
                 let (elem, sz) = match ty {
@@ -582,6 +703,179 @@ impl<'ctx> Codegen<'ctx> {
         Ok(self.module)
     }
 
+    pub fn generate_single_module(
+        self,
+        compiled_module: &CompiledModule,
+        own_header: &crate::header::ModuleHeader,
+        external_headers: &HashMap<String, crate::header::ModuleHeader>,
+    ) -> Result<Module<'ctx>, String> {
+        self.generate_single_module_unit(
+            compiled_module,
+            own_header,
+            external_headers,
+            CodegenUnit::All,
+        )
+    }
+
+    pub fn generate_single_module_unit(
+        mut self,
+        compiled_module: &CompiledModule,
+        own_header: &crate::header::ModuleHeader,
+        external_headers: &HashMap<String, crate::header::ModuleHeader>,
+        unit: CodegenUnit<'_>,
+    ) -> Result<Module<'ctx>, String> {
+        let is_split_unit = !matches!(unit, CodegenUnit::All);
+        let emit_consts = matches!(unit, CodegenUnit::All | CodegenUnit::ModuleConsts);
+        self.external_headers = external_headers.clone();
+        self.type_aliases = compiled_module
+            .type_aliases
+            .iter()
+            .map(|a| (a.name.clone(), a.target.clone()))
+            .collect();
+        self.current_symbol_origins = compiled_module.symbol_origins.clone();
+
+        // Pass 1: Declare own externs and functions
+        for external in &compiled_module.extern_functions {
+            self.extern_functions.insert(
+                external.name.clone(),
+                (external.link_name.clone(), external.signature.clone()),
+            );
+            if self.module.get_function(&external.link_name).is_none() {
+                let fn_type = self.signature_to_function_type(Some(&external.signature))?;
+                let func = self.module.add_function(&external.link_name, fn_type, None);
+                self.apply_hart_fn_attributes(
+                    func,
+                    *external.signature.return_type == Type::Never,
+                    false,
+                );
+            }
+        }
+
+        for def in &compiled_module.definitions {
+            if def.name == "Main" {
+                continue;
+            }
+            if let Some(sig) = &def.signature {
+                self.function_signatures
+                    .insert(def.name.clone(), sig.clone());
+                let fn_type = match self.signature_to_function_type(Some(sig)) {
+                    Ok(ty) => ty,
+                    Err(e) => return Err(format!("in definition '{}': {}", def.name, e)),
+                };
+                let (link_name, linkage) = if def.is_pub {
+                    (
+                        crate::header::mangle_mod_symbol(
+                            compiled_module.name.as_deref(),
+                            &def.name,
+                        ),
+                        None,
+                    )
+                } else if is_split_unit {
+                    (
+                        format!("__hart_priv_fn__{}__{}", own_header.stem, def.name),
+                        None,
+                    )
+                } else {
+                    (def.name.clone(), Some(inkwell::module::Linkage::Internal))
+                };
+                let f = self.module.add_function(&link_name, fn_type, linkage);
+                self.apply_hart_fn_attributes(f, *sig.return_type == Type::Never, true);
+                self.functions.insert(def.name.clone(), f);
+            }
+        }
+
+        // Pass 2: Materialize own module constants as immutable LLVM globals
+        for def in &compiled_module.definitions {
+            if def.name == "Main" || def.signature.is_some() {
+                continue;
+            }
+            let (global_name, linkage) = if def.is_pub {
+                (
+                    crate::header::mangle_global_symbol(
+                        compiled_module.name.as_deref(),
+                        &def.name,
+                    ),
+                    None,
+                )
+            } else if is_split_unit {
+                (
+                    format!("__hart_priv_global__{}__{}", own_header.stem, def.name),
+                    None,
+                )
+            } else {
+                (
+                    format!("hart_global__local__{}", def.name),
+                    Some(inkwell::module::Linkage::Internal),
+                )
+            };
+
+            let binding = self.codegen_const_binding(&def.value)?;
+            let ty = if let Some(const_ty) = &def.const_type {
+                let resolved = self.resolve_alias_root(const_ty)?.clone();
+                if resolved != Type::Inferred {
+                    const_ty.clone()
+                } else {
+                    self.binding_type(&binding)?
+                }
+            } else {
+                self.binding_type(&binding)?
+            };
+            let llvm_ty = self.llvm_type(&ty)?;
+            let global =
+                self.module
+                    .add_global(llvm_ty, Some(AddressSpace::default()), &global_name);
+            if let Some(l) = linkage {
+                global.set_linkage(l);
+            }
+            let init_val = self.binding_basic_value(&binding)?;
+            if emit_consts {
+                global.set_constant(true);
+                global.set_unnamed_addr(true);
+                global.set_initializer(&init_val);
+            }
+            self.const_values.insert(def.name.clone(), binding);
+            let gv = GlobalVar {
+                ty,
+                pointer: global.as_pointer_value(),
+            };
+            self.global_vars.insert(def.name.clone(), gv);
+        }
+
+        // Pass 3: Codegen own function bodies
+        let mut main_def: Option<&Definition> = None;
+        for def in &compiled_module.definitions {
+            if def.name == "Main" {
+                main_def = Some(def);
+                continue;
+            }
+            if let Some(sig) = &def.signature {
+                let should_emit = match unit {
+                    CodegenUnit::All => true,
+                    CodegenUnit::ModuleConsts => false,
+                    CodegenUnit::Function(target) => def.name == target,
+                };
+                if should_emit {
+                    self.codegen_named_function(&def.name, Some(sig), &def.value)?;
+                }
+            }
+        }
+
+        // Pass 4: Codegen Main if present in this module
+        if let Some(main_def) = main_def {
+            let should_emit_main = match unit {
+                CodegenUnit::All => true,
+                CodegenUnit::ModuleConsts => false,
+                CodegenUnit::Function(target) => target == "Main",
+            };
+            if should_emit_main {
+                self.codegen_main(main_def)?;
+            }
+        }
+
+        self.finalize_debug_info();
+        Ok(self.module)
+    }
+
     pub fn generate_modules(
         mut self,
         compiled_modules: &[CompiledModule],
@@ -616,12 +910,11 @@ impl<'ctx> Codegen<'ctx> {
                 } else {
                     let fn_type = self.signature_to_function_type(Some(&external.signature))?;
                     let func = self.module.add_function(&external.link_name, fn_type, None);
-                    if *external.signature.return_type == Type::Never {
-                        let attr_id =
-                            inkwell::attributes::Attribute::get_named_enum_kind_id("noreturn");
-                        let attr = self.context.create_enum_attribute(attr_id, 0);
-                        func.add_attribute(inkwell::attributes::AttributeLoc::Function, attr);
-                    }
+                    self.apply_hart_fn_attributes(
+                        func,
+                        *external.signature.return_type == Type::Never,
+                        false,
+                    );
                     func
                 };
                 if external.is_pub {
@@ -655,12 +948,7 @@ impl<'ctx> Codegen<'ctx> {
                         fn_type,
                         Some(inkwell::module::Linkage::Internal),
                     );
-                    if *sig.return_type == Type::Never {
-                        let attr_id =
-                            inkwell::attributes::Attribute::get_named_enum_kind_id("noreturn");
-                        let attr = self.context.create_enum_attribute(attr_id, 0);
-                        f.add_attribute(inkwell::attributes::AttributeLoc::Function, attr);
-                    }
+                    self.apply_hart_fn_attributes(f, *sig.return_type == Type::Never, true);
                     mod_funcs.insert(def.name.clone(), f);
                     if def.is_pub {
                         if let Some(mod_name) = &m.name {
@@ -695,75 +983,11 @@ impl<'ctx> Codegen<'ctx> {
             self.current_symbol_origins = m.symbol_origins.clone();
             self.global_vars.clear();
 
-            let mut mod_pending_records = HashSet::new();
             for def in &m.definitions {
                 if def.name == "Main" || def.signature.is_some() {
                     continue;
                 }
-                let record_cast_ty = match unspanned_expression(&def.value) {
-                    Expression::Cast { ty, .. } if self.is_record_type(ty).unwrap_or(false) => {
-                        Some(ty.clone())
-                    }
-                    _ => None,
-                };
-                let is_record = record_cast_ty.is_some();
-                let is_typed_struct_const = !is_record
-                    && def.const_type.is_some()
-                    && matches!(
-                        unspanned_expression(&def.value),
-                        Expression::Cast { .. } | Expression::Struct(_)
-                    );
-                if is_record || is_typed_struct_const {
-                    let raw_ty = if let Some(rec_ty) = record_cast_ty {
-                        rec_ty
-                    } else {
-                        def.const_type.clone().unwrap()
-                    };
-                    let ty = self.resolve_alias_root(&raw_ty)?.clone();
-                    let llvm_type = self.llvm_type(&ty)?;
-                    let global_name = if is_record {
-                        format!("hart.record.{}", def.name)
-                    } else {
-                        format!("hart.const.{}", def.name)
-                    };
-                    let global =
-                        self.module
-                            .add_global(llvm_type, Some(AddressSpace::default()), &global_name);
-                    global.set_linkage(inkwell::module::Linkage::Internal);
-                    global.set_initializer(&self.zero_value(&ty)?);
-                    let gv = GlobalVar {
-                        ty,
-                        pointer: global.as_pointer_value(),
-                    };
-                    self.global_vars.insert(def.name.clone(), gv.clone());
-                    if def.is_pub {
-                        if let Some(mod_name) = &m.name {
-                            self.exported_globals
-                                .entry(mod_name.clone())
-                                .or_default()
-                                .insert(def.name.clone(), gv);
-                        }
-                    }
-                    self.pending_global_record_ptrs.push((
-                        global.as_pointer_value(),
-                        def.value.clone(),
-                        state.functions.clone(),
-                        state.function_signatures.clone(),
-                        state.type_aliases.clone(),
-                        m.symbol_origins.clone(),
-                    ));
-                    mod_pending_records.insert(def.name.clone());
-                }
-            }
-
-            for def in &m.definitions {
-                if def.name == "Main"
-                    || def.signature.is_some()
-                    || mod_pending_records.contains(&def.name)
-                {
-                    continue;
-                }
-                let binding = self.codegen_expression(&def.value)?;
+                let binding = self.codegen_const_binding(&def.value)?;
                 let ty = if let Some(const_ty) = &def.const_type {
                     let resolved = self.resolve_alias_root(const_ty)?.clone();
                     if resolved != Type::Inferred {
@@ -781,20 +1005,21 @@ impl<'ctx> Codegen<'ctx> {
                         .add_global(llvm_ty, Some(AddressSpace::default()), &global_name);
                 global.set_linkage(inkwell::module::Linkage::Internal);
                 global.set_constant(true);
-
-                let init_val = match self.binding_basic_value(&binding) {
-                    Ok(val) => val,
-                    Err(_) => self.zero_value(&ty)?,
-                };
+                global.set_unnamed_addr(true);
+                let init_val = self.binding_basic_value(&binding)?;
                 global.set_initializer(&init_val);
-
                 let gv = GlobalVar {
                     ty,
                     pointer: global.as_pointer_value(),
                 };
+                self.const_values.insert(def.name.clone(), binding.clone());
                 self.global_vars.insert(def.name.clone(), gv.clone());
                 if def.is_pub {
                     if let Some(mod_name) = &m.name {
+                        self.exported_const_values
+                            .entry(mod_name.clone())
+                            .or_default()
+                            .insert(def.name.clone(), binding);
                         self.exported_globals
                             .entry(mod_name.clone())
                             .or_default()
@@ -859,6 +1084,24 @@ impl<'ctx> Codegen<'ctx> {
                         return Some((*f, Some(sig.clone())));
                     }
                 }
+                if let Some(header) = self.external_headers.get(mod_name) {
+                    if let Some(hf) = header.functions.iter().find(|f| f.name == *orig_name) {
+                        let func = if let Some(existing) = self.module.get_function(&hf.link_name) {
+                            existing
+                        } else if let Ok(fn_type) = self.signature_to_function_type(Some(&hf.signature)) {
+                            let f = self.module.add_function(&hf.link_name, fn_type, None);
+                            self.apply_hart_fn_attributes(
+                                f,
+                                *hf.signature.return_type == Type::Never,
+                                true,
+                            );
+                            f
+                        } else {
+                            return None;
+                        };
+                        return Some((func, Some(hf.signature.clone())));
+                    }
+                }
             }
             if let Some((link_name, sig)) = self.extern_functions.get(orig_name) {
                 if let Some(f) = self.module.get_function(link_name) {
@@ -889,15 +1132,48 @@ impl<'ctx> Codegen<'ctx> {
         None
     }
 
-    pub(super) fn resolve_global(&self, name: &str) -> Option<&GlobalVar<'ctx>> {
+    pub(super) fn resolve_const_value(&self, name: &str) -> Option<&Binding<'ctx>> {
+        if let Some(val) = self.const_values.get(name) {
+            return Some(val);
+        }
+        if let Some((target_mod, orig_name)) = self.current_symbol_origins.get(name) {
+            if let Some(mod_name) = target_mod {
+                if let Some(exports) = self.exported_const_values.get(mod_name) {
+                    if let Some(val) = exports.get(orig_name) {
+                        return Some(val);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    pub(super) fn resolve_global(&self, name: &str) -> Option<GlobalVar<'ctx>> {
         if let Some(gv) = self.global_vars.get(name) {
-            return Some(gv);
+            return Some(gv.clone());
         }
         if let Some((target_mod, orig_name)) = self.current_symbol_origins.get(name) {
             if let Some(mod_name) = target_mod {
                 if let Some(exports) = self.exported_globals.get(mod_name) {
                     if let Some(gv) = exports.get(orig_name) {
-                        return Some(gv);
+                        return Some(gv.clone());
+                    }
+                }
+                if let Some(header) = self.external_headers.get(mod_name) {
+                    if let Some(hg) = header.globals.iter().find(|g| g.name == *orig_name) {
+                        let pointer = if let Some(existing) = self.module.get_global(&hg.link_name) {
+                            existing.as_pointer_value()
+                        } else if let Ok(llvm_ty) = self.llvm_type(&hg.ty) {
+                            self.module
+                                .add_global(llvm_ty, Some(AddressSpace::default()), &hg.link_name)
+                                .as_pointer_value()
+                        } else {
+                            return None;
+                        };
+                        return Some(GlobalVar {
+                            ty: hg.ty.clone(),
+                            pointer,
+                        });
                     }
                 }
             }
@@ -1014,11 +1290,11 @@ impl<'ctx> Codegen<'ctx> {
         for external in extern_functions {
             let fn_type = self.signature_to_function_type(Some(&external.signature))?;
             let func = self.module.add_function(&external.link_name, fn_type, None);
-            if *external.signature.return_type == Type::Never {
-                let attr_id = inkwell::attributes::Attribute::get_named_enum_kind_id("noreturn");
-                let attr = self.context.create_enum_attribute(attr_id, 0);
-                func.add_attribute(inkwell::attributes::AttributeLoc::Function, attr);
-            }
+            self.apply_hart_fn_attributes(
+                func,
+                *external.signature.return_type == Type::Never,
+                false,
+            );
         }
 
         Ok(())
@@ -1037,12 +1313,7 @@ impl<'ctx> Codegen<'ctx> {
                     Err(e) => return Err(format!("in definition '{}': {}", def.name, e)),
                 };
                 let f = self.module.add_function(&def.name, fn_type, None);
-                if *sig.return_type == Type::Never {
-                    let attr_id =
-                        inkwell::attributes::Attribute::get_named_enum_kind_id("noreturn");
-                    let attr = self.context.create_enum_attribute(attr_id, 0);
-                    f.add_attribute(inkwell::attributes::AttributeLoc::Function, attr);
-                }
+                self.apply_hart_fn_attributes(f, *sig.return_type == Type::Never, true);
             }
         }
 
@@ -1051,60 +1322,7 @@ impl<'ctx> Codegen<'ctx> {
                 continue;
             }
             if def.signature.is_none() {
-                let record_cast_ty = match unspanned_expression(&def.value) {
-                    Expression::Cast { ty, .. } if self.is_record_type(ty).unwrap_or(false) => {
-                        Some(ty.clone())
-                    }
-                    _ => None,
-                };
-                let is_record = record_cast_ty.is_some();
-                let is_typed_struct_const = !is_record
-                    && def.const_type.is_some()
-                    && matches!(
-                        unspanned_expression(&def.value),
-                        Expression::Cast { .. } | Expression::Struct(_)
-                    );
-                if is_record || is_typed_struct_const {
-                    let raw_ty = if let Some(rec_ty) = record_cast_ty {
-                        rec_ty
-                    } else {
-                        def.const_type.clone().unwrap()
-                    };
-                    let ty = self.resolve_alias_root(&raw_ty)?.clone();
-                    let llvm_type = self.llvm_type(&ty)?;
-                    let global_name = if is_record {
-                        format!("hart.record.{}", def.name)
-                    } else {
-                        format!("hart.const.{}", def.name)
-                    };
-                    let global =
-                        self.module
-                            .add_global(llvm_type, Some(AddressSpace::default()), &global_name);
-                    global.set_linkage(inkwell::module::Linkage::Internal);
-                    global.set_initializer(&self.zero_value(&ty)?);
-                    self.global_vars.insert(
-                        def.name.clone(),
-                        GlobalVar {
-                            ty,
-                            pointer: global.as_pointer_value(),
-                        },
-                    );
-                    self.pending_global_records
-                        .push((def.name.clone(), def.value.clone()));
-                }
-            }
-        }
-
-        for def in definitions {
-            if def.name == "Main" {
-                continue;
-            }
-            if self.pending_global_records.iter().any(|(name, _)| name == &def.name) {
-                continue;
-            }
-
-            if def.signature.is_none() {
-                let binding = self.codegen_expression(&def.value)?;
+                let binding = self.codegen_const_binding(&def.value)?;
                 let ty = if let Some(const_ty) = &def.const_type {
                     let resolved = self.resolve_alias_root(const_ty)?.clone();
                     if resolved != Type::Inferred {
@@ -1122,13 +1340,10 @@ impl<'ctx> Codegen<'ctx> {
                         .add_global(llvm_ty, Some(AddressSpace::default()), &global_name);
                 global.set_linkage(inkwell::module::Linkage::Internal);
                 global.set_constant(true);
-
-                let init_val = match self.binding_basic_value(&binding) {
-                    Ok(val) => val,
-                    Err(_) => self.zero_value(&ty)?,
-                };
+                global.set_unnamed_addr(true);
+                let init_val = self.binding_basic_value(&binding)?;
                 global.set_initializer(&init_val);
-
+                self.const_values.insert(def.name.clone(), binding);
                 self.global_vars.insert(
                     def.name.clone(),
                     GlobalVar {
@@ -1143,10 +1358,6 @@ impl<'ctx> Codegen<'ctx> {
             if def.name == "Main" {
                 continue;
             }
-            if self.pending_global_records.iter().any(|(name, _)| name == &def.name) {
-                continue;
-            }
-
             if let Some(sig) = &def.signature {
                 self.codegen_named_function(&def.name, Some(sig), &def.value)?;
             }
@@ -1216,6 +1427,7 @@ impl<'ctx> Codegen<'ctx> {
 
         let entry = self.context.append_basic_block(llvm_function, "entry");
         self.builder.position_at_end(entry);
+        let prev_di_scope = self.enter_debug_function(llvm_function, name, body);
 
         let previous_scopes = std::mem::take(&mut self.local_scopes);
         let previous_stack_ptrs = std::mem::take(&mut self.scope_stack_ptrs);
@@ -1327,6 +1539,7 @@ impl<'ctx> Codegen<'ctx> {
             self.scope_stack_ptrs.pop();
         }
 
+        self.exit_debug_function(prev_di_scope);
         self.defer_stack = previous_defers;
         self.local_scopes = previous_scopes;
         self.scope_stack_ptrs = previous_stack_ptrs;
@@ -1340,9 +1553,11 @@ impl<'ctx> Codegen<'ctx> {
         let function_type = i32_type.fn_type(&[i32_type.into(), ptr_type.into()], false);
 
         let function = self.module.add_function("main", function_type, None);
+        self.apply_hart_fn_attributes(function, false, true);
         let entry = self.context.append_basic_block(function, "entry");
 
         self.builder.position_at_end(entry);
+        let prev_di_scope = self.enter_debug_function(function, "main", &main_def.value);
         let previous_scopes = std::mem::take(&mut self.local_scopes);
         let previous_stack_ptrs = std::mem::take(&mut self.scope_stack_ptrs);
         let previous_defers = std::mem::take(&mut self.defer_stack);
@@ -1354,37 +1569,6 @@ impl<'ctx> Codegen<'ctx> {
             self.current_function_return_type = Some(Type::S32);
         }
         let stack_ptr = self.enter_scope()?;
-
-        for (ptr, expr, mod_funcs, mod_sigs, mod_aliases, mod_origins) in
-            std::mem::take(&mut self.pending_global_record_ptrs)
-        {
-            let saved_funcs = std::mem::replace(&mut self.functions, mod_funcs);
-            let saved_sigs = std::mem::replace(&mut self.function_signatures, mod_sigs);
-            let saved_aliases = std::mem::replace(&mut self.type_aliases, mod_aliases);
-            let saved_origins = std::mem::replace(&mut self.current_symbol_origins, mod_origins);
-            let record = self.codegen_expression(&expr);
-            self.functions = saved_funcs;
-            self.function_signatures = saved_sigs;
-            self.type_aliases = saved_aliases;
-            self.current_symbol_origins = saved_origins;
-            let record = record?;
-            let value = self.binding_basic_value(&record)?;
-            self.builder
-                .build_store(ptr, value)
-                .map_err(|error| error.to_string())?;
-        }
-
-        for (name, expr) in std::mem::take(&mut self.pending_global_records) {
-            let record = self.codegen_expression(&expr)?;
-            let value = self.binding_basic_value(&record)?;
-            let global = self
-                .global_vars
-                .get(&name)
-                .ok_or_else(|| format!("missing global record storage for '{}'", name))?;
-            self.builder
-                .build_store(global.pointer, value)
-                .map_err(|error| error.to_string())?;
-        }
 
         if let Some(sig) = &main_def.signature {
             if let Some(param) = sig.parameters.first() {
@@ -1565,6 +1749,7 @@ impl<'ctx> Codegen<'ctx> {
             self.scope_stack_ptrs.pop();
         }
 
+        self.exit_debug_function(prev_di_scope);
         self.defer_stack = previous_defers;
         self.local_scopes = previous_scopes;
         self.scope_stack_ptrs = previous_stack_ptrs;
@@ -1572,4 +1757,477 @@ impl<'ctx> Codegen<'ctx> {
         Ok(())
     }
 
+    pub(super) fn apply_hart_fn_attributes(
+        &self,
+        func: FunctionValue<'ctx>,
+        is_never: bool,
+        is_hart_fn: bool,
+    ) {
+        if is_hart_fn {
+            let nounwind_id =
+                inkwell::attributes::Attribute::get_named_enum_kind_id("nounwind");
+            func.add_attribute(
+                inkwell::attributes::AttributeLoc::Function,
+                self.context.create_enum_attribute(nounwind_id, 0),
+            );
+        }
+        if is_never {
+            let noreturn_id =
+                inkwell::attributes::Attribute::get_named_enum_kind_id("noreturn");
+            func.add_attribute(
+                inkwell::attributes::AttributeLoc::Function,
+                self.context.create_enum_attribute(noreturn_id, 0),
+            );
+            let cold_id = inkwell::attributes::Attribute::get_named_enum_kind_id("cold");
+            func.add_attribute(
+                inkwell::attributes::AttributeLoc::Function,
+                self.context.create_enum_attribute(cold_id, 0),
+            );
+        }
+    }
+
+    pub(super) fn load_union_tag(
+        &self,
+        tag_ptr: inkwell::values::PointerValue<'ctx>,
+        variant_count: usize,
+        name: &str,
+    ) -> Result<inkwell::values::IntValue<'ctx>, String> {
+        let loaded = self
+            .builder
+            .build_load(self.context.i8_type(), tag_ptr, name)
+            .map_err(|e| e.to_string())?;
+        if variant_count > 0 && variant_count < 256 {
+            use inkwell::values::BasicValue;
+            if let Some(inst) = loaded.as_instruction_value() {
+                let i8_ty = self.context.i8_type();
+                let range_md = self.context.metadata_node(&[
+                    i8_ty.const_int(0, false).into(),
+                    i8_ty.const_int(variant_count as u64, false).into(),
+                ]);
+                let range_kind = self.context.get_kind_id("range");
+                let _ = inst.set_metadata(range_md, range_kind);
+            }
+        }
+        Ok(loaded.into_int_value())
+    }
+
+    pub(super) fn enter_debug_function(
+        &mut self,
+        llvm_fn: FunctionValue<'ctx>,
+        name: &str,
+        body: &Expression,
+    ) -> Option<inkwell::debug_info::DIScope<'ctx>> {
+        use inkwell::debug_info::{AsDIScope, DIFlagsConstants};
+        let di = self.debug_info.as_mut()?;
+        let (file_path, line, col) = match body {
+            Expression::Spanned { span, .. } => (span.file.as_str(), span.line as u32, span.col as u32),
+            _ => ("", 1, 1),
+        };
+        let di_file = if file_path.is_empty() {
+            di.default_file
+        } else if let Some(&f) = di.files.get(file_path) {
+            f
+        } else {
+            let p = std::path::Path::new(file_path);
+            let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or(file_path);
+            let dname = p.parent().and_then(|s| s.to_str()).unwrap_or(".");
+            let f = di.builder.create_file(fname, if dname.is_empty() { "." } else { dname });
+            di.files.insert(file_path.to_string(), f);
+            f
+        };
+        let sp = di.builder.create_function(
+            di_file.as_debug_info_scope(),
+            name,
+            None,
+            di_file,
+            line.max(1),
+            di.subroutine_ty,
+            false,
+            true,
+            line.max(1),
+            inkwell::debug_info::DIFlags::ZERO,
+            false,
+        );
+        llvm_fn.set_subprogram(sp);
+        let scope = sp.as_debug_info_scope();
+        let prev = di.current_scope.replace(scope);
+        let loc = di.builder.create_debug_location(self.context, line.max(1), col.max(1), scope, None);
+        self.builder.set_current_debug_location(loc);
+        prev
+    }
+
+    pub(super) fn exit_debug_function(
+        &mut self,
+        prev_scope: Option<inkwell::debug_info::DIScope<'ctx>>,
+    ) {
+        if let Some(di) = self.debug_info.as_mut() {
+            di.current_scope = prev_scope;
+            self.builder.unset_current_debug_location();
+        }
+    }
+
+    pub(super) fn set_debug_location(&mut self, span: &Span) -> Option<inkwell::debug_info::DILocation<'ctx>> {
+        let di = self.debug_info.as_ref()?;
+        let scope = di.current_scope?;
+        let prev = self.builder.get_current_debug_location();
+        let loc = di.builder.create_debug_location(
+            self.context,
+            (span.line as u32).max(1),
+            (span.col as u32).max(1),
+            scope,
+            None,
+        );
+        self.builder.set_current_debug_location(loc);
+        prev
+    }
+
+    pub(super) fn restore_debug_location(&self, prev: Option<inkwell::debug_info::DILocation<'ctx>>) {
+        if self.debug_info.is_some() {
+            if let Some(loc) = prev {
+                self.builder.set_current_debug_location(loc);
+            } else {
+                self.builder.unset_current_debug_location();
+            }
+        }
+    }
+
+    pub(super) fn finalize_debug_info(&mut self) {
+        if let Some(di) = self.debug_info.as_mut() {
+            di.builder.finalize();
+        }
+    }
+
+    pub(super) fn codegen_const_binding(&mut self, expr: &Expression) -> Result<Binding<'ctx>, String> {
+        match expr {
+            Expression::Spanned { expression, .. } => self.codegen_const_binding(expression),
+            Expression::Integer(_)
+            | Expression::String(_)
+            | Expression::Symbol(_) => self.codegen_expression(expr),
+            Expression::Identifier(name) => {
+                if let Some(b) = self.const_values.get(name) {
+                    return Ok(b.clone());
+                }
+                if let Some(func) = self.functions.get(name).copied() {
+                    let sig = self
+                        .function_signatures
+                        .get(name)
+                        .cloned()
+                        .ok_or_else(|| format!("missing signature for '{}'", name))?;
+                    return Ok(Binding::Function {
+                        value: func,
+                        signature: sig,
+                    });
+                }
+                self.codegen_expression(expr)
+            }
+            Expression::AddressOf { expression, is_mut } => {
+                if !is_mut {
+                    if let Expression::Identifier(name) = unspanned_expression(expression) {
+                        if let Some(func) = self.functions.get(name).copied() {
+                            let sig = self
+                                .function_signatures
+                                .get(name)
+                                .cloned()
+                                .ok_or_else(|| format!("missing signature for '{}'", name))?;
+                            let fn_ty = Type::Function {
+                                captured: sig.captured,
+                                parameters: sig.parameters.into_iter().map(|p| p.ty).collect(),
+                                return_type: sig.return_type,
+                                is_variadic: sig.is_variadic,
+                            };
+                            return Ok(Binding::Pointer {
+                                ty: Type::Pointer {
+                                    element: Box::new(fn_ty),
+                                    is_mut: false,
+                                },
+                                value: func.as_global_value().as_pointer_value(),
+                            });
+                        }
+                        if let Some(gv) = self.global_vars.get(name).cloned() {
+                            return Ok(Binding::Pointer {
+                                ty: Type::Pointer {
+                                    element: Box::new(gv.ty),
+                                    is_mut: false,
+                                },
+                                value: gv.pointer,
+                            });
+                        }
+                    }
+                }
+                Err("constant address-of requires a function or constant identifier".to_string())
+            }
+            Expression::Struct(fields) => {
+                let mut struct_fields = Vec::with_capacity(fields.len());
+                let mut field_vals = Vec::with_capacity(fields.len());
+                for (i, f) in fields.iter().enumerate() {
+                    let b = self.codegen_const_binding(&f.value)?;
+                    let fty = self.binding_type(&b)?;
+                    let fval = self.binding_basic_value(&b)?;
+                    let fname = f.name.clone().unwrap_or_else(|| format!("_{}", i));
+                    struct_fields.push(crate::syntax::StructFieldType { name: fname, ty: fty });
+                    field_vals.push(fval);
+                }
+                let st = Type::Struct(struct_fields);
+                let llvm_st = self.llvm_type(&st)?.into_struct_type();
+                Ok(Binding::Struct {
+                    ty: st,
+                    value: llvm_st.const_named_struct(&field_vals),
+                    storage: None,
+                })
+            }
+            Expression::Tuple(elems) => {
+                let mut elem_tys = Vec::with_capacity(elems.len());
+                let mut elem_vals = Vec::with_capacity(elems.len());
+                for e in elems {
+                    let b = self.codegen_const_binding(e)?;
+                    elem_tys.push(self.binding_type(&b)?);
+                    elem_vals.push(self.binding_basic_value(&b)?);
+                }
+                let tt = Type::Tuple(elem_tys);
+                let llvm_tt = self.llvm_type(&tt)?.into_struct_type();
+                Ok(Binding::Struct {
+                    ty: tt,
+                    value: llvm_tt.const_named_struct(&elem_vals),
+                    storage: None,
+                })
+            }
+            Expression::Array(elems) => {
+                if elems.is_empty() {
+                    let ty = Type::Array {
+                        element: Box::new(Type::S32),
+                        size: 0,
+                    };
+                    let arr = self.context.i32_type().const_array(&[]);
+                    return Ok(Binding::Array {
+                        ty,
+                        value: arr,
+                        storage: None,
+                    });
+                }
+                let mut bindings = Vec::with_capacity(elems.len());
+                for e in elems {
+                    bindings.push(self.codegen_const_binding(e)?);
+                }
+                let elem_ty = self.binding_type(&bindings[0])?;
+                let elem_llvm_ty = self.llvm_type(&elem_ty)?;
+                let mut vals = Vec::with_capacity(bindings.len());
+                for b in &bindings {
+                    vals.push(self.binding_basic_value(b)?);
+                }
+                let arr_val = self.build_const_array_from_basic(elem_llvm_ty, &vals)?;
+                Ok(Binding::Array {
+                    ty: Type::Array {
+                        element: Box::new(elem_ty),
+                        size: vals.len(),
+                    },
+                    value: arr_val,
+                    storage: None,
+                })
+            }
+            Expression::Cast { expression, ty, .. } => {
+                let resolved_target = self.resolve_alias_root(ty)?;
+                if let Expression::Array(elems) = unspanned_expression(expression) {
+                    if self.is_slice_type(&resolved_target)? {
+                        let slice_elem_ty = self.slice_element_type(&resolved_target)?;
+                        let elem_llvm_ty = self.llvm_type(&slice_elem_ty)?;
+                        let mut vals = Vec::with_capacity(elems.len());
+                        for e in elems {
+                            let b = self.codegen_const_binding(e)?;
+                            let b = self.codegen_const_cast(b, &slice_elem_ty)?;
+                            vals.push(self.binding_basic_value(&b)?);
+                        }
+                        let arr_val = self.build_const_array_from_basic(elem_llvm_ty, &vals)?;
+                        let inner = Binding::Array {
+                            ty: Type::Array {
+                                element: Box::new(slice_elem_ty),
+                                size: vals.len(),
+                            },
+                            value: arr_val,
+                            storage: None,
+                        };
+                        return self.codegen_const_cast(inner, ty);
+                    }
+                }
+                if let Expression::Integer(val) = unspanned_expression(expression) {
+                    if Checker::is_integer_type(&resolved_target) {
+                        let int_ty = self.llvm_type(&resolved_target)?.into_int_type();
+                        let is_signed = self.is_signed(&resolved_target);
+                        return Ok(Binding::Integer {
+                            ty: ty.clone(),
+                            value: int_ty.const_int(*val as u64, is_signed),
+                        });
+                    }
+                }
+                let inner = self.codegen_const_binding(expression)?;
+                self.codegen_const_cast(inner, ty)
+            }
+            _ => self.codegen_expression(expr),
+        }
+    }
+
+    pub(super) fn build_const_array_from_basic(
+        &self,
+        elem_ty: BasicTypeEnum<'ctx>,
+        vals: &[BasicValueEnum<'ctx>],
+    ) -> Result<inkwell::values::ArrayValue<'ctx>, String> {
+        match elem_ty {
+            BasicTypeEnum::IntType(t) => {
+                let v: Vec<_> = vals.iter().map(|x| x.into_int_value()).collect();
+                Ok(t.const_array(&v))
+            }
+            BasicTypeEnum::PointerType(t) => {
+                let v: Vec<_> = vals.iter().map(|x| x.into_pointer_value()).collect();
+                Ok(t.const_array(&v))
+            }
+            BasicTypeEnum::StructType(t) => {
+                let v: Vec<_> = vals.iter().map(|x| x.into_struct_value()).collect();
+                Ok(t.const_array(&v))
+            }
+            BasicTypeEnum::ArrayType(t) => {
+                let v: Vec<_> = vals.iter().map(|x| x.into_array_value()).collect();
+                Ok(t.const_array(&v))
+            }
+            BasicTypeEnum::FloatType(t) => {
+                let v: Vec<_> = vals.iter().map(|x| x.into_float_value()).collect();
+                Ok(t.const_array(&v))
+            }
+            _ => Err("unsupported constant array element type".to_string()),
+        }
+    }
+
+    pub(super) fn codegen_const_cast(
+        &mut self,
+        inner: Binding<'ctx>,
+        target: &Type,
+    ) -> Result<Binding<'ctx>, String> {
+        let resolved_target = self.resolve_alias_root(target)?;
+        let source_ty = self.binding_type(&inner)?;
+        let resolved_source = self.resolve_alias_root(&source_ty)?;
+
+        if resolved_source == resolved_target {
+            return Ok(inner);
+        }
+
+        if matches!(&resolved_target, Type::Union(_)) {
+            return self.coerce_to_type(inner, target);
+        }
+
+        // Array -> Slice
+        if let Type::Array { size, .. } = &resolved_source {
+            if self.is_slice_type(&resolved_target)? {
+                let arr_val = match inner {
+                    Binding::Array { value, .. } => value,
+                    _ => self.binding_basic_value(&inner)?.into_array_value(),
+                };
+                let arr_ty = arr_val.get_type();
+                let slice_llvm_ty = self.llvm_type(&resolved_target)?.into_struct_type();
+                let len_val = self.ptr_sized_int_type().const_int(*size as u64, false);
+                let name = format!("hart_const_slice_{}", self.string_counter);
+                self.string_counter += 1;
+                let global = self
+                    .module
+                    .add_global(arr_ty, Some(AddressSpace::default()), &name);
+                global.set_linkage(inkwell::module::Linkage::Internal);
+                global.set_constant(true);
+                global.set_unnamed_addr(true);
+                global.set_initializer(&arr_val);
+                let slice_val = slice_llvm_ty
+                    .const_named_struct(&[global.as_pointer_value().into(), len_val.into()]);
+                return Ok(Binding::Struct {
+                    ty: target.clone(),
+                    value: slice_val,
+                    storage: None,
+                });
+            }
+        }
+
+        // Struct -> Struct (positional / field coercion)
+        if let (Type::Struct(src_fields), Type::Struct(target_fields)) =
+            (resolved_source.clone(), resolved_target.clone())
+        {
+            if src_fields.len() == target_fields.len() {
+                let src_val = self.binding_basic_value(&inner)?.into_struct_value();
+                let target_llvm_ty = self.llvm_type(&resolved_target)?.into_struct_type();
+                let mut vals = Vec::with_capacity(target_fields.len());
+                for (i, (sf, tf)) in src_fields.iter().zip(target_fields.iter()).enumerate() {
+                    let fv = match src_val.get_field_at_index(i as u32) {
+                        Some(v) => v,
+                        None => self.zero_value(&sf.ty)?,
+                    };
+                    let field_binding = self.binding_from_basic_value(&sf.ty, fv)?;
+                    let casted_binding = self.codegen_const_cast(field_binding, &tf.ty)?;
+                    vals.push(self.binding_basic_value(&casted_binding)?);
+                }
+                return Ok(Binding::Struct {
+                    ty: target.clone(),
+                    value: target_llvm_ty.const_named_struct(&vals),
+                    storage: None,
+                });
+            }
+        }
+
+        // Pointer <-> Pointer or Function -> Function
+        if matches!(&resolved_target, Type::Pointer { .. }) {
+            let val = self.binding_basic_value(&inner)?;
+            let ptr_ty = self.context.ptr_type(AddressSpace::default());
+            let ptr_val = match val {
+                BasicValueEnum::PointerValue(p) => p,
+                BasicValueEnum::IntValue(i) => i.const_to_pointer(ptr_ty),
+                _ => return Err("invalid constant pointer cast".to_string()),
+            };
+            return Ok(Binding::Pointer {
+                ty: target.clone(),
+                value: ptr_val,
+            });
+        }
+
+        if matches!(&resolved_target, Type::Function { .. }) {
+            if let Binding::Function { value, signature } = inner {
+                return Ok(Binding::Function { value, signature });
+            }
+        }
+
+        // Int -> Int or Pointer -> Int
+        if matches!(
+            &resolved_target,
+            Type::S8
+                | Type::S16
+                | Type::S32
+                | Type::S64
+                | Type::U8
+                | Type::U16
+                | Type::U32
+                | Type::U64
+                | Type::USize
+                | Type::SSize
+        ) {
+            let dst_ty = self.llvm_type(&resolved_target)?.into_int_type();
+            let val = match self.binding_basic_value(&inner)? {
+                BasicValueEnum::IntValue(iv) => {
+                    if iv.get_type().get_bit_width() == dst_ty.get_bit_width() {
+                        iv
+                    } else {
+                        let is_signed = self.is_signed(&resolved_target);
+                        let raw = if is_signed {
+                            iv.get_sign_extended_constant().unwrap_or(0) as u64
+                        } else {
+                            iv.get_zero_extended_constant().unwrap_or(0)
+                        };
+                        dst_ty.const_int(raw, is_signed)
+                    }
+                }
+                BasicValueEnum::PointerValue(pv) => pv.const_to_int(dst_ty),
+                _ => return Err("invalid constant integer cast".to_string()),
+            };
+            return Ok(Binding::Integer {
+                ty: target.clone(),
+                value: val,
+            });
+        }
+
+        Err(format!(
+            "unsupported constant cast from {} to {}",
+            source_ty, target
+        ))
+    }
 }

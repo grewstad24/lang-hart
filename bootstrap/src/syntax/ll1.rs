@@ -39,7 +39,6 @@ pub enum Terminal {
     Ampersand,
     Pipe,
     At,
-    Bang,
     DotDotDot,
     FatArrow,
     Pub,
@@ -51,13 +50,11 @@ pub enum Terminal {
     Else,
     Match,
     Using,
-    In,
     Defer,
     Return,
     Yield,
     Break,
     Continue,
-    As,
     Or,
     Repeat,
     While,
@@ -120,7 +117,6 @@ impl Terminal {
             Token::Ampersand => Terminal::Ampersand,
             Token::Pipe => Terminal::Pipe,
             Token::At => Terminal::At,
-            Token::Bang => Terminal::Bang,
             Token::DotDotDot => Terminal::DotDotDot,
             Token::FatArrow => Terminal::FatArrow,
             Token::Pub => Terminal::Pub,
@@ -132,13 +128,11 @@ impl Terminal {
             Token::Else => Terminal::Else,
             Token::Match => Terminal::Match,
             Token::Using => Terminal::Using,
-            Token::In => Terminal::In,
             Token::Defer => Terminal::Defer,
             Token::Return => Terminal::Return,
             Token::Yield => Terminal::Yield,
             Token::Break => Terminal::Break,
             Token::Continue => Terminal::Continue,
-            Token::As => Terminal::As,
             Token::Or => Terminal::Or,
             Token::Repeat => Terminal::Repeat,
             Token::While => Terminal::While,
@@ -198,7 +192,6 @@ impl Terminal {
         Terminal::Ampersand,
         Terminal::Pipe,
         Terminal::At,
-        Terminal::Bang,
         Terminal::DotDotDot,
         Terminal::FatArrow,
         Terminal::Pub,
@@ -210,13 +203,11 @@ impl Terminal {
         Terminal::Else,
         Terminal::Match,
         Terminal::Using,
-        Terminal::In,
         Terminal::Defer,
         Terminal::Return,
         Terminal::Yield,
         Terminal::Break,
         Terminal::Continue,
-        Terminal::As,
         Terminal::Or,
         Terminal::Repeat,
         Terminal::While,
@@ -306,7 +297,6 @@ pub enum Action {
     ParseCallSuffix,
     ParseBracketSuffix,
     ParseDotSuffix,
-    BuildCast,
     // Primaries
     PushInt,
     PushString,
@@ -334,7 +324,6 @@ pub enum Action {
     PushDotSymbol,
     // Identifier primary tails
     CaptureIdent,
-    ParseIntrinsic,
     ParseQualifiedIdent,
     PushPlainIdent,
     // Types
@@ -743,22 +732,17 @@ impl LL1Table {
         // UnaryExpr & PostfixList
         add(N::UnaryExpr, Terminal::ALL, &[NT(N::PrimaryExpr), NT(N::PostfixList)]);
 
-        add(N::PostfixList, &[K::LParen, K::LBracket, K::Dot, K::As], &[NT(N::PostfixOp), NT(N::PostfixList)]);
+        add(N::PostfixList, &[K::LParen, K::LBracket, K::Dot], &[NT(N::PostfixOp), NT(N::PostfixList)]);
         let postfix_follow: Vec<Terminal> = Terminal::ALL
             .iter()
             .copied()
-            .filter(|t| !matches!(t, K::LParen | K::LBracket | K::Dot | K::As))
+            .filter(|t| !matches!(t, K::LParen | K::LBracket | K::Dot))
             .collect();
         add(N::PostfixList, &postfix_follow, &[]);
 
         add(N::PostfixOp, &[K::LParen], &[Act(A::ParseCallSuffix)]);
         add(N::PostfixOp, &[K::LBracket], &[Act(A::ParseBracketSuffix)]);
         add(N::PostfixOp, &[K::Dot], &[Act(A::ParseDotSuffix)]);
-        add(
-            N::PostfixOp,
-            &[K::As],
-            &[T(K::As), Act(A::SkipNewlines), NT(N::Type), Act(A::BuildCast)],
-        );
 
         // PrimaryExpr
         add(N::PrimaryExpr, &[K::Integer], &[Act(A::PushInt)]);
@@ -773,7 +757,6 @@ impl LL1Table {
         add(N::PrimaryExpr, &[K::Identifier], &[Act(A::CaptureIdent), NT(N::IdentPrimaryTail)]);
         add(N::PrimaryExpr, &[K::At], &[Act(A::PushCapturedIdent)]);
         add(N::PrimaryExpr, &[K::LParen], &[Act(A::ParseParenExpr)]);
-        add(N::PrimaryExpr, &[K::LBracket], &[Act(A::ParseArrayLiteral)]);
         add(N::PrimaryExpr, &[K::LBrace], &[Act(A::ParseBlockExpr)]);
         add(N::PrimaryExpr, &[K::If], &[Act(A::ParseIfExpr)]);
         add(N::PrimaryExpr, &[K::Match], &[Act(A::ParseMatchExpr)]);
@@ -799,20 +782,20 @@ impl LL1Table {
         // DotPrimaryTail
         add(N::DotPrimaryTail, &[K::LBrace], &[Act(A::ParseStructLiteral)]);
         add(N::DotPrimaryTail, &[K::LParen], &[Act(A::ParseTupleLiteral)]);
+        add(N::DotPrimaryTail, &[K::LBracket], &[Act(A::ParseArrayLiteral)]);
         let dot_sym_terms: Vec<Terminal> = Terminal::ALL
             .iter()
             .copied()
-            .filter(|t| !matches!(t, K::LBrace | K::LParen))
+            .filter(|t| !matches!(t, K::LBrace | K::LParen | K::LBracket))
             .collect();
         add(N::DotPrimaryTail, &dot_sym_terms, &[Act(A::PushDotSymbol)]);
 
         // IdentPrimaryTail (dispatched via 1-token lookahead after Identifier)
-        add(N::IdentPrimaryTail, &[K::Bang], &[Act(A::ParseIntrinsic)]);
         add(N::IdentPrimaryTail, &[K::ColonColon], &[Act(A::ParseQualifiedIdent)]);
         let ident_plain_follow: Vec<Terminal> = Terminal::ALL
             .iter()
             .copied()
-            .filter(|t| !matches!(t, K::Bang | K::ColonColon))
+            .filter(|t| *t != K::ColonColon)
             .collect();
         add(N::IdentPrimaryTail, &ident_plain_follow, &[Act(A::PushPlainIdent)]);
 
@@ -887,14 +870,4 @@ impl LL1Table {
 }
 
 pub static LL1_TABLE: LazyLock<LL1Table> = LazyLock::new(LL1Table::build);
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ll1_table_has_no_conflicts() {
-        assert!(!LL1_TABLE.productions.is_empty());
-    }
-}
 

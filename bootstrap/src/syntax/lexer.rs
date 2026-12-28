@@ -36,7 +36,6 @@ pub enum Token {
     Ampersand,
     Pipe,
     At,
-    Bang,
     DotDotDot,
     FatArrow,
     Pub,
@@ -48,13 +47,11 @@ pub enum Token {
     Else,
     Match,
     Using,
-    In,
     Defer,
     Return,
     Yield,
     Break,
     Continue,
-    As,
     Or,
     Repeat,
     While,
@@ -117,7 +114,6 @@ impl fmt::Display for Token {
             Token::Equal => write!(f, "'='"),
             Token::EqualEqual => write!(f, "'=='"),
             Token::NotEqual => write!(f, "'!='"),
-            Token::Bang => write!(f, "'!'"),
             Token::Less => write!(f, "'<'"),
             Token::LessEqual => write!(f, "'<='"),
             Token::Greater => write!(f, "'>'"),
@@ -133,13 +129,11 @@ impl fmt::Display for Token {
             Token::Else => write!(f, "'else'"),
             Token::Match => write!(f, "'match'"),
             Token::Using => write!(f, "'using'"),
-            Token::In => write!(f, "'in'"),
             Token::Defer => write!(f, "'defer'"),
             Token::Return => write!(f, "'return'"),
             Token::Yield => write!(f, "'yield'"),
             Token::Break => write!(f, "'break'"),
             Token::Continue => write!(f, "'continue'"),
-            Token::As => write!(f, "'as'"),
             Token::Or => write!(f, "'or'"),
             Token::Repeat => write!(f, "'repeat'"),
             Token::While => write!(f, "'while'"),
@@ -345,8 +339,7 @@ impl Lexer {
                         self.position += 2;
                         tokens.push(Token::NotEqual);
                     } else {
-                        self.position += 1;
-                        tokens.push(Token::Bang);
+                        return Err("unexpected character '!' (use '!=' for inequality)".to_string());
                     }
                 }
                 '<' => {
@@ -514,6 +507,15 @@ impl Lexer {
             }
         }
 
+        if self.position > start
+            && self.chars[start].is_ascii_uppercase()
+            && self.position < self.chars.len()
+            && self.chars[self.position] == '!'
+            && self.peek_char(1) != Some('=')
+        {
+            self.position += 1;
+        }
+
         let text: String = self.chars[start..self.position].iter().collect();
 
         match text.as_str() {
@@ -527,13 +529,11 @@ impl Lexer {
             "else" => Token::Else,
             "match" => Token::Match,
             "using" => Token::Using,
-            "in" => Token::In,
             "defer" => Token::Defer,
             "return" => Token::Return,
             "yield" => Token::Yield,
             "break" => Token::Break,
             "continue" => Token::Continue,
-            "as" => Token::As,
             "or" => Token::Or,
             "s8" => Token::TypeS8,
             "s16" => Token::TypeS16,

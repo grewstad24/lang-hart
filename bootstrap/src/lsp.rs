@@ -132,7 +132,8 @@ fn handle_message(
             if let Some(req_id) = id {
                 let result = json!({
                     "capabilities": {
-                        "textDocumentSync": 1 // Full document sync
+                        "textDocumentSync": 1, // Full document sync
+                        "documentFormattingProvider": true
                     },
                     "serverInfo": {
                         "name": "hart-lsp",
@@ -189,6 +190,53 @@ fn handle_message(
                         "diagnostics": []
                     }))?;
                 }
+            }
+        }
+        "textDocument/formatting" => {
+            if let Some(req_id) = id {
+                let uri = msg
+                    .get("params")
+                    .and_then(|p| p.get("textDocument"))
+                    .and_then(|d| d.get("uri"))
+                    .and_then(|u| u.as_str());
+                let edits = if let Some(uri) = uri {
+                    let source = documents.get(uri).cloned().or_else(|| {
+                        uri.strip_prefix("file://")
+                            .and_then(|p| std::fs::read_to_string(p).ok())
+                    });
+                    if let Some(text) = source {
+                        let formatted = crate::fmt::format_hart_source(&text);
+                        if formatted != text {
+                            let line_count = text.lines().count() as u32;
+                            let end_line = if text.ends_with('\n') {
+                                line_count
+                            } else {
+                                line_count.saturating_sub(1)
+                            };
+                            let last_col = if text.ends_with('\n') {
+                                0
+                            } else {
+                                text.lines().last().map_or(0, |l| l.encode_utf16().count() as u32)
+                            };
+                            json!([
+                                {
+                                    "range": {
+                                        "start": { "line": 0, "character": 0 },
+                                        "end": { "line": end_line, "character": last_col }
+                                    },
+                                    "newText": formatted
+                                }
+                            ])
+                        } else {
+                            json!([])
+                        }
+                    } else {
+                        json!([])
+                    }
+                } else {
+                    json!([])
+                };
+                send_response(stdout, req_id, edits)?;
             }
         }
         _ => {

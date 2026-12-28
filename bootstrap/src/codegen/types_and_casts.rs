@@ -67,6 +67,7 @@ impl<'ctx> Codegen<'ctx> {
         self.string_counter += 1;
         let global = self.module.add_global(array_type, Some(AddressSpace::default()), &global_name);
         let byte_values = bytes.iter().map(|byte| i8_type.const_int(*byte as u64, false)).collect::<Vec<_>>();
+        global.set_linkage(inkwell::module::Linkage::Internal);
         global.set_initializer(&i8_type.const_array(&byte_values));
         global.set_constant(true);
 
@@ -210,7 +211,7 @@ impl<'ctx> Codegen<'ctx> {
         };
         let name_value = self.constant_string(type_name_str.as_bytes())?;
         let (size, align) = match &resolved {
-            Type::Opaque => (0, 0),
+            Type::Opaque | Type::Never => (0, 0),
             _ => (self.llvm_type_size(&resolved)?, self.llvm_type_align(&resolved)?),
         };
         let null_ptr = self.context.ptr_type(AddressSpace::default()).const_null();
@@ -278,6 +279,16 @@ impl<'ctx> Codegen<'ctx> {
         for field in &payload_fields {
             let value: BasicValueEnum<'ctx> = match field.name.as_str() {
                 "name" => name_value,
+                "layout" => {
+                    let layout_llvm_ty = self.llvm_type(&field.ty)?.into_struct_type();
+                    let usize_ty = self.ptr_sized_int_type();
+                    layout_llvm_ty
+                        .const_named_struct(&[
+                            usize_ty.const_int(size, false).into(),
+                            usize_ty.const_int(align, false).into(),
+                        ])
+                        .into()
+                }
                 "size" => self.ptr_sized_int_type().const_int(size, false).into(),
                 "align" => self.ptr_sized_int_type().const_int(align, false).into(),
                 "is_signed" => self.constant_bool(&field.ty, is_signed)?,
@@ -475,6 +486,67 @@ impl<'ctx> Codegen<'ctx> {
         if (matches!(resolved_source, Type::Array { .. }) || matches!(resolved_source, Type::Tuple(_)))
             && self.is_slice_type(&resolved_target)?
         {
+            if self.builder.get_insert_block().is_none() {
+                if let Binding::Array { ty: Type::Array { element, size }, value, .. } = &binding {
+                    let target_elem = self.slice_element_type(&resolved_target)?;
+                    if **element != target_elem {
+                        let mut casted_vals = Vec::with_capacity(*size);
+                        for idx in 0..*size {
+                            let elem_val = if self.llvm_type_size(element)? == 0 {
+                                self.zero_value(element)?
+                            } else {
+                                let raw = unsafe {
+                                    inkwell::llvm_sys::core::LLVMGetAggregateElement(
+                                        inkwell::values::AsValueRef::as_value_ref(value),
+                                        idx as u32,
+                                    )
+                                };
+                                if raw.is_null() {
+                                    return Err(format!("missing constant array element {}", idx));
+                                }
+                                unsafe { BasicValueEnum::new(raw) }
+                            };
+                            let elem_binding = self.binding_from_basic_value(element, elem_val)?;
+                            let converted = self.codegen_cast_inner(elem_binding, target_elem.clone(), visited)?;
+                            casted_vals.push(self.binding_basic_value(&converted)?);
+                        }
+                        let llvm_target_elem = self.llvm_type(&target_elem)?;
+                        let const_arr = match llvm_target_elem {
+                            inkwell::types::BasicTypeEnum::IntType(t) => {
+                                let v: Vec<_> = casted_vals.into_iter().map(|x| x.into_int_value()).collect();
+                                t.const_array(&v)
+                            }
+                            inkwell::types::BasicTypeEnum::PointerType(t) => {
+                                let v: Vec<_> = casted_vals.into_iter().map(|x| x.into_pointer_value()).collect();
+                                t.const_array(&v)
+                            }
+                            inkwell::types::BasicTypeEnum::StructType(t) => {
+                                let v: Vec<_> = casted_vals.into_iter().map(|x| x.into_struct_value()).collect();
+                                t.const_array(&v)
+                            }
+                            inkwell::types::BasicTypeEnum::ArrayType(t) => {
+                                let v: Vec<_> = casted_vals.into_iter().map(|x| x.into_array_value()).collect();
+                                t.const_array(&v)
+                            }
+                            inkwell::types::BasicTypeEnum::FloatType(t) => {
+                                let v: Vec<_> = casted_vals.into_iter().map(|x| x.into_float_value()).collect();
+                                t.const_array(&v)
+                            }
+                            _ => return Err("unsupported constant array element type".to_string()),
+                        };
+                        let casted_arr = Binding::Array {
+                            ty: Type::Array {
+                                element: Box::new(target_elem),
+                                size: *size,
+                            },
+                            value: const_arr,
+                            storage: None,
+                        };
+                        let slice_binding = self.slice_binding(casted_arr)?;
+                        return self.codegen_cast_inner(slice_binding, target_type, visited);
+                    }
+                }
+            }
             let slice_binding = self.slice_binding(binding)?;
             return self.codegen_cast_inner(slice_binding, target_type, visited);
         }
@@ -503,6 +575,20 @@ impl<'ctx> Codegen<'ctx> {
                 _ => None,
             };
             let source_value = self.binding_basic_value(&binding)?.into_struct_value();
+            if self.builder.get_insert_block().is_none() && source_element == target_element {
+                let target_llvm_type = self.llvm_type(&target_type)?.into_struct_type();
+                let ptr_val = source_value
+                    .get_field_at_index(0)
+                    .ok_or_else(|| "missing constant slice ptr".to_string())?;
+                let len_val = source_value
+                    .get_field_at_index(1)
+                    .ok_or_else(|| "missing constant slice len".to_string())?;
+                return Ok(Binding::Struct {
+                    ty: target_type,
+                    value: target_llvm_type.const_named_struct(&[ptr_val, len_val]),
+                    storage: None,
+                });
+            }
             if source_element == Type::Opaque
                 || target_element == Type::Opaque
                 || Checker::types_equivalent_with_self(
@@ -640,6 +726,29 @@ impl<'ctx> Codegen<'ctx> {
         {
             let source_value = self.binding_basic_value(&binding)?.into_struct_value();
             let target_llvm_type = self.llvm_type(&target_type)?.into_struct_type();
+            if self.builder.get_insert_block().is_none() {
+                let mut converted_fields = Vec::with_capacity(target_fields.len());
+                for (index, (source_field, target_field)) in
+                    source_fields.iter().zip(target_fields).enumerate()
+                {
+                    let field_value = if self.llvm_type_size(&source_field.ty)? == 0 {
+                        self.zero_value(&source_field.ty)?
+                    } else {
+                        source_value
+                            .get_field_at_index(index as u32)
+                            .ok_or_else(|| format!("missing constant struct field '{}'", source_field.name))?
+                    };
+                    let field_binding = self.binding_from_basic_value(&source_field.ty, field_value)?;
+                    let converted =
+                        self.codegen_cast_inner(field_binding, target_field.ty.clone(), visited)?;
+                    converted_fields.push(self.binding_basic_value(&converted)?);
+                }
+                return Ok(Binding::Struct {
+                    ty: target_type,
+                    value: target_llvm_type.const_named_struct(&converted_fields),
+                    storage: None,
+                });
+            }
             let mut target_value = target_llvm_type.get_undef();
 
             for (index, (source_field, target_field)) in
@@ -676,6 +785,29 @@ impl<'ctx> Codegen<'ctx> {
         {
             let source_value = self.binding_basic_value(&binding)?.into_struct_value();
             let target_llvm_type = self.llvm_type(&target_type)?.into_struct_type();
+            if self.builder.get_insert_block().is_none() {
+                let mut converted_elems = Vec::with_capacity(target_elements.len());
+                for (index, (source_elem, target_elem)) in
+                    source_elements.iter().zip(target_elements).enumerate()
+                {
+                    let elem_value = if self.llvm_type_size(source_elem)? == 0 {
+                        self.zero_value(source_elem)?
+                    } else {
+                        source_value
+                            .get_field_at_index(index as u32)
+                            .ok_or_else(|| format!("missing constant tuple element {}", index))?
+                    };
+                    let elem_binding = self.binding_from_basic_value(source_elem, elem_value)?;
+                    let converted =
+                        self.codegen_cast_inner(elem_binding, target_elem.clone(), visited)?;
+                    converted_elems.push(self.binding_basic_value(&converted)?);
+                }
+                return Ok(Binding::Struct {
+                    ty: target_type,
+                    value: target_llvm_type.const_named_struct(&converted_elems),
+                    storage: None,
+                });
+            }
             let mut target_value = target_llvm_type.get_undef();
 
             for (index, (source_elem, target_elem)) in
@@ -772,6 +904,30 @@ impl<'ctx> Codegen<'ctx> {
 
         if let Type::Union(target_vars) = &resolved_target {
             let union_llvm_ty = self.llvm_type(&target_type)?.into_struct_type();
+            if self.builder.get_insert_block().is_none() && !matches!(&resolved_source, Type::Union(_)) {
+                let target_index = Checker::castable_union_variant_with_self(
+                    &source_type,
+                    target_vars,
+                    &self.type_aliases,
+                    self.cast_self_source.as_ref(),
+                    self.cast_self_target.as_ref(),
+                )
+                .ok_or_else(|| {
+                    format!(
+                        "cannot uniquely promote {} into union {}",
+                        source_type, target_type
+                    )
+                })?;
+                if self.llvm_type_size(&target_vars[target_index])? == 0 {
+                    let tag_val = self.context.i8_type().const_int(target_index as u64, false);
+                    let payload_zero = self.union_payload_storage_type(target_vars)?.const_zero();
+                    return Ok(Binding::Union {
+                        ty: target_type,
+                        value: union_llvm_ty.const_named_struct(&[tag_val.into(), payload_zero.into()]),
+                        storage: None,
+                    });
+                }
+            }
             let alloca = self
                 .builder
                 .build_alloca(union_llvm_ty, "union_box")
@@ -815,11 +971,7 @@ impl<'ctx> Codegen<'ctx> {
                     .builder
                     .build_struct_gep(sub_union_llvm_ty, sub_storage, 0, "src_tag_ptr")
                     .map_err(|e| e.to_string())?;
-                let src_tag_val = self
-                    .builder
-                    .build_load(self.context.i8_type(), src_tag_ptr, "src_tag")
-                    .map_err(|e| e.to_string())?
-                    .into_int_value();
+                let src_tag_val = self.load_union_tag(src_tag_ptr, source_vars.len(), "src_tag")?;
 
                 let current_bb = self.builder.get_insert_block().unwrap();
                 let current_fn = current_bb.get_parent().unwrap();
@@ -995,11 +1147,7 @@ impl<'ctx> Codegen<'ctx> {
                 .builder
                 .build_struct_gep(union_llvm_ty, storage, 0, "tag_ptr")
                 .map_err(|e| e.to_string())?;
-            let tag_val = self
-                .builder
-                .build_load(self.context.i8_type(), tag_ptr, "tag")
-                .map_err(|e| e.to_string())?
-                .into_int_value();
+            let tag_val = self.load_union_tag(tag_ptr, variants.len(), "tag")?;
             let payload_ptr = self
                 .builder
                 .build_struct_gep(union_llvm_ty, storage, 1, "payload_ptr")
@@ -1071,10 +1219,13 @@ impl<'ctx> Codegen<'ctx> {
         {
             let int_val = self.binding_int_value(&binding)?;
             let ptr_type = self.llvm_type(&target_type)?.into_pointer_type();
-            let ptr_val = self
-                .builder
-                .build_int_to_ptr(int_val, ptr_type, "inttoptr")
-                .map_err(|e| e.to_string())?;
+            let ptr_val = if self.builder.get_insert_block().is_none() {
+                int_val.const_to_pointer(ptr_type)
+            } else {
+                self.builder
+                    .build_int_to_ptr(int_val, ptr_type, "inttoptr")
+                    .map_err(|e| e.to_string())?
+            };
 
             return Ok(Binding::Pointer {
                 ty: target_type,
@@ -1093,10 +1244,13 @@ impl<'ctx> Codegen<'ctx> {
                 _ => return Err("expected pointer or function binding".to_string()),
             };
             let int_type = self.llvm_type(&target_type)?.into_int_type();
-            let int_val = self
-                .builder
-                .build_ptr_to_int(ptr_val, int_type, "ptrtoint")
-                .map_err(|e| e.to_string())?;
+            let int_val = if self.builder.get_insert_block().is_none() {
+                ptr_val.const_to_int(int_type)
+            } else {
+                self.builder
+                    .build_ptr_to_int(ptr_val, int_type, "ptrtoint")
+                    .map_err(|e| e.to_string())?
+            };
 
             return Ok(Binding::Integer {
                 ty: target_type,
@@ -1113,8 +1267,13 @@ impl<'ctx> Codegen<'ctx> {
         let casted = if target_bits == source_bits {
             value
         } else if self.builder.get_insert_block().is_none() {
-            let val_u64 = value.get_zero_extended_constant().unwrap_or(0);
-            target_llvm_type.const_int(val_u64, self.is_signed(&resolved_source))
+            if self.is_signed(&resolved_source) {
+                let val_s64 = value.get_sign_extended_constant().unwrap_or(0);
+                target_llvm_type.const_int(val_s64 as u64, true)
+            } else {
+                let val_u64 = value.get_zero_extended_constant().unwrap_or(0);
+                target_llvm_type.const_int(val_u64, false)
+            }
         } else if target_bits > source_bits {
             if self.is_signed(&resolved_source) {
                 self.builder

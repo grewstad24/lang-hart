@@ -14,16 +14,27 @@ impl<'ctx> Codegen<'ctx> {
         match expression {
             Expression::Spanned { expression, span } => {
                 let old_span = self.current_span.replace(span.clone());
+                let prev_loc = self.set_debug_location(span);
                 let res = self
                     .codegen_expression(expression)
                     .map_err(|error| format_error(span, &error));
+                self.restore_debug_location(prev_loc);
                 self.current_span = old_span;
                 res
             }
-            Expression::Integer(value) => Ok(Binding::Integer {
-                ty: Type::S32,
-                value: self.context.i32_type().const_int(*value as u64, true),
-            }),
+            Expression::Integer(value) => {
+                if *value >= i32::MIN as i64 && *value <= i32::MAX as i64 {
+                    Ok(Binding::Integer {
+                        ty: Type::S32,
+                        value: self.context.i32_type().const_int(*value as u64, true),
+                    })
+                } else {
+                    Ok(Binding::Integer {
+                        ty: Type::S64,
+                        value: self.context.i64_type().const_int(*value as u64, true),
+                    })
+                }
+            }
             Expression::Symbol(name) => {
                 let empty_struct = self.context.struct_type(&[], false).const_zero();
                 Ok(Binding::Symbol {
@@ -42,6 +53,7 @@ impl<'ctx> Codegen<'ctx> {
                         value: Expression::Cast {
                             expression: Box::new(Expression::Integer(*line as i64)),
                             ty: Type::U64,
+                            is_explicit: false,
                         },
                     },
                     crate::syntax::StructFieldInit {
@@ -56,6 +68,11 @@ impl<'ctx> Codegen<'ctx> {
                 Ok(binding)
             }
             Expression::Identifier(name) => {
+                if self.builder.get_insert_block().is_none() {
+                    if let Some(const_val) = self.resolve_const_value(name) {
+                        return Ok(const_val.clone());
+                    }
+                }
                 if let Some(local) = self.lookup_local(name) {
                     let resolved_local_ty = self.resolve_alias_root(&local.ty)?;
                     if matches!(resolved_local_ty, Type::Struct(_) | Type::Tuple(_)) {
@@ -107,7 +124,7 @@ impl<'ctx> Codegen<'ctx> {
                     return self.binding_from_basic_value(&local.ty, loaded);
                 }
 
-                if let Some(global_var) = self.resolve_global(name).cloned() {
+                if let Some(global_var) = self.resolve_global(name) {
                     let resolved_global_ty = self.resolve_alias_root(&global_var.ty)?;
                     if matches!(resolved_global_ty, Type::Struct(_) | Type::Tuple(_)) {
                         let loaded = self
@@ -499,7 +516,7 @@ impl<'ctx> Codegen<'ctx> {
 
                         Ok(self.symbol_binding("none"))
                     }
-                    Expression::Member { .. } => {
+                    Expression::Member { .. } | Expression::Index { .. } => {
                         let dest_ptr_binding = self.codegen_address_of(target)?;
                         let Type::Pointer { element, .. } = self.binding_type(&dest_ptr_binding)? else {
                             return Err("expected pointer from address-of member in assignment".to_string());
@@ -1137,9 +1154,23 @@ impl<'ctx> Codegen<'ctx> {
                 let right = self.codegen_expression(right)?;
                 self.codegen_comparison(&left, operator.clone(), &right)
             }
-            Expression::Cast { expression, ty } => {
+            Expression::Cast { expression, ty, .. } => {
+                if let Expression::Integer(val) = unspanned_expression(expression) {
+                    let resolved_target = self.resolve_alias_root(ty)?.clone();
+                    if Checker::is_integer_type(&resolved_target) {
+                        let int_ty = self.llvm_type(&resolved_target)?.into_int_type();
+                        let is_signed = self.is_signed(&resolved_target);
+                        return Ok(Binding::Integer {
+                            ty: ty.clone(),
+                            value: int_ty.const_int(*val as u64, is_signed),
+                        });
+                    }
+                }
                 let value = self.codegen_expression(expression)?;
                 self.codegen_cast(value, ty.clone())
+            }
+            Expression::CastCall { .. } => {
+                Err("internal error: unlowered CastCall in codegen".to_string())
             }
             Expression::Call { target, arguments, overrides, .. } => {
                 self.codegen_call(target, arguments, overrides)
@@ -1170,13 +1201,21 @@ impl<'ctx> Codegen<'ctx> {
                 }
             }
             Expression::Dereference(expression) => self.codegen_dereference(expression),
-            Expression::SizeOf(inner) => {
-                let binding = self.codegen_expression(inner)?;
-                let ty = self.binding_type(&binding)?;
-                let size = self.llvm_type_size(&ty)?;
-                Ok(Binding::Integer {
-                    ty: Type::USize,
-                    value: self.ptr_sized_int_type().const_int(size, false),
+            Expression::LayoutOf(ty) => {
+                let size = self.llvm_type_size(ty)?;
+                let align = self.llvm_type_align(ty)?;
+                let usize_ty = self.ptr_sized_int_type();
+                let layout_llvm_ty = self
+                    .context
+                    .struct_type(&[usize_ty.into(), usize_ty.into()], false);
+                let layout_val = layout_llvm_ty.const_named_struct(&[
+                    usize_ty.const_int(size, false).into(),
+                    usize_ty.const_int(align, false).into(),
+                ]);
+                Ok(Binding::Struct {
+                    ty: Type::Alias("Layout".to_string()),
+                    value: layout_val,
+                    storage: None,
                 })
             }
             Expression::TypeInfo(ty) => {
@@ -1187,10 +1226,21 @@ impl<'ctx> Codegen<'ctx> {
                     .ok_or_else(|| "TypeInfo type is missing from standard library".to_string())?
                     .clone();
                 let info_llvm_type = self.llvm_type(&info_type)?;
-                let loaded = self
-                    .builder
-                    .build_load(info_llvm_type, info_ptr, "typeinfo.val")
-                    .map_err(|e| e.to_string())?;
+                let loaded = if self.builder.get_insert_block().is_none() {
+                    let init_raw = unsafe {
+                        inkwell::llvm_sys::core::LLVMGetInitializer(
+                            inkwell::values::AsValueRef::as_value_ref(&info_ptr),
+                        )
+                    };
+                    if init_raw.is_null() {
+                        return Err("TypeInfo global missing initializer".to_string());
+                    }
+                    unsafe { BasicValueEnum::new(init_raw) }
+                } else {
+                    self.builder
+                        .build_load(info_llvm_type, info_ptr, "typeinfo.val")
+                        .map_err(|e| e.to_string())?
+                };
                 Ok(Binding::Struct {
                     ty: Type::Alias("TypeInfo".to_string()),
                     value: loaded.into_struct_value(),
@@ -1383,6 +1433,34 @@ impl<'ctx> Codegen<'ctx> {
     }
 
     pub(super) fn codegen_if_expression(&mut self, arms: &[IfArm]) -> Result<Binding<'ctx>, String> {
+        if self.builder.get_insert_block().is_none() {
+            for arm in arms {
+                match &arm.condition {
+                    IfCondition::Expression(cond_expr) => {
+                        let cond_binding = self.codegen_expression(cond_expr)?;
+                        let is_true = match &cond_binding {
+                            Binding::Symbol { name, .. } => name == "true",
+                            Binding::Union { value, .. } => {
+                                let tag = value
+                                    .get_field_at_index(0)
+                                    .and_then(|v| v.into_int_value().get_zero_extended_constant())
+                                    .ok_or_else(|| "expected constant Bool in const if".to_string())?;
+                                tag == 1
+                            }
+                            _ => return Err("expected constant Bool in const if".to_string()),
+                        };
+                        if is_true {
+                            return self.codegen_expression(&arm.body);
+                        }
+                    }
+                    IfCondition::Else => {
+                        return self.codegen_expression(&arm.body);
+                    }
+                }
+            }
+            return Ok(self.symbol_binding("none"));
+        }
+
         let current_block = self
             .builder
             .get_insert_block()
@@ -1543,11 +1621,7 @@ impl<'ctx> Codegen<'ctx> {
             .build_struct_gep(union_llvm_type, union_storage, 0, "tag_ptr")
             .map_err(|e| e.to_string())?;
 
-        let tag_val = self
-            .builder
-            .build_load(self.context.i8_type(), tag_ptr, "tag")
-            .map_err(|e| e.to_string())?
-            .into_int_value();
+        let tag_val = self.load_union_tag(tag_ptr, target_variants.len(), "tag")?;
 
         let id = self.branch_counter;
         self.branch_counter += 1;
@@ -1827,6 +1901,17 @@ impl<'ctx> Codegen<'ctx> {
                     _ => return Err("expected struct or tuple type".to_string()),
                 };
 
+                if self.builder.get_insert_block().is_none() {
+                    let extracted = if self.llvm_type_size(&field_type)? == 0 {
+                        self.zero_value(&field_type)?
+                    } else {
+                        value
+                            .get_field_at_index(idx as u32)
+                            .ok_or_else(|| format!("missing constant struct field '{}'", field))?
+                    };
+                    return self.binding_from_basic_value(&field_type, extracted);
+                }
+
                 let resolved_field_type = self.resolve_alias_root(&field_type)?;
                 if matches!(resolved_field_type, Type::Struct(_) | Type::Tuple(_)) {
                     if let Some(storage_ptr) = storage {
@@ -1940,6 +2025,70 @@ impl<'ctx> Codegen<'ctx> {
     }
 
     pub(super) fn codegen_array_literal(&mut self, elements: &[Expression]) -> Result<Binding<'ctx>, String> {
+        if self.builder.get_insert_block().is_none() {
+            if elements.is_empty() {
+                let llvm_arr_ty = self.context.i8_type().array_type(0);
+                return Ok(Binding::Array {
+                    ty: Type::Array {
+                        element: Box::new(Type::U8),
+                        size: 0,
+                    },
+                    value: llvm_arr_ty.const_zero(),
+                    storage: None,
+                });
+            }
+            let mut bindings = Vec::with_capacity(elements.len());
+            for el in elements {
+                bindings.push(self.codegen_expression(el)?);
+            }
+            let b0_ty = self.binding_type(&bindings[0])?;
+            let element_type = self.resolve_alias_root(&b0_ty)?.clone();
+            let mut vals = Vec::with_capacity(bindings.len());
+            for b in &bindings {
+                let b_ty = self.binding_type(b)?;
+                let ty = self.resolve_alias_root(&b_ty)?;
+                if ty != &element_type {
+                    return Err(format!(
+                        "array literal elements have mismatched types: expected {}, found {}",
+                        element_type, ty
+                    ));
+                }
+                vals.push(self.binding_basic_value(b)?);
+            }
+            let llvm_elem_ty = self.llvm_type(&element_type)?;
+            let const_arr = match llvm_elem_ty {
+                inkwell::types::BasicTypeEnum::IntType(t) => {
+                    let v: Vec<_> = vals.into_iter().map(|x| x.into_int_value()).collect();
+                    t.const_array(&v)
+                }
+                inkwell::types::BasicTypeEnum::PointerType(t) => {
+                    let v: Vec<_> = vals.into_iter().map(|x| x.into_pointer_value()).collect();
+                    t.const_array(&v)
+                }
+                inkwell::types::BasicTypeEnum::StructType(t) => {
+                    let v: Vec<_> = vals.into_iter().map(|x| x.into_struct_value()).collect();
+                    t.const_array(&v)
+                }
+                inkwell::types::BasicTypeEnum::ArrayType(t) => {
+                    let v: Vec<_> = vals.into_iter().map(|x| x.into_array_value()).collect();
+                    t.const_array(&v)
+                }
+                inkwell::types::BasicTypeEnum::FloatType(t) => {
+                    let v: Vec<_> = vals.into_iter().map(|x| x.into_float_value()).collect();
+                    t.const_array(&v)
+                }
+                _ => return Err("unsupported constant array element type".to_string()),
+            };
+            return Ok(Binding::Array {
+                ty: Type::Array {
+                    element: Box::new(element_type),
+                    size: elements.len(),
+                },
+                value: const_arr,
+                storage: None,
+            });
+        }
+
         if elements.is_empty() {
             let llvm_elem_ty = self.context.i8_type();
             let llvm_arr_ty = llvm_elem_ty.array_type(0);
@@ -2045,6 +2194,66 @@ impl<'ctx> Codegen<'ctx> {
         let left_value = self.binding_int_value(left)?;
         let right_value = self.binding_int_value(right)?;
 
+        if self.builder.get_insert_block().is_none() {
+            let signed = self.is_signed(&left_type);
+            let int_ty = left_value.get_type();
+            let value = if signed {
+                let l = left_value
+                    .get_sign_extended_constant()
+                    .ok_or_else(|| "expected constant integer in const binary expr".to_string())? as i128;
+                let r = right_value
+                    .get_sign_extended_constant()
+                    .ok_or_else(|| "expected constant integer in const binary expr".to_string())? as i128;
+                let res = match operator {
+                    BinaryOperator::Add => l.wrapping_add(r),
+                    BinaryOperator::Subtract => l.wrapping_sub(r),
+                    BinaryOperator::Multiply => l.wrapping_mul(r),
+                    BinaryOperator::Divide => {
+                        if r == 0 {
+                            return Err("division by zero in constant expression".to_string());
+                        }
+                        l.wrapping_div(r)
+                    }
+                    BinaryOperator::Modulo => {
+                        if r == 0 {
+                            return Err("modulo by zero in constant expression".to_string());
+                        }
+                        l.wrapping_rem(r)
+                    }
+                };
+                int_ty.const_int(res as u64, true)
+            } else {
+                let l = left_value
+                    .get_zero_extended_constant()
+                    .ok_or_else(|| "expected constant integer in const binary expr".to_string())? as u128;
+                let r = right_value
+                    .get_zero_extended_constant()
+                    .ok_or_else(|| "expected constant integer in const binary expr".to_string())? as u128;
+                let res = match operator {
+                    BinaryOperator::Add => l.wrapping_add(r),
+                    BinaryOperator::Subtract => l.wrapping_sub(r),
+                    BinaryOperator::Multiply => l.wrapping_mul(r),
+                    BinaryOperator::Divide => {
+                        if r == 0 {
+                            return Err("division by zero in constant expression".to_string());
+                        }
+                        l.wrapping_div(r)
+                    }
+                    BinaryOperator::Modulo => {
+                        if r == 0 {
+                            return Err("modulo by zero in constant expression".to_string());
+                        }
+                        l.wrapping_rem(r)
+                    }
+                };
+                int_ty.const_int(res as u64, false)
+            };
+            return Ok(Binding::Integer {
+                ty: left_type,
+                value,
+            });
+        }
+
         let value = match operator {
             BinaryOperator::Add => self
                 .builder
@@ -2119,6 +2328,23 @@ impl<'ctx> Codegen<'ctx> {
         }
 
         if let (Binding::Union { value: v1, .. }, Binding::Union { value: v2, .. }) = (left, right) {
+            if self.builder.get_insert_block().is_none() {
+                let tag1 = v1
+                    .get_field_at_index(0)
+                    .and_then(|v| v.into_int_value().get_zero_extended_constant())
+                    .ok_or_else(|| "missing constant union tag".to_string())?;
+                let tag2 = v2
+                    .get_field_at_index(0)
+                    .and_then(|v| v.into_int_value().get_zero_extended_constant())
+                    .ok_or_else(|| "missing constant union tag".to_string())?;
+                let res = match operator {
+                    ComparisonOperator::Equal => tag1 == tag2,
+                    ComparisonOperator::NotEqual => tag1 != tag2,
+                    _ => return Err("invalid comparison operator for unions".to_string()),
+                };
+                let value = self.context.bool_type().const_int(if res { 1 } else { 0 }, false);
+                return self.bool_binding(value);
+            }
             let tag1 = self
                 .builder
                 .build_extract_value(*v1, 0, "tag1")
@@ -2179,10 +2405,44 @@ impl<'ctx> Codegen<'ctx> {
             }
         };
 
-        let value = self
-            .builder
-            .build_int_compare(predicate, left_value, right_value, "cmptmp")
-            .map_err(|error| error.to_string())?;
+        let value = if self.builder.get_insert_block().is_none() {
+            let res = if self.is_signed(&left_type) {
+                let l = left_value
+                    .get_sign_extended_constant()
+                    .ok_or_else(|| "expected constant integer in const comparison".to_string())?;
+                let r = right_value
+                    .get_sign_extended_constant()
+                    .ok_or_else(|| "expected constant integer in const comparison".to_string())?;
+                match operator {
+                    ComparisonOperator::Equal => l == r,
+                    ComparisonOperator::NotEqual => l != r,
+                    ComparisonOperator::Less => l < r,
+                    ComparisonOperator::LessEqual => l <= r,
+                    ComparisonOperator::Greater => l > r,
+                    ComparisonOperator::GreaterEqual => l >= r,
+                }
+            } else {
+                let l = left_value
+                    .get_zero_extended_constant()
+                    .ok_or_else(|| "expected constant integer in const comparison".to_string())?;
+                let r = right_value
+                    .get_zero_extended_constant()
+                    .ok_or_else(|| "expected constant integer in const comparison".to_string())?;
+                match operator {
+                    ComparisonOperator::Equal => l == r,
+                    ComparisonOperator::NotEqual => l != r,
+                    ComparisonOperator::Less => l < r,
+                    ComparisonOperator::LessEqual => l <= r,
+                    ComparisonOperator::Greater => l > r,
+                    ComparisonOperator::GreaterEqual => l >= r,
+                }
+            };
+            self.context.bool_type().const_int(if res { 1 } else { 0 }, false)
+        } else {
+            self.builder
+                .build_int_compare(predicate, left_value, right_value, "cmptmp")
+                .map_err(|error| error.to_string())?
+        };
 
         self.bool_binding(value)
     }
@@ -2227,7 +2487,7 @@ impl<'ctx> Codegen<'ctx> {
                         _ => (Vec::new(), Vec::new()),
                     };
                     Ok((loaded, ret_ty, fn_type, captures, pts))
-                } else if let Some(global_var) = self.resolve_global(name).cloned() {
+                } else if let Some(global_var) = self.resolve_global(name) {
                     let loaded = self
                         .builder
                         .build_load(
@@ -2358,6 +2618,42 @@ impl<'ctx> Codegen<'ctx> {
         let binding = self.codegen_expression(expression)?;
         let index_binding = self.codegen_expression(index)?;
         let index_value = self.binding_int_value(&index_binding)?;
+        if self.builder.get_insert_block().is_none() {
+            let idx = index_value
+                .get_zero_extended_constant()
+                .ok_or_else(|| "expected constant index in const expression".to_string())?
+                as usize;
+            let ty = self.binding_type(&binding)?;
+            if self.is_slice_type(&ty)? {
+                return Err("constant indexing on slices is not supported".to_string());
+            }
+            if let Type::Array { element, size } = ty {
+                if idx >= size {
+                    return Err(format!("constant array index {} out of bounds (len {})", idx, size));
+                }
+                if let Expression::Array(elements) = unspanned_expression(expression) {
+                    return self.codegen_expression(&elements[idx]);
+                }
+                if let Binding::Array { value, .. } = binding {
+                    let elem_val = if self.llvm_type_size(&element)? == 0 {
+                        self.zero_value(&element)?
+                    } else {
+                        let raw = unsafe {
+                            inkwell::llvm_sys::core::LLVMGetAggregateElement(
+                                inkwell::values::AsValueRef::as_value_ref(&value),
+                                idx as u32,
+                            )
+                        };
+                        if raw.is_null() {
+                            return Err(format!("missing constant array element {}", idx));
+                        }
+                        unsafe { BasicValueEnum::new(raw) }
+                    };
+                    return self.binding_from_basic_value(&element, elem_val);
+                }
+            }
+            return Err("constant indexing is only supported on arrays".to_string());
+        }
         let index_i64 = self
             .builder
             .build_int_z_extend_or_bit_cast(index_value, self.ptr_sized_int_type(), "idxptr")
@@ -2468,6 +2764,11 @@ impl<'ctx> Codegen<'ctx> {
                 }
             }
             Expression::Identifier(name) => {
+                if self.builder.get_insert_block().is_none() {
+                    if let Some(const_val) = self.resolve_const_value(name) {
+                        return Ok(const_val.clone());
+                    }
+                }
                 if let Some(local) = self.lookup_local(name) {
                     return Ok(Binding::Pointer {
                         ty: Type::Pointer {
@@ -2478,7 +2779,7 @@ impl<'ctx> Codegen<'ctx> {
                     });
                 }
 
-                if let Some(global_var) = self.resolve_global(name).cloned() {
+                if let Some(global_var) = self.resolve_global(name) {
                     return Ok(Binding::Pointer {
                         ty: Type::Pointer {
                             element: Box::new(global_var.ty.clone()),
@@ -2710,8 +3011,10 @@ impl<'ctx> Codegen<'ctx> {
             .collect();
 
         let initializer = element_type.const_array(&bytes);
+        global.set_linkage(inkwell::module::Linkage::Internal);
         global.set_initializer(&initializer);
         global.set_constant(true);
+        global.set_unnamed_addr(true);
 
         let string_type = self.llvm_type(&Checker::string_type())?.into_struct_type();
         let ptr = global.as_pointer_value();

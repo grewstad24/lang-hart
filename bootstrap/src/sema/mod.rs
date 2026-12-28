@@ -72,7 +72,7 @@ pub struct Checker<'a> {
 
     pub resolved_definitions: HashMap<String, Type>,
     pub(super) resolving_definitions: HashSet<String>,
-    pub(super) checked_bodies: HashSet<String>,
+    pub checked_bodies: HashSet<String>,
 
     pub(super) local_scopes: Vec<HashMap<String, BindingInfo>>,
     pub(super) symbol_table: HashMap<String, u32>,
@@ -83,5 +83,8 @@ pub struct Checker<'a> {
     pub(super) counter: usize,
     pub current_definition_name: Option<String>,
     pub specialized_definitions: Vec<(String, crate::syntax::Definition)>,
+    pub spawned_specs_by_def: HashMap<String, Vec<(String, crate::syntax::Definition)>>,
+    pub(super) resolved_alias_cache: std::cell::RefCell<HashMap<String, Type>>,
+    pub(super) current_span: Option<crate::syntax::Span>,
 }
 

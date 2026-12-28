@@ -93,7 +93,7 @@ fn scan_and_monomorphize_def(
     changed: &mut bool,
 ) -> Result<(), String> {
     match expr {
-        Expression::Spanned { expression, .. } => {
+        Expression::Spanned { expression, span } => {
             scan_and_monomorphize_def(
                 expression,
                 scope,
@@ -101,7 +101,8 @@ fn scan_and_monomorphize_def(
                 local_types,
                 generated,
                 changed,
-            )?;
+            )
+            .map_err(|err| crate::syntax::format_error(span, &err))?;
         }
         Expression::Block(exprs) => {
             let orig_locals = local_types.clone();
@@ -192,12 +193,6 @@ fn scan_and_monomorphize_def(
                     *changed = true;
                     return scan_and_monomorphize_def(expr, scope, def_templates, local_types, generated, changed);
                 }
-                if name == "SizeOf!" && arguments.len() == 1 {
-                    let src_expr = arguments.pop().unwrap();
-                    *expr = Expression::SizeOf(Box::new(src_expr));
-                    *changed = true;
-                    return scan_and_monomorphize_def(expr, scope, def_templates, local_types, generated, changed);
-                }
             }
 
             if arguments.iter().any(|e| matches!(crate::syntax::unspanned_expression(e), Expression::Spread(_))) {
@@ -268,13 +263,18 @@ fn scan_and_monomorphize_def(
                         ));
                     }
 
-                    if type_arguments.len() != template.type_parameters.len() {
+                    if type_arguments.len() > template.type_parameters.len() {
                         return Err(format!(
-                            "generic function '{}' expects {} type arguments, found {}",
+                            "generic function '{}' expects at most {} type arguments, found {}",
                             fn_name,
                             template.type_parameters.len(),
                             type_arguments.len()
                         ));
+                    }
+                    if type_arguments.len() < template.type_parameters.len()
+                        || type_arguments.iter().any(|t| *t == Type::Inferred)
+                    {
+                        return Ok(());
                     }
 
                     let mut substitutions = HashMap::new();
@@ -486,8 +486,8 @@ fn scan_and_monomorphize_def(
             scan_and_monomorphize_def(right, scope, def_templates, local_types, generated, changed)?;
         }
         Expression::Cast { expression, .. }
+        | Expression::CastCall { expression, .. }
         | Expression::Slice(expression)
-        | Expression::SizeOf(expression)
         | Expression::AddressOf { expression, .. }
         | Expression::Dereference(expression)
         | Expression::Defer(expression)

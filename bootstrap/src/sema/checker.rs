@@ -69,6 +69,240 @@ impl<'a> Checker<'a> {
         Ok(struct_fields)
     }
 
+    fn fits_integer(val: i64, target: &Type) -> bool {
+        match target {
+            Type::U8 => val >= 0 && val <= u8::MAX as i64,
+            Type::U16 => val >= 0 && val <= u16::MAX as i64,
+            Type::U32 => val >= 0 && val <= u32::MAX as i64,
+            Type::U64 | Type::USize => val >= 0,
+            Type::S8 => val >= i8::MIN as i64 && val <= i8::MAX as i64,
+            Type::S16 => val >= i16::MIN as i64 && val <= i16::MAX as i64,
+            Type::S32 => val >= i32::MIN as i64 && val <= i32::MAX as i64,
+            Type::S64 | Type::SSize => true,
+            _ => false,
+        }
+    }
+
+    fn is_untyped_int_expr(expr: &Expression) -> bool {
+        match unspanned_expression(expr) {
+            Expression::Integer(_) => true,
+            Expression::Binary { left, right, .. } => {
+                Self::is_untyped_int_expr(left) && Self::is_untyped_int_expr(right)
+            }
+            Expression::Block(stmts) => stmts.last().map_or(false, Self::is_untyped_int_expr),
+            Expression::If { arms } => {
+                let non_div: Vec<_> = arms
+                    .iter()
+                    .filter(|a| !Self::is_diverging_expr(&a.body))
+                    .collect();
+                !non_div.is_empty() && non_div.iter().all(|a| Self::is_untyped_int_expr(&a.body))
+            }
+            Expression::Match { arms, .. } => {
+                let non_div: Vec<_> = arms
+                    .iter()
+                    .filter(|a| !Self::is_diverging_expr(&a.body))
+                    .collect();
+                !non_div.is_empty() && non_div.iter().all(|a| Self::is_untyped_int_expr(&a.body))
+            }
+            _ => false,
+        }
+    }
+
+    fn untyped_int_expr_fits(expr: &Expression, target: &Type) -> bool {
+        match unspanned_expression(expr) {
+            Expression::Integer(val) => Self::fits_integer(*val, target),
+            Expression::Binary { left, right, .. } => {
+                Self::untyped_int_expr_fits(left, target)
+                    && Self::untyped_int_expr_fits(right, target)
+            }
+            Expression::Block(stmts) => stmts
+                .last()
+                .map_or(false, |s| Self::untyped_int_expr_fits(s, target)),
+            Expression::If { arms } => arms
+                .iter()
+                .filter(|a| !Self::is_diverging_expr(&a.body))
+                .all(|a| Self::untyped_int_expr_fits(&a.body, target)),
+            Expression::Match { arms, .. } => arms
+                .iter()
+                .filter(|a| !Self::is_diverging_expr(&a.body))
+                .all(|a| Self::untyped_int_expr_fits(&a.body, target)),
+            _ => false,
+        }
+    }
+
+    fn retype_untyped_int_expr(
+        expr: &mut Expression,
+        target_ty: &Type,
+        resolved_target: &Type,
+        file_path: &str,
+    ) -> Result<(), String> {
+        let inner = crate::syntax::unspanned_expression_mut(expr);
+        match inner {
+            Expression::Integer(val) => {
+                let v = *val;
+                if !Self::fits_integer(v, resolved_target) {
+                    return Err(format!(
+                        "{}: error: integer literal {} does not fit in type {}",
+                        file_path, v, resolved_target
+                    ));
+                }
+                let orig = std::mem::replace(inner, Expression::Symbol("false".to_string()));
+                *inner = Expression::Cast {
+                    expression: Box::new(orig),
+                    ty: target_ty.clone(),
+                    is_explicit: false,
+                };
+                Ok(())
+            }
+            Expression::Binary { left, right, .. } => {
+                Self::retype_untyped_int_expr(left, target_ty, resolved_target, file_path)?;
+                Self::retype_untyped_int_expr(right, target_ty, resolved_target, file_path)
+            }
+            Expression::Block(stmts) => {
+                if let Some(last) = stmts.last_mut() {
+                    Self::retype_untyped_int_expr(last, target_ty, resolved_target, file_path)?;
+                }
+                Ok(())
+            }
+            Expression::If { arms } => {
+                for arm in arms.iter_mut() {
+                    if !Self::is_diverging_expr(&arm.body) {
+                        Self::retype_untyped_int_expr(
+                            &mut arm.body,
+                            target_ty,
+                            resolved_target,
+                            file_path,
+                        )?;
+                    }
+                }
+                Ok(())
+            }
+            Expression::Match { arms, .. } => {
+                for arm in arms.iter_mut() {
+                    if !Self::is_diverging_expr(&arm.body) {
+                        Self::retype_untyped_int_expr(
+                            &mut arm.body,
+                            target_ty,
+                            resolved_target,
+                            file_path,
+                        )?;
+                    }
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn apply_contextual_int_type(
+        &self,
+        expr: &mut Expression,
+        expected_ty: &Type,
+    ) -> Result<Option<Type>, String> {
+        let res_expected = self.resolve_type(expected_ty)?;
+        let aliases = self.alias_targets();
+
+        if Self::is_untyped_int_expr(expr) {
+            if Self::is_integer_type(&res_expected) {
+                if Self::untyped_int_expr_fits(expr, &res_expected) {
+                    Self::retype_untyped_int_expr(
+                        expr,
+                        expected_ty,
+                        &res_expected,
+                        &self.current_file_path,
+                    )?;
+                    return Ok(Some(res_expected));
+                }
+                return Ok(None);
+            }
+            if let Type::Union(target_vars) = &res_expected {
+                let fitting: Vec<usize> = target_vars
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(idx, v)| {
+                        let rv = Self::resolve_alias_root(v, &aliases);
+                        (Self::is_integer_type(rv) && Self::untyped_int_expr_fits(expr, rv))
+                            .then_some(idx)
+                    })
+                    .collect();
+                if fitting.len() == 1 {
+                    let variant_ty = target_vars[fitting[0]].clone();
+                    let rv = Self::resolve_alias_root(&variant_ty, &aliases).clone();
+                    Self::retype_untyped_int_expr(
+                        expr,
+                        &variant_ty,
+                        &rv,
+                        &self.current_file_path,
+                    )?;
+                    let inner_cast =
+                        std::mem::replace(expr, Expression::Symbol("false".to_string()));
+                    *expr = Expression::Cast {
+                        expression: Box::new(inner_cast),
+                        ty: expected_ty.clone(),
+                        is_explicit: false,
+                    };
+                    return Ok(Some(res_expected));
+                }
+            }
+            return Ok(None);
+        }
+
+        if let Expression::Array(elems) = crate::syntax::unspanned_expression_mut(expr) {
+            let elem_opt = match &res_expected {
+                Type::Array { element, .. } => Some((**element).clone()),
+                other if self.is_slice_type(other)? => Some(self.slice_element_type(other)?),
+                _ => None,
+            };
+            if let Some(elem_ty) = elem_opt {
+                let res_elem = self.resolve_type(&elem_ty)?;
+                if Self::is_integer_type(&res_elem) {
+                    for el in elems.iter_mut() {
+                        if Self::is_untyped_int_expr(el) && Self::untyped_int_expr_fits(el, &res_elem)
+                        {
+                            Self::retype_untyped_int_expr(
+                                el,
+                                &elem_ty,
+                                &res_elem,
+                                &self.current_file_path,
+                            )?;
+                        }
+                    }
+                    if matches!(res_expected, Type::Array { .. }) {
+                        return Ok(Some(res_expected));
+                    }
+                }
+            }
+        } else if let Expression::Tuple(elems) = crate::syntax::unspanned_expression_mut(expr) {
+            if let Type::Tuple(elem_tys) = &res_expected {
+                if elems.len() == elem_tys.len() {
+                    let mut all_ok = true;
+                    for (el, ety) in elems.iter_mut().zip(elem_tys.iter()) {
+                        if Self::is_untyped_int_expr(el) {
+                            let res_e = self.resolve_type(ety)?;
+                            if Self::is_integer_type(&res_e) && Self::untyped_int_expr_fits(el, &res_e) {
+                                Self::retype_untyped_int_expr(
+                                    el,
+                                    ety,
+                                    &res_e,
+                                    &self.current_file_path,
+                                )?;
+                            } else {
+                                all_ok = false;
+                            }
+                        } else {
+                            all_ok = false;
+                        }
+                    }
+                    if all_ok {
+                        return Ok(Some(res_expected));
+                    }
+                }
+            }
+        }
+
+        Ok(None)
+    }
+
     /// Enforced semantics: whenever there is a type mismatch, and there is a supported cast
     /// between the mismatched type and the expected type where only one possible cast would
     /// make it correct, that cast will be inserted implicitly.
@@ -87,56 +321,9 @@ impl<'a> Checker<'a> {
 
         let aliases = self.alias_targets();
 
-        // 1. Literal integer to expected integer type (or unique fitting integer variant in a union)
-        if let Expression::Integer(val) = unspanned_expression(expr) {
-            let fits_integer = |val: i64, target: &Type| -> bool {
-                match target {
-                    Type::U8 => val >= 0 && val <= u8::MAX as i64,
-                    Type::U16 => val >= 0 && val <= u16::MAX as i64,
-                    Type::U32 => val >= 0 && val <= u32::MAX as i64,
-                    Type::U64 | Type::USize => val >= 0,
-                    Type::S8 => val >= i8::MIN as i64 && val <= i8::MAX as i64,
-                    Type::S16 => val >= i16::MIN as i64 && val <= i16::MAX as i64,
-                    Type::S32 => val >= i32::MIN as i64 && val <= i32::MAX as i64,
-                    Type::S64 | Type::SSize => true,
-                    _ => false,
-                }
-            };
-
-            if Self::is_integer_type(&res_expected) {
-                if fits_integer(*val, &res_expected) {
-                    let orig = std::mem::replace(expr, Expression::Symbol("false".to_string()));
-                    *expr = Expression::Cast {
-                        expression: Box::new(orig),
-                        ty: expected_ty.clone(),
-                    };
-                    return Ok(Some(res_expected));
-                }
-            } else if let Type::Union(target_vars) = &res_expected {
-                if Self::safe_union_variant_with_aliases(&res_actual, target_vars, &aliases).is_none() {
-                    let fitting: Vec<usize> = target_vars
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(idx, v)| {
-                            let rv = Self::resolve_alias_root(v, &aliases);
-                            (Self::is_integer_type(rv) && fits_integer(*val, rv)).then_some(idx)
-                        })
-                        .collect();
-                    if fitting.len() == 1 {
-                        let orig = std::mem::replace(expr, Expression::Symbol("false".to_string()));
-                        *expr = Expression::Cast {
-                            expression: Box::new(orig),
-                            ty: target_vars[fitting[0]].clone(),
-                        };
-                        let inner_cast = std::mem::replace(expr, Expression::Symbol("false".to_string()));
-                        *expr = Expression::Cast {
-                            expression: Box::new(inner_cast),
-                            ty: expected_ty.clone(),
-                        };
-                        return Ok(Some(res_expected));
-                    }
-                }
-            }
+        // 1. Untyped integer expression (literal, arithmetic, block, if, match, array/tuple of literals)
+        if let Some(coerced_ty) = self.apply_contextual_int_type(expr, expected_ty)? {
+            return Ok(Some(coerced_ty));
         }
 
         // 2. Safe lossless integer widening
@@ -145,6 +332,7 @@ impl<'a> Checker<'a> {
             *expr = Expression::Cast {
                 expression: Box::new(orig),
                 ty: expected_ty.clone(),
+                is_explicit: false,
             };
             return Ok(Some(res_expected));
         }
@@ -153,7 +341,13 @@ impl<'a> Checker<'a> {
         if Self::types_compatible_with_aliases(&res_actual, &res_expected, &aliases) {
             if let (Type::Struct(actual_fields), Type::Struct(expected_fields)) = (&res_actual, &res_expected) {
                 if let Expression::Struct(field_inits) = crate::syntax::unspanned_expression_mut(expr) {
-                    if !field_inits.iter().any(|fi| fi.name.is_none()) {
+                    let all_names_match = !field_inits.iter().any(|fi| fi.name.is_none())
+                        && field_inits.iter().all(|fi| {
+                            fi.name
+                                .as_ref()
+                                .is_some_and(|n| expected_fields.iter().any(|ef| &ef.name == n))
+                        });
+                    if all_names_match {
                         for fi in field_inits.iter_mut() {
                             if let Some(fname) = &fi.name {
                                 if let (Some(af), Some(ef)) = (
@@ -172,6 +366,7 @@ impl<'a> Checker<'a> {
             *expr = Expression::Cast {
                 expression: Box::new(orig),
                 ty: expected_ty.clone(),
+                is_explicit: false,
             };
             return Ok(Some(res_expected));
         }
@@ -183,6 +378,7 @@ impl<'a> Checker<'a> {
                 *expr = Expression::Cast {
                     expression: Box::new(orig),
                     ty: expected_ty.clone(),
+                    is_explicit: false,
                 };
                 return Ok(Some(res_expected));
             }
@@ -200,6 +396,33 @@ impl<'a> Checker<'a> {
     ) -> Result<Type, String> {
         let res_actual = self.resolve_type(actual_ty)?;
         let res_expected = self.resolve_type(expected_ty)?;
+
+        // Reject explicit user `Cast!(inner)[T]` when `inner` would already coerce
+        // implicitly to `expected_ty` (e.g. union lifting, `.&mut -> .&`, contextual int).
+        if let Expression::Cast { expression: cast_inner, is_explicit: true, .. } = unspanned_expression(expr) {
+            if res_actual == res_expected
+                && !matches!(
+                    unspanned_expression(cast_inner),
+                    Expression::Array(_) | Expression::Struct(_) | Expression::Tuple(_)
+                )
+            {
+                let mut probe = (**cast_inner).clone();
+                if let Ok(raw_inner) = self.type_of_expression(&mut probe) {
+                    let inner_ty = self.resolve_type(&raw_inner)?;
+                    if let Ok(Some(coerced)) =
+                        self.try_coerce_unambiguous(&mut probe, &inner_ty, &res_expected)
+                    {
+                        if coerced == res_expected {
+                            return Err(format!(
+                                "{}: error: redundant cast to {} (implicit coercion handles this)",
+                                self.current_file_path,
+                                self.display_type(&res_expected)
+                            ));
+                        }
+                    }
+                }
+            }
+        }
 
         if let Some(coerced) = self.try_coerce_unambiguous(expr, &res_actual, &res_expected)? {
             return Ok(coerced);
@@ -221,27 +444,29 @@ impl<'a> Checker<'a> {
 
         let aliases = self.alias_targets();
 
-        let right_is_lit = matches!(unspanned_expression(right), Expression::Integer(_));
-        let left_is_lit = matches!(unspanned_expression(left), Expression::Integer(_));
+        let right_is_lit = Self::is_untyped_int_expr(right);
+        let left_is_lit = Self::is_untyped_int_expr(left);
 
-        if right_is_lit && !left_is_lit && Self::is_integer_type(left_type) {
-            let orig = std::mem::replace(right, Expression::Symbol("false".to_string()));
-            *right = Expression::Cast {
-                expression: Box::new(orig),
-                ty: left_type.clone(),
-            };
-            *right_type = left_type.clone();
+        if left_is_lit && right_is_lit {
+            if *left_type == Type::S64 || *right_type == Type::S64 {
+                *left_type = Type::S64;
+                *right_type = Type::S64;
+            }
             return true;
         }
 
+        if right_is_lit && !left_is_lit && Self::is_integer_type(left_type) {
+            if Self::retype_untyped_int_expr(right, left_type, left_type, &self.current_file_path).is_ok() {
+                *right_type = left_type.clone();
+                return true;
+            }
+        }
+
         if left_is_lit && !right_is_lit && Self::is_integer_type(right_type) {
-            let orig = std::mem::replace(left, Expression::Symbol("false".to_string()));
-            *left = Expression::Cast {
-                expression: Box::new(orig),
-                ty: right_type.clone(),
-            };
-            *left_type = right_type.clone();
-            return true;
+            if Self::retype_untyped_int_expr(left, right_type, right_type, &self.current_file_path).is_ok() {
+                *left_type = right_type.clone();
+                return true;
+            }
         }
 
         if Self::is_lossless_integer_widening(left_type, right_type) {
@@ -249,6 +474,7 @@ impl<'a> Checker<'a> {
             *left = Expression::Cast {
                 expression: Box::new(orig),
                 ty: right_type.clone(),
+                is_explicit: false,
             };
             *left_type = right_type.clone();
             return true;
@@ -259,6 +485,7 @@ impl<'a> Checker<'a> {
             *right = Expression::Cast {
                 expression: Box::new(orig),
                 ty: left_type.clone(),
+                is_explicit: false,
             };
             *right_type = left_type.clone();
             return true;
@@ -272,6 +499,7 @@ impl<'a> Checker<'a> {
             *left = Expression::Cast {
                 expression: Box::new(orig),
                 ty: right_type.clone(),
+                is_explicit: false,
             };
             *left_type = right_type.clone();
             return true;
@@ -282,6 +510,7 @@ impl<'a> Checker<'a> {
             *right = Expression::Cast {
                 expression: Box::new(orig),
                 ty: left_type.clone(),
+                is_explicit: false,
             };
             *right_type = left_type.clone();
             return true;
@@ -296,6 +525,7 @@ impl<'a> Checker<'a> {
                     *left = Expression::Cast {
                         expression: Box::new(orig),
                         ty: right_type.clone(),
+                        is_explicit: false,
                     };
                     *left_type = right_type.clone();
                     return true;
@@ -304,6 +534,7 @@ impl<'a> Checker<'a> {
                     *right = Expression::Cast {
                         expression: Box::new(orig),
                         ty: left_type.clone(),
+                        is_explicit: false,
                     };
                     *right_type = left_type.clone();
                     return true;
@@ -319,6 +550,7 @@ impl<'a> Checker<'a> {
                 *left = Expression::Cast {
                     expression: Box::new(orig),
                     ty: right_type.clone(),
+                    is_explicit: false,
                 };
                 *left_type = right_type.clone();
                 return true;
@@ -328,6 +560,7 @@ impl<'a> Checker<'a> {
                 *right = Expression::Cast {
                     expression: Box::new(orig),
                     ty: left_type.clone(),
+                    is_explicit: false,
                 };
                 *right_type = left_type.clone();
                 return true;
@@ -396,6 +629,7 @@ impl<'a> Checker<'a> {
         }
 
         for def in &mut file.definitions {
+            let spec_start = self.specialized_definitions.len();
             self.check_definition_body(def).map_err(|error| {
                 if let Expression::Spanned { span, .. } = &def.value {
                     format_error(span, &error)
@@ -403,6 +637,10 @@ impl<'a> Checker<'a> {
                     error
                 }
             })?;
+            if self.specialized_definitions.len() > spec_start {
+                let spawned = self.specialized_definitions[spec_start..].to_vec();
+                self.spawned_specs_by_def.insert(def.name.clone(), spawned);
+            }
         }
 
         Ok(())
@@ -797,7 +1035,7 @@ impl<'a> Checker<'a> {
                     false
                 }
             }
-            Expression::Cast { expression, ty } => {
+            Expression::Cast { expression, ty, .. } | Expression::CastCall { expression, target: ty, .. } => {
                 self.type_contains_pointer(ty) && self.expr_may_point_to_stack(expression.as_ref())
             }
             Expression::AsTypeOf { expression, .. } => {
@@ -834,6 +1072,18 @@ impl<'a> Checker<'a> {
             }
             _ => false,
         }
+    }
+
+    fn is_call_result_expr(expr: &Expression) -> bool {
+        matches!(
+            crate::syntax::unspanned_expression(expr),
+            Expression::Call { .. }
+                | Expression::CastCall { .. }
+                | Expression::LayoutOf(_)
+                | Expression::AsTypeOf { .. }
+                | Expression::TypeInfo(_)
+                | Expression::Src { .. }
+        )
     }
 
     fn check_lvalue_mutability(&mut self, expr: &Expression) -> Result<(), String> {
@@ -937,11 +1187,22 @@ impl<'a> Checker<'a> {
 
     pub fn type_of_expression(&mut self, expression: &mut Expression) -> Result<Type, String> {
         match expression {
-            Expression::Spanned { expression, span } => self
-                .type_of_expression(expression)
-                .map_err(|error| format_error(span, &error)),
+            Expression::Spanned { expression, span } => {
+                let prev = self.current_span.replace(span.clone());
+                let res = self
+                    .type_of_expression(expression)
+                    .map_err(|error| format_error(span, &error));
+                self.current_span = prev;
+                res
+            }
             Expression::Spread(inner) => self.type_of_expression(inner),
-            Expression::Integer(_) => Ok(Type::S32),
+            Expression::Integer(v) => {
+                if *v >= i32::MIN as i64 && *v <= i32::MAX as i64 {
+                    Ok(Type::S32)
+                } else {
+                    Ok(Type::S64)
+                }
+            }
             Expression::Symbol(name) => {
                 self.intern_symbol(name);
                 Ok(Type::Symbol(name.clone()))
@@ -1451,8 +1712,69 @@ impl<'a> Checker<'a> {
                     }
                     Ok(Type::Symbol("none".to_string()))
                 }
+                Expression::Index {
+                    expression: base,
+                    index,
+                } => {
+                    let raw_base_ty = self.type_of_expression(base.as_mut())?;
+                    let base_ty = self.resolve_type(&raw_base_ty)?;
+                    let raw_index_ty = self.type_of_expression(index.as_mut())?;
+                    let index_ty = self.resolve_type(&raw_index_ty)?;
+                    if !Self::is_integer_type(&index_ty) {
+                        return Err(format!(
+                            "{}: error: index must be an integer, found {}",
+                            self.current_file_path, index_ty
+                        ));
+                    }
+                    let target_ty = match &base_ty {
+                        Type::Array { element, .. } => self.resolve_type(element)?,
+                        Type::Pointer { element, .. } => {
+                            if **element == Type::Opaque {
+                                return Err(format!(
+                                    "{}: error: cannot index untyped pointer 'opaque.&'",
+                                    self.current_file_path
+                                ));
+                            }
+                            self.resolve_type(element)?
+                        }
+                        other if self.is_slice_type(other)? => {
+                            let elem = self.slice_element_type(other)?;
+                            self.resolve_type(&elem)?
+                        }
+                        other => {
+                            return Err(format!(
+                                "{}: error: cannot index type {} in assignment target",
+                                self.current_file_path, other
+                            ));
+                        }
+                    };
+                    let idx_lvalue = Expression::Index {
+                        expression: base.clone(),
+                        index: index.clone(),
+                    };
+                    self.check_lvalue_mutability(&idx_lvalue)?;
+
+                    let mut val_ty = self.type_of_expression(value)?;
+                    val_ty = self.coerce_expression_to_type(value, &val_ty, &target_ty)?;
+                    if !self.are_types_compatible(&val_ty, &target_ty)? {
+                        return Err(format!(
+                            "{}: error: type mismatch in index assignment: expected {}, found {}",
+                            self.current_file_path, target_ty, val_ty
+                        ));
+                    }
+                    if self.type_contains_pointer(&target_ty)
+                        && !self.expr_may_point_to_stack(base.as_ref())
+                        && self.expr_may_point_to_stack(value)
+                    {
+                        return Err(format!(
+                            "{}: error: cannot store pointer to local stack variable through index assignment",
+                            self.current_file_path
+                        ));
+                    }
+                    Ok(Type::Symbol("none".to_string()))
+                }
                 _ => Err(format!(
-                    "{}: error: invalid assignment target: only variables, pointer dereferences ('ptr.*'), and struct fields are supported as assignment targets",
+                    "{}: error: invalid assignment target: only variables, pointer dereferences ('ptr.*'), struct fields, and index expressions are supported as assignment targets",
                     self.current_file_path
                 )),
             },
@@ -1678,6 +2000,7 @@ impl<'a> Checker<'a> {
                             arm.body = Box::new(Expression::Cast {
                                 expression: orig,
                                 ty: unified_return_ty.clone(),
+                                is_explicit: false,
                             });
                         }
                     }
@@ -1851,6 +2174,7 @@ impl<'a> Checker<'a> {
                             arm.body = Box::new(Expression::Cast {
                                 expression: orig,
                                 ty: unified_return_ty.clone(),
+                                is_explicit: false,
                             });
                         }
                     }
@@ -1924,6 +2248,7 @@ impl<'a> Checker<'a> {
                             *element = Expression::Cast {
                                 expression: Box::new(orig),
                                 ty: unified_elem_ty.clone(),
+                                is_explicit: false,
                             };
                         }
                     }
@@ -2002,6 +2327,7 @@ impl<'a> Checker<'a> {
                         *left = Box::new(Expression::Cast {
                             expression: Box::new(orig),
                             ty: bool_type.clone(),
+                            is_explicit: false,
                         });
                         left_type = bool_type.clone();
                     }
@@ -2010,6 +2336,7 @@ impl<'a> Checker<'a> {
                         *right = Box::new(Expression::Cast {
                             expression: Box::new(orig),
                             ty: bool_type.clone(),
+                            is_explicit: false,
                         });
                         right_type = bool_type.clone();
                     }
@@ -2056,20 +2383,120 @@ impl<'a> Checker<'a> {
                 Ok(bool_type)
             }
 
+            Expression::CastCall { .. } => {
+                let (inner_expr, target_ty, source_ty, is_ufcs) = match std::mem::replace(
+                    expression,
+                    Expression::Symbol("false".to_string()),
+                ) {
+                    Expression::CastCall {
+                        expression: inner,
+                        target,
+                        source,
+                        is_ufcs,
+                    } => (inner, target, source, is_ufcs),
+                    _ => unreachable!(),
+                };
+                if !is_ufcs && Self::is_call_result_expr(&inner_expr) {
+                    return Err(format!(
+                        "{}: error: cannot pass a function call result as the first argument to Cast!; use UFCS instead",
+                        self.current_file_path
+                    ));
+                }
+                let mut inner_expr = *inner_expr;
+                self.validate_user_type(&target_ty)?;
+                let resolved_target = self.resolve_type(&target_ty)?;
+                if let Some(src_ty) = source_ty {
+                    self.validate_user_type(&src_ty)?;
+                    let resolved_src = self.resolve_type(&src_ty)?;
+                    if resolved_src == resolved_target {
+                        return Err(format!(
+                            "{}: error: redundant cast to {}",
+                            self.current_file_path,
+                            self.display_type(&resolved_target)
+                        ));
+                    }
+                    let raw_actual = self.type_of_expression(&mut inner_expr)?;
+                    let actual_src = self.resolve_type(&raw_actual)?;
+                    let coerced_src =
+                        self.coerce_expression_to_type(&mut inner_expr, &actual_src, &resolved_src)?;
+                    if coerced_src != resolved_src {
+                        return Err(format!(
+                            "{}: error: Cast! source type mismatch: expected {}, found {}",
+                            self.current_file_path,
+                            self.display_type(&resolved_src),
+                            self.display_type(&coerced_src)
+                        ));
+                    }
+                } else {
+                    let mut probe = inner_expr.clone();
+                    if let Ok(raw_natural) = self.type_of_expression(&mut probe) {
+                        let natural_ty = self.resolve_type(&raw_natural)?;
+                        if natural_ty == resolved_target {
+                            return Err(format!(
+                                "{}: error: redundant cast to {}",
+                                self.current_file_path,
+                                self.display_type(&resolved_target)
+                            ));
+                        }
+                    }
+                }
+                *expression = Expression::Cast {
+                    expression: Box::new(inner_expr),
+                    ty: target_ty,
+                    is_explicit: true,
+                };
+                return self.type_of_expression(expression);
+            }
+
             Expression::Cast { .. } => {
                 let (source_type, resolved_target, desugar_info) = {
                     let Expression::Cast {
                         expression: inner_expr,
                         ty,
+                        ..
                     } = expression
                     else {
                         unreachable!()
                     };
-                    let raw_source = self.type_of_expression(inner_expr)?;
-                    let source_type = self.resolve_type(&raw_source)?;
                     self.validate_user_type(ty)?;
                     let resolved_target = self.resolve_type(ty)?;
                     *ty = resolved_target.clone();
+                    if matches!(unspanned_expression(inner_expr), Expression::Integer(_))
+                        && Self::is_integer_type(&resolved_target)
+                    {
+                        return Ok(resolved_target);
+                    }
+                    if Self::is_untyped_int_expr(inner_expr) {
+                        if let Type::Union(target_vars) = &resolved_target {
+                            let aliases = self.alias_targets();
+                            let fitting: Vec<usize> = target_vars
+                                .iter()
+                                .enumerate()
+                                .filter_map(|(idx, v)| {
+                                    let rv = Self::resolve_alias_root(v, &aliases);
+                                    (Self::is_integer_type(rv)
+                                        && Self::untyped_int_expr_fits(inner_expr, rv))
+                                    .then_some(idx)
+                                })
+                                .collect();
+                            if fitting.len() == 1 {
+                                let variant_ty = target_vars[fitting[0]].clone();
+                                let rv = Self::resolve_alias_root(&variant_ty, &aliases).clone();
+                                Self::retype_untyped_int_expr(
+                                    inner_expr,
+                                    &variant_ty,
+                                    &rv,
+                                    &self.current_file_path,
+                                )?;
+                            }
+                        } else {
+                            let _ = self.apply_contextual_int_type(inner_expr, &resolved_target)?;
+                        }
+                    } else {
+                        let _ = self.apply_contextual_int_type(inner_expr, &resolved_target)?;
+                    }
+                    let raw_source = self.type_of_expression(inner_expr)?;
+                    let source_type = self.resolve_type(&raw_source)?;
 
                     let desugar_info = if let Type::Union(source_variants) = &source_type {
                         if &source_type != &resolved_target {
@@ -2113,6 +2540,7 @@ impl<'a> Checker<'a> {
                             Box::new(Expression::Cast {
                                 expression: Box::new(Expression::Identifier(binding_name.clone())),
                                 ty: resolved_target.clone(),
+                                is_explicit: false,
                             })
                         } else {
                             Box::new(Expression::Cast {
@@ -2121,8 +2549,10 @@ impl<'a> Checker<'a> {
                                         binding_name.clone(),
                                     )),
                                     ty: t_m,
+                                    is_explicit: false,
                                 }),
                                 ty: resolved_target.clone(),
+                                is_explicit: false,
                             })
                         };
                         arms.push(MatchArm {
@@ -2167,56 +2597,65 @@ impl<'a> Checker<'a> {
             }
 
             Expression::Call { target, type_arguments, arguments, overrides } => {
+                let mut desugared_ufcs = false;
                 if let Expression::Member { expression: receiver, field } = target.as_mut() {
                     let is_fn_in_scope = crate::syntax::is_intrinsic_function(field)
                         || self.scope.definitions.contains_key(field)
                         || self.scope.lookup_extern(field).is_some()
                         || self.resolved_definitions.contains_key(field);
 
-                    let has_field = if let Ok(raw_recv_ty) = self.type_of_expression(receiver) {
-                        if let Ok(res_recv_ty) = self.resolve_type(&raw_recv_ty) {
-                            match res_recv_ty {
-                                Type::Struct(flds) => flds.iter().any(|f| f.name == *field),
-                                Type::Pointer { element, .. } => {
-                                    if let Ok(elem_ty) = self.resolve_type(&element) {
-                                        if let Type::Struct(flds) = elem_ty {
-                                            flds.iter().any(|f| f.name == *field)
+                    let has_field = {
+                        let mut recv_probe = (**receiver).clone();
+                        if let Ok(raw_recv_ty) = self.type_of_expression(&mut recv_probe) {
+                            if let Ok(res_recv_ty) = self.resolve_type(&raw_recv_ty) {
+                                match res_recv_ty {
+                                    Type::Struct(flds) => flds.iter().any(|f| f.name == *field),
+                                    Type::Pointer { element, .. } => {
+                                        if let Ok(elem_ty) = self.resolve_type(&element) {
+                                            if let Type::Struct(flds) = elem_ty {
+                                                flds.iter().any(|f| f.name == *field)
+                                            } else {
+                                                false
+                                            }
                                         } else {
                                             false
                                         }
-                                    } else {
-                                        false
                                     }
-                                }
-                                Type::Tuple(elements) => {
-                                    if let Ok(idx) = field.parse::<usize>() {
-                                        idx < elements.len()
-                                    } else {
-                                        false
+                                    Type::Tuple(elements) => {
+                                        if let Ok(idx) = field.parse::<usize>() {
+                                            idx < elements.len()
+                                        } else {
+                                            false
+                                        }
                                     }
+                                    _ => false,
                                 }
-                                _ => false,
+                            } else {
+                                false
                             }
                         } else {
                             false
                         }
-                    } else {
-                        false
                     };
 
                     if is_fn_in_scope && !has_field {
                         // UFCS fallback: receiver.method(args...) -> method(receiver, args...)
                         let field_name = field.clone();
                         let recv = *receiver.clone();
-                        let mut new_args = vec![recv];
-                        new_args.append(arguments);
-                        *expression = Expression::Call {
-                            target: Box::new(Expression::Identifier(field_name)),
-                            type_arguments: type_arguments.clone(),
-                            arguments: new_args,
-                            overrides: overrides.clone(),
-                        };
-                        return self.type_of_expression(expression);
+                        *target = Box::new(Expression::Identifier(field_name));
+                        arguments.insert(0, recv);
+                        desugared_ufcs = true;
+                    }
+                }
+
+                if !desugared_ufcs {
+                    if let Some(first_arg) = arguments.first() {
+                        if Self::is_call_result_expr(first_arg) {
+                            return Err(format!(
+                                "{}: error: cannot pass a function call result as the first argument; use UFCS instead",
+                                self.current_file_path
+                            ));
+                        }
                     }
                 }
 
@@ -2262,6 +2701,24 @@ impl<'a> Checker<'a> {
                 }
 
                 if let Expression::Identifier(name) = crate::syntax::unspanned_expression(target) {
+                    if name == "Cast!" {
+                        if arguments.len() != 1 || !overrides.is_empty() || type_arguments.is_empty() || type_arguments.len() > 2 {
+                            return Err(format!(
+                                "{}: error: Cast! expects 1 argument and 1 or 2 type arguments: Cast!(expr)[T] or Cast!(expr)[T, E]",
+                                self.current_file_path
+                            ));
+                        }
+                        let inner_expr = arguments.pop().unwrap();
+                        let target_ty = type_arguments[0].clone();
+                        let source_ty = type_arguments.get(1).cloned();
+                        *expression = Expression::CastCall {
+                            expression: Box::new(inner_expr),
+                            target: target_ty,
+                            source: source_ty,
+                            is_ufcs: true,
+                        };
+                        return self.type_of_expression(expression);
+                    }
                     if name == "AsTypeOf!" && arguments.len() == 2 {
                         let target_expr = arguments.pop().unwrap();
                         let src_expr = arguments.pop().unwrap();
@@ -2271,9 +2728,21 @@ impl<'a> Checker<'a> {
                         };
                         return self.type_of_expression(expression);
                     }
-                    if name == "SizeOf!" && arguments.len() == 1 {
-                        let src_expr = arguments.pop().unwrap();
-                        *expression = Expression::SizeOf(Box::new(src_expr));
+                    if name == "Src!" && arguments.is_empty() && type_arguments.is_empty() && overrides.is_empty() {
+                        let span = self.current_span.clone().unwrap_or(crate::syntax::Span {
+                            file: self.current_file_path.clone(),
+                            line: 0,
+                            col: 0,
+                        });
+                        *expression = Expression::Src {
+                            line: span.line as u64,
+                            file: span.file,
+                        };
+                        return self.type_of_expression(expression);
+                    }
+                    if name == "TypeInfo!" && arguments.is_empty() && overrides.is_empty() && type_arguments.len() == 1 {
+                        let ty = type_arguments.pop().unwrap();
+                        *expression = Expression::TypeInfo(ty);
                         return self.type_of_expression(expression);
                     }
                     if name == "TypeInfo!" && arguments.len() == 1 && type_arguments.is_empty() {
@@ -2281,6 +2750,18 @@ impl<'a> Checker<'a> {
                         let arg_ty = self.type_of_expression(&mut arg)?;
                         let resolved = self.resolve_type(&arg_ty)?;
                         *expression = Expression::TypeInfo(resolved);
+                        return self.type_of_expression(expression);
+                    }
+                    if name == "LayoutOf!" && arguments.is_empty() && overrides.is_empty() && type_arguments.len() == 1 {
+                        let ty = type_arguments.pop().unwrap();
+                        *expression = Expression::LayoutOf(ty);
+                        return self.type_of_expression(expression);
+                    }
+                    if name == "LayoutOf!" && arguments.len() == 1 && type_arguments.is_empty() {
+                        let mut arg = arguments.pop().unwrap();
+                        let arg_ty = self.type_of_expression(&mut arg)?;
+                        let resolved = self.resolve_type(&arg_ty)?;
+                        *expression = Expression::LayoutOf(resolved);
                         return self.type_of_expression(expression);
                     }
                 }
@@ -2422,6 +2903,7 @@ impl<'a> Checker<'a> {
             Expression::Index { expression, index } => {
                 let raw_expr_ty = self.type_of_expression(expression)?;
                 let expression_type = self.resolve_type(&raw_expr_ty)?;
+                let _ = self.apply_contextual_int_type(index, &Type::USize)?;
                 let raw_idx_ty = self.type_of_expression(index)?;
                 let index_type = self.resolve_type(&raw_idx_ty)?;
 
@@ -2470,27 +2952,6 @@ impl<'a> Checker<'a> {
             Expression::Member { expression, field } => {
                 let raw_expr_type = self.type_of_expression(expression)?;
                 let expr_type = self.resolve_type(&raw_expr_type)?;
-
-                if field == "SizeOf!" {
-                    let has_field = match &expr_type {
-                        Type::Struct(fields) => fields.iter().any(|f| f.name == *field),
-                        Type::Pointer { element, .. } => {
-                            if let Ok(elem_ty) = self.resolve_type(element) {
-                                if let Type::Struct(fields) = elem_ty {
-                                    fields.iter().any(|f| f.name == *field)
-                                } else {
-                                    false
-                                }
-                            } else {
-                                false
-                            }
-                        }
-                        _ => false,
-                    };
-                    if !has_field {
-                        return Ok(Type::USize);
-                    }
-                }
 
                 match expr_type {
                     Type::Struct(fields) => {
@@ -2614,14 +3075,14 @@ impl<'a> Checker<'a> {
                 })
             }
 
-            Expression::SizeOf(inner) => {
-                let _ = self.type_of_expression(inner)?;
-                Ok(Type::USize)
-            }
-
             Expression::TypeInfo(ty) => {
                 let _ = self.resolve_type(ty)?;
                 self.resolve_type(&Type::Alias("TypeInfo".to_string()))
+            }
+
+            Expression::LayoutOf(ty) => {
+                let _ = self.resolve_type(ty)?;
+                self.resolve_type(&Type::Alias("Layout".to_string()))
             }
 
             Expression::AsTypeOf { expression: inner, target } => {
@@ -2640,6 +3101,7 @@ impl<'a> Checker<'a> {
                 *expression = Expression::Cast {
                     expression: inner.clone(),
                     ty: resolved_target.clone(),
+                    is_explicit: false,
                 };
                 self.type_of_expression(expression)
             }
@@ -2734,14 +3196,17 @@ impl<'a> Checker<'a> {
             let mut inferred: HashMap<String, Type> = HashMap::new();
             let mut needs_inference = type_arguments.is_empty();
             if !type_arguments.is_empty() {
-                if type_arguments.len() != template.type_parameters.len() {
+                if type_arguments.len() > template.type_parameters.len() {
                     return Err(format!(
-                        "{}: error: generic function '{}' expects {} type arguments, found {}",
+                        "{}: error: generic function '{}' expects at most {} type arguments, found {}",
                         self.current_file_path,
                         fn_name,
                         template.type_parameters.len(),
                         type_arguments.len()
                     ));
+                }
+                if type_arguments.len() < template.type_parameters.len() {
+                    needs_inference = true;
                 }
                 for (tp, ta) in template.type_parameters.iter().zip(type_arguments.iter()) {
                     if *ta == Type::Inferred {
@@ -2790,7 +3255,10 @@ impl<'a> Checker<'a> {
             })
             .collect::<Vec<_>>()
             .join("__");
-        let mangled_name = format!("{}__{}", fn_name, suffix);
+        let mangled_name = format!("{}__{}", fn_name, suffix)
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
+            .collect::<String>();
 
         if !self.resolved_definitions.contains_key(&mangled_name) {
             let mut specialized_def = template.clone();
@@ -2840,7 +3308,11 @@ impl<'a> Checker<'a> {
             self.loop_depth = prev_loop_depth;
             self.current_file_path = prev_file;
             self.current_definition_name = prev_def;
-            body_res?;
+            if let Err(e) = body_res {
+                self.resolved_definitions.remove(&mangled_name);
+                self.checked_bodies.remove(&mangled_name);
+                return Err(e);
+            }
             self.specialized_definitions
                 .push((originating_file.to_string(), specialized_def));
         }
@@ -3210,7 +3682,6 @@ fn substitute_expr_ast(expr: &mut Expression, subs: &HashMap<String, Type>) {
         | Expression::Defer(e)
         | Expression::Discard(e)
         | Expression::Dereference(e)
-        | Expression::SizeOf(e)
         | Expression::Spread(e)
         | Expression::Slice(e) => substitute_expr_ast(e, subs),
         Expression::AddressOf { expression, .. } | Expression::Member { expression, .. } => {
@@ -3240,11 +3711,18 @@ fn substitute_expr_ast(expr: &mut Expression, subs: &HashMap<String, Type>) {
                 substitute_expr_ast(v, subs);
             }
         }
-        Expression::Cast { expression, ty } => {
+        Expression::Cast { expression, ty, .. } => {
             substitute_expr_ast(expression, subs);
             *ty = substitute_type_ast(ty, subs);
         }
-        Expression::TypeInfo(ty) => {
+        Expression::CastCall { expression, target, source, .. } => {
+            substitute_expr_ast(expression, subs);
+            *target = substitute_type_ast(target, subs);
+            if let Some(src) = source {
+                *src = substitute_type_ast(src, subs);
+            }
+        }
+        Expression::TypeInfo(ty) | Expression::LayoutOf(ty) => {
             *ty = substitute_type_ast(ty, subs);
         }
         Expression::Call {

@@ -1,6 +1,7 @@
 use std::fmt;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Span {
     pub file: String,
     pub line: usize,
@@ -107,19 +108,19 @@ impl fmt::Display for NamespacePath {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct StructFieldType {
     pub name: String,
     pub ty: Type,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StructFieldInit {
     pub name: Option<String>,
     pub value: Expression,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Type {
     Opaque,
     Never,
@@ -160,19 +161,19 @@ pub enum Type {
     Union(Vec<Type>),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Parameter {
     pub name: String,
     pub ty: Type,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CallOverride {
     pub name: String,
     pub value: Expression,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Signature {
     pub captured: Vec<Parameter>,
     pub parameters: Vec<Parameter>,
@@ -182,7 +183,7 @@ pub struct Signature {
 
 pub type FunctionSignature = Signature;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BinaryOperator {
     Add,
     Subtract,
@@ -191,7 +192,7 @@ pub enum BinaryOperator {
     Modulo,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ComparisonOperator {
     Equal,
     NotEqual,
@@ -380,8 +381,21 @@ impl fmt::Display for Expression {
             Expression::Dereference(expression) => {
                 write!(f, "{}.*", expression)
             }
-            Expression::Cast { expression, ty } => {
-                write!(f, "{} as {}", expression, ty)
+            Expression::Cast { expression, ty, .. } => {
+                write!(f, "Cast!({})[{}]", expression, ty)
+            }
+            Expression::CastCall { expression, target, source, is_ufcs } => {
+                if *is_ufcs {
+                    if let Some(src) = source {
+                        write!(f, "{}.Cast!()[{}, {}]", expression, target, src)
+                    } else {
+                        write!(f, "{}.Cast!()[{}]", expression, target)
+                    }
+                } else if let Some(src) = source {
+                    write!(f, "Cast!({})[{}, {}]", expression, target, src)
+                } else {
+                    write!(f, "Cast!({})[{}]", expression, target)
+                }
             }
             Expression::Call { target, arguments, overrides, .. } => {
                 write!(f, "{}(", target)?;
@@ -449,13 +463,13 @@ impl fmt::Display for Expression {
             }
             Expression::For { iterable, binder, .. } => {
                 if let Some(b) = binder {
-                    write!(f, "for {} in {}", b, iterable)
+                    write!(f, "for {} using {}", iterable, b)
                 } else {
                     write!(f, "for {}", iterable)
                 }
             }
-            Expression::SizeOf(expr) => write!(f, "SizeOf!({})", expr),
-            Expression::TypeInfo(ty) => write!(f, "TypeInfo![{}]()", ty),
+            Expression::LayoutOf(ty) => write!(f, "LayoutOf!()[{}]", ty),
+            Expression::TypeInfo(ty) => write!(f, "TypeInfo!()[{}]", ty),
             Expression::AsTypeOf { expression, target } => write!(f, "AsTypeOf!({}, {})", expression, target),
             Expression::Slice(expr) => write!(f, "({} as Slice)", expr),
             Expression::Src { .. } => write!(f, "Src!()"),
@@ -497,25 +511,25 @@ pub struct FunctionDecl {
     pub body: Expression,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum IfCondition {
     Expression(Expression),
     Else,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IfArm {
     pub condition: IfCondition,
     pub body: Box<Expression>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MatchArm {
     pub variant_type: Option<Type>,
     pub body: Box<Expression>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Expression {
     Spanned {
         expression: Box<Expression>,
@@ -547,6 +561,14 @@ pub enum Expression {
     Cast {
         expression: Box<Expression>,
         ty: Type,
+        #[serde(default)]
+        is_explicit: bool,
+    },
+    CastCall {
+        expression: Box<Expression>,
+        target: Type,
+        source: Option<Type>,
+        is_ufcs: bool,
     },
     Call {
         target: Box<Expression>,
@@ -622,7 +644,7 @@ pub enum Expression {
         expression: Box<Expression>,
         target: Box<Expression>,
     },
-    SizeOf(Box<Expression>),
+    LayoutOf(Type),
     TypeInfo(Type),
     Slice(Box<Expression>),
     Src { line: u64, file: String },
@@ -635,8 +657,9 @@ pub enum Expression {
 pub fn is_intrinsic_function(name: &str) -> bool {
     matches!(
         name,
-        "AsTypeOf!"
-            | "SizeOf!"
+        "Cast!"
+            | "AsTypeOf!"
+            | "LayoutOf!"
             | "TypeInfo!"
             | "Src!"
     )
@@ -683,7 +706,7 @@ pub fn block_contains_yield(expr: &Expression) -> bool {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Definition {
     pub name: String,
     pub signature: Option<Signature>,

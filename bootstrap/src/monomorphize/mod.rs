@@ -181,9 +181,6 @@ pub fn substitute_expression(expr: &mut Expression, substitutions: &HashMap<Stri
         Expression::Spanned { expression, .. } => {
             substitute_expression(expression, substitutions);
         }
-        Expression::SizeOf(inner) => {
-            substitute_expression(inner, substitutions);
-        }
         Expression::AsTypeOf { expression, target } => {
             substitute_expression(expression, substitutions);
             substitute_expression(target, substitutions);
@@ -191,9 +188,16 @@ pub fn substitute_expression(expr: &mut Expression, substitutions: &HashMap<Stri
         Expression::Slice(expr) => {
             substitute_expression(expr, substitutions);
         }
-        Expression::Cast { expression, ty } => {
+        Expression::Cast { expression, ty, .. } => {
             substitute_expression(expression, substitutions);
             *ty = substitute_type(ty, substitutions);
+        }
+        Expression::CastCall { expression, target, source, .. } => {
+            substitute_expression(expression, substitutions);
+            *target = substitute_type(target, substitutions);
+            if let Some(src) = source {
+                *src = substitute_type(src, substitutions);
+            }
         }
         Expression::Var { ty, value, .. } => {
             if let Some(t) = ty {
@@ -459,12 +463,6 @@ fn scan_and_rewrite_expression(
                     *changed = true;
                     return scan_and_rewrite_expression(expr, scope, generated, changed);
                 }
-                if name == "SizeOf!" && arguments.len() == 1 {
-                    let src_expr = arguments.pop().unwrap();
-                    *expr = Expression::SizeOf(Box::new(src_expr));
-                    *changed = true;
-                    return scan_and_rewrite_expression(expr, scope, generated, changed);
-                }
             }
         }
         Expression::Index { expression, index } => {
@@ -482,7 +480,7 @@ fn scan_and_rewrite_expression(
             scan_and_rewrite_expression(left, scope, generated, changed)?;
             scan_and_rewrite_expression(right, scope, generated, changed)?;
         }
-        Expression::Cast { expression, .. } => {
+        Expression::Cast { expression, .. } | Expression::CastCall { expression, .. } => {
             scan_and_rewrite_expression(expression, scope, generated, changed)?;
         }
         Expression::Slice(operand) => {
@@ -567,9 +565,6 @@ fn scan_and_rewrite_expression(
             for el in elements {
                 scan_and_rewrite_expression(el, scope, generated, changed)?;
             }
-        }
-        Expression::SizeOf(inner) => {
-            scan_and_rewrite_expression(inner, scope, generated, changed)?;
         }
         Expression::AsTypeOf { expression, target } => {
             scan_and_rewrite_expression(expression, scope, generated, changed)?;
@@ -774,9 +769,6 @@ fn concretize_expression(
         Expression::Spanned { expression, .. } => {
             concretize_expression(expression, templates, generated, changed)?;
         }
-        Expression::SizeOf(operand) => {
-            concretize_expression(operand, templates, generated, changed)?;
-        }
         Expression::AsTypeOf { expression, target } => {
             concretize_expression(expression, templates, generated, changed)?;
             concretize_expression(target, templates, generated, changed)?;
@@ -784,9 +776,16 @@ fn concretize_expression(
         Expression::Slice(operand) => {
             concretize_expression(operand, templates, generated, changed)?;
         }
-        Expression::Cast { expression, ty } => {
+        Expression::Cast { expression, ty, .. } => {
             concretize_expression(expression, templates, generated, changed)?;
             concretize_type(ty, templates, generated, changed)?;
+        }
+        Expression::CastCall { expression, target, source, .. } => {
+            concretize_expression(expression, templates, generated, changed)?;
+            concretize_type(target, templates, generated, changed)?;
+            if let Some(src) = source {
+                concretize_type(src, templates, generated, changed)?;
+            }
         }
         Expression::Var { ty, value, .. } => {
             if let Some(t) = ty {

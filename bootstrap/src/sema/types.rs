@@ -195,6 +195,9 @@ impl<'a> Checker<'a> {
             counter: 0,
             current_definition_name: None,
             specialized_definitions: Vec::new(),
+            spawned_specs_by_def: HashMap::new(),
+            resolved_alias_cache: std::cell::RefCell::new(HashMap::new()),
+            current_span: None,
         };
 
         checker.predeclare_scope_signatures();
@@ -512,6 +515,11 @@ impl<'a> Checker<'a> {
                 if indirect {
                     return Ok(Type::Alias(name.clone()));
                 }
+                if visited.is_empty() {
+                    if let Some(cached) = self.resolved_alias_cache.borrow().get(name) {
+                        return Ok(cached.clone());
+                    }
+                }
                 if !visited.insert(name.clone()) {
                     return Err(format!(
                         "{}: error: recursive type alias '{}' has an infinitely-sized by-value cycle",
@@ -528,6 +536,11 @@ impl<'a> Checker<'a> {
                     })?;
                 let resolved = self.resolve_type_inner(target, visited, indirect)?;
                 visited.remove(name);
+                if visited.is_empty() {
+                    self.resolved_alias_cache
+                        .borrow_mut()
+                        .insert(name.clone(), resolved.clone());
+                }
                 Ok(resolved)
             }
             Type::Generic { name, type_arguments } => {
@@ -550,8 +563,7 @@ impl<'a> Checker<'a> {
                 }
                 let mut subs = HashMap::new();
                 for (tp, ta) in alias.type_parameters.iter().zip(type_arguments.iter()) {
-                    let resolved_ta = self.resolve_type_inner(ta, visited, false)?;
-                    subs.insert(tp.clone(), resolved_ta);
+                    subs.insert(tp.clone(), ta.clone());
                 }
                 let instantiated = crate::sema::checker::substitute_type_ast(&alias.target, &subs);
                 self.resolve_type_inner(&instantiated, visited, indirect)
@@ -1561,7 +1573,7 @@ impl<'a> Checker<'a> {
                         return false;
                     }
                     for (f1, f2) in fields1.iter().zip(fields2.iter()) {
-                        if f1.name != f2.name || !compatible(&f1.ty, &f2.ty, aliases, visited, self_p, self_e) {
+                        if !compatible(&f1.ty, &f2.ty, aliases, visited, self_p, self_e) {
                             return false;
                         }
                     }
@@ -1829,15 +1841,13 @@ impl<'a> Checker<'a> {
 
             match (source, target) {
                 (Type::Struct(source_fields), Type::Struct(target_fields)) => {
-                    if source_fields.len() != target_fields.len() {
-                        return false;
-                    }
-                    return target_fields.iter().all(|target| {
-                        source_fields
+                    return source_fields.len() == target_fields.len()
+                        && source_fields
                             .iter()
-                            .find(|source| source.name == target.name)
-                            .is_some_and(|source| supported(&source.ty, &target.ty, aliases, visited, self_s, self_t))
-                    });
+                            .zip(target_fields.iter())
+                            .all(|(source, target)| {
+                                supported(&source.ty, &target.ty, aliases, visited, self_s, self_t)
+                            });
                 }
                 (Type::Tuple(source_elems), Type::Tuple(target_elems)) => {
                     return source_elems.len() == target_elems.len()

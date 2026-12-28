@@ -1,5 +1,10 @@
-# Rust
+# Build artifacts
 /target
+bootstrap/target/
+build/
+mods/
+precomp/*.a
+precomp/*.o
 **/*.rs.bk
 *.bc
 *.ll

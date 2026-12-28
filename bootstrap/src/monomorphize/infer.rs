@@ -372,7 +372,13 @@ fn infer_expr_type_internal(
         Expression::Spanned { expression, .. } => {
             infer_expr_type_internal(expression, local_types, scope, generated, visiting, depth + 1)
         }
-        Expression::Integer(_) => Some(Type::S32),
+        Expression::Integer(v) => {
+            if *v >= i32::MIN as i64 && *v <= i32::MAX as i64 {
+                Some(Type::S32)
+            } else {
+                Some(Type::S64)
+            }
+        }
         Expression::String(_) => Some(crate::sema::Checker::string_type()),
         Expression::Symbol(name) => {
             if name == "true" || name == "false" {
@@ -381,7 +387,7 @@ fn infer_expr_type_internal(
                 Some(Type::Symbol(name.clone()))
             }
         }
-        Expression::SizeOf(_) => Some(Type::USize),
+        Expression::LayoutOf(_) => Some(Type::Alias("Layout".to_string())),
         Expression::AsTypeOf { target, .. } => {
             infer_expr_type_internal(target, local_types, scope, generated, visiting, depth + 1)
         }
@@ -444,6 +450,7 @@ fn infer_expr_type_internal(
             None
         }
         Expression::Cast { ty, .. } => Some(ty.clone()),
+        Expression::CastCall { target, .. } => Some(target.clone()),
         Expression::AddressOf { expression, is_mut } => {
             infer_expr_type_internal(expression, local_types, scope, generated, visiting, depth + 1).map(|el| Type::Pointer {
                 element: Box::new(el),
@@ -557,9 +564,6 @@ fn infer_expr_type_internal(
             }
         }
         Expression::Member { expression, field } => {
-            if field == "SizeOf!" && !receiver_has_field(expression, field, local_types, scope, generated) {
-                return Some(Type::USize);
-            }
             if let Some(expr_ty) = infer_expr_type_internal(expression, local_types, scope, generated, visiting, depth + 1) {
                 let resolved = resolve_type_alias_deep(&expr_ty, scope);
                 match resolved {
@@ -841,8 +845,11 @@ fn infer_expr_type_internal(
                 if fn_name == "AsTypeOf!" && !arguments.is_empty() {
                     return infer_expr_type_internal(arguments.last().unwrap(), local_types, scope, generated, visiting, depth + 1);
                 }
-                if fn_name == "SizeOf!" {
-                    return Some(Type::USize);
+                if fn_name == "LayoutOf!" {
+                    return Some(Type::Alias("Layout".to_string()));
+                }
+                if fn_name == "Src!" {
+                    return Some(crate::sema::Checker::source_location_type());
                 }
                 if fn_name == "TypeInfo!" {
                     return Some(Type::Pointer {

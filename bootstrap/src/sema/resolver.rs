@@ -546,7 +546,10 @@ impl ModuleResolver {
             }
 
             // Global module namespace: every module's `pub` items are accessible via `mod_path::item`
-            for (mod_path, exported) in &self.namespace_registry {
+            let mut sorted_mod_paths: Vec<&String> = self.namespace_registry.keys().collect();
+            sorted_mod_paths.sort();
+            for mod_path in sorted_mod_paths {
+                let exported = &self.namespace_registry[mod_path];
                 for (name, prov) in &exported.definitions {
                     let qname = format!("{}::{}", mod_path, name);
                     scope.definitions.entry(qname).or_insert_with(|| prov.clone());
@@ -565,7 +568,9 @@ impl ModuleResolver {
             }
 
             // Local module bindings (from `use a::b` or `use a::*` submodules)
-            for (alias, target_mod) in &local_mod_aliases {
+            let mut sorted_local_aliases: Vec<(&String, &String)> = local_mod_aliases.iter().collect();
+            sorted_local_aliases.sort_by(|a, b| a.0.cmp(b.0));
+            for (alias, target_mod) in sorted_local_aliases {
                 if let Some(exported) = self.namespace_registry.get(target_mod) {
                     for (name, prov) in &exported.definitions {
                         let qname = format!("{}::{}", alias, name);
