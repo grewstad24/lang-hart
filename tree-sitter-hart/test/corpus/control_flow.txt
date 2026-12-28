@@ -3,10 +3,10 @@ Loops and Matches
 ==================
 
 fun Main () :none {
-    mut arr = [1, 2, 3]
+    mut arr = .[1, 2, 3]
 
-    for elem in arr {
-        Print(elem)
+    for arr using i {
+        Print(i)
     }
 
     repeat 10 using i {

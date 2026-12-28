@@ -55,10 +55,10 @@ module.exports = grammar({
       optional($.type_parameter_list),
       field('parameters', $.parameter_list),
       field('return_type', $._type),
-      choice(
+      optional(choice(
         seq('from', field('link_name', $.string_literal)),
         field('body', $.block)
-      )
+      ))
     ),
 
     type_parameter_list: $ => seq(
@@ -70,8 +70,10 @@ module.exports = grammar({
     const_declaration: $ => prec.right(PREC.ASSIGN, seq(
       'const',
       field('name', $.identifier),
-      optional(field('type', $._type)),
-      field('value', $._expression)
+      choice(
+        field('value', $._expression),
+        field('type', $._type),
+      )
     )),
 
     comment: $ => token(seq('#', /[^#\r\n]*/, optional('#'))),
@@ -87,10 +89,7 @@ module.exports = grammar({
     use_directive: $ => seq(
       'use',
       field('path', $.module_path),
-      optional(choice(
-        '::*',
-        seq('as', field('alias', $.identifier)),
-      )),
+      optional('::*'),
     ),
 
     // Type Definitions
@@ -209,7 +208,7 @@ module.exports = grammar({
 
     union_type: $ => prec.left(PREC.UNION, seq(
       field('left', $._type),
-      choice('or', token(seq(repeat1(seq(/\n/, /[ \t\r]*/)), 'or', /[ \t\r\n]/))),
+      choice('or', alias(token(seq(repeat1(seq(/\n/, /[ \t\r]*/)), 'or', /[ \t\r\n]/)), 'or')),
       repeat($._nl),
       field('right', $._type)
     )),
@@ -233,7 +232,6 @@ module.exports = grammar({
       $.const_declaration,
       $.mut_declaration,
       $.binary_expression,
-      $.cast_expression,
       $.call_expression,
       $.method_call_expression,
       $.field_expression,
@@ -252,11 +250,7 @@ module.exports = grammar({
       $.break_expression,
       $.continue_expression,
       $.spread_expression,
-      $.sizeof_expression,
-      $.typeinfo_expression,
-      $.astypeof_expression,
       $.captured_identifier,
-      $.src_expression,
       $.parenthesized_expression,
       $.struct_literal,
       $.tuple_literal,
@@ -300,16 +294,10 @@ module.exports = grammar({
       ));
     },
 
-    cast_expression: $ => prec.left(PREC.CAST, seq(
-      field('expression', $._expression),
-      'as',
-      field('type', $._type)
-    )),
-
     field_expression: $ => prec.left(PREC.POSTFIX, seq(
       field('expression', $._expression),
       '.',
-      field('field', choice($.identifier, $.integer_literal, 'SizeOf!', 'AsTypeOf!', 'TypeInfo!'))
+      field('field', choice($.identifier, $.integer_literal))
     )),
 
     dereference_expression: $ => prec.left(PREC.POSTFIX, seq(
@@ -334,25 +322,39 @@ module.exports = grammar({
       prec.left(PREC.CALL, seq(
         field('function', choice(
           prec(1, alias($.identifier, $.function_identifier)),
+          prec(1, $.intrinsic_identifier),
           prec(1, $.qualified_identifier),
           $._expression
         )),
         field('arguments', $.argument_list)
       )),
-      prec.left(PREC.POSTFIX, seq(
-        field('function', $._expression),
-        $.type_arguments,
-        field('arguments', $.argument_list)
+      prec.left(PREC.POSTFIX + 2, seq(
+        field('function', choice(
+          prec(1, alias($.identifier, $.function_identifier)),
+          prec(1, $.intrinsic_identifier),
+          prec(1, $.qualified_identifier),
+          $._expression
+        )),
+        field('arguments', $.argument_list),
+        $.type_arguments
       ))
     ),
 
-    method_call_expression: $ => prec.left(PREC.POSTFIX, seq(
-      field('receiver', $._expression),
-      '.',
-      field('method', alias(choice($.identifier, 'SizeOf!', 'AsTypeOf!', 'TypeInfo!'), $.function_identifier)),
-      optional($.type_arguments),
-      field('arguments', $.argument_list)
-    )),
+    method_call_expression: $ => choice(
+      prec.left(PREC.POSTFIX, seq(
+        field('receiver', $._expression),
+        '.',
+        field('method', choice(alias($.identifier, $.function_identifier), $.intrinsic_identifier)),
+        field('arguments', $.argument_list)
+      )),
+      prec.left(PREC.POSTFIX + 1, seq(
+        field('receiver', $._expression),
+        '.',
+        field('method', choice(alias($.identifier, $.function_identifier), $.intrinsic_identifier)),
+        field('arguments', $.argument_list),
+        $.type_arguments
+      ))
+    ),
 
     type_arguments: $ => seq(
       '[',
@@ -429,10 +431,8 @@ module.exports = grammar({
 
     for_expression: $ => prec.right(seq(
       'for',
-      choice(
-        seq(field('binder', $.identifier), 'in', field('iterable', $._expression)),
-        field('iterable', $._expression),
-      ),
+      field('iterable', $._expression),
+      optional(seq('using', field('binder', $.identifier))),
       field('body', $.block),
     )),
 
@@ -460,32 +460,7 @@ module.exports = grammar({
       field('value', $._expression)
     )),
 
-    typeinfo_expression: $ => prec(PREC.PRIMARY, seq(
-      'TypeInfo!',
-      '[',
-      field('type', $._type),
-      ']',
-      '(',
-      ')'
-    )),
-
-    sizeof_expression: $ => prec(PREC.PRIMARY, seq(
-      'SizeOf!',
-      field('value', $._expression)
-    )),
-
-    astypeof_expression: $ => prec(PREC.PRIMARY, seq(
-      'AsTypeOf!',
-      '(',
-      field('expression', $._expression),
-      ',',
-      field('target', $._expression),
-      ')'
-    )),
-
     captured_identifier: $ => token(seq('@', /[a-z_][a-z0-9_]*/)),
-
-    src_expression: $ => prec(PREC.PRIMARY, seq('Src!', '(', ')')),
 
     parenthesized_expression: $ => prec(PREC.PRIMARY, seq(
       '(',
@@ -516,6 +491,7 @@ module.exports = grammar({
     ),
 
     array_literal: $ => seq(
+      '.',
       '[',
       commaSep($._expression),
       ']'
@@ -558,6 +534,7 @@ module.exports = grammar({
 
     symbol_type: $ => prec(PREC.PRIMARY, seq(':', $.identifier)),
 
+    intrinsic_identifier: $ => token(/[A-Z][a-zA-Z0-9_]*!/),
     identifier: $ => token(/[a-zA-Z_][a-zA-Z0-9_]*/),
   }
 });

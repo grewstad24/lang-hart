@@ -5,7 +5,7 @@ Functions and modules
 mod mylib::io
 use std::*
 pub {
-    use mylib::raw as raw
+    use mylib::raw
     Add
     Write
 }
@@ -30,8 +30,7 @@ fun Write (fd s32, buf u8.&, len u64) s64 from "write"
     (use_directive
       (module_path
         (identifier)
-        (identifier))
-      (identifier))
+        (identifier)))
     (identifier)
     (identifier))
   (function_declaration
@@ -129,7 +128,7 @@ pub {
     max_size
     Resize
 }
-const max_size usize  1024
+const max_size Cast!(1024)[usize]
 const default_limit 10
 fun Resize (vec opaque.&, len usize) opaque.& {
     Realloc(vec, len)
@@ -146,8 +145,12 @@ fun Identity (x u8.&mut) u8.& {
     (identifier))
   (const_declaration
     (identifier)
-    (primitive_type)
-    (integer_literal))
+    (call_expression
+      (intrinsic_identifier)
+      (argument_list
+        (integer_literal))
+      (type_arguments
+        (primitive_type))))
   (const_declaration
     (identifier)
     (integer_literal))
@@ -180,3 +183,47 @@ fun Identity (x u8.&mut) u8.& {
       (primitive_type))
     (block
       (identifier))))
+
+============================
+Header Declarations (.hart-h)
+============================
+
+mod std
+
+pub {
+    Add
+    pretty_reset
+}
+
+const pretty_reset { ptr u8.&, len usize }
+fun Add (a s64, b s64) s64
+
+---
+
+(source_file
+  (mod_declaration
+    (module_path
+      (identifier)))
+  (pub_block
+    (identifier)
+    (identifier))
+  (const_declaration
+    (identifier)
+    (struct_type
+      (struct_field_type
+        (identifier)
+        (pointer_type
+          (primitive_type)))
+      (struct_field_type
+        (identifier)
+        (primitive_type))))
+  (function_declaration
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (primitive_type))
+      (parameter
+        (identifier)
+        (primitive_type)))
+    (primitive_type)))

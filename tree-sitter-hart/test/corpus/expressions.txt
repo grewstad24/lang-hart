@@ -5,21 +5,21 @@ Expressions and Literals
 fun Test () :none {
     mut x = 1 + 2 * 3
     mut b = not(:false)
-    mut r = .{
+    mut r = Cast!(.{
         name "alice",
         age 30
-    } as Record
+    })[Record]
     mut s = .{
         key "val"
     }
-    mut sz = SizeOf! s
+    mut lo = LayoutOf!(s)
     mut p = alloc(42)
     p.* = 42
     vec.*:arr.ptr = 42
     mut ptr = p.&
     mut postfix_mut = p.&mut
     mut el = arr[0]
-    mut casted = el as s64
+    mut casted = el.Cast!()[s64]
     mut u = "\u{2714}"
     obj.process(1, 2)
 }
@@ -49,15 +49,18 @@ fun Test () :none {
               (identifier)))))
       (mut_declaration
         (identifier)
-        (cast_expression
-          (struct_literal
-            (struct_field_init
-              (identifier)
-              (string_literal))
-            (struct_field_init
-              (identifier)
-              (integer_literal)))
-          (type_identifier)))
+        (call_expression
+          (intrinsic_identifier)
+          (argument_list
+            (struct_literal
+              (struct_field_init
+                (identifier)
+                (string_literal))
+              (struct_field_init
+                (identifier)
+                (integer_literal))))
+          (type_arguments
+            (type_identifier))))
       (mut_declaration
         (identifier)
         (struct_literal
@@ -66,8 +69,10 @@ fun Test () :none {
             (string_literal))))
       (mut_declaration
         (identifier)
-        (sizeof_expression
-          (identifier)))
+        (call_expression
+          (intrinsic_identifier)
+          (argument_list
+            (identifier))))
       (mut_declaration
         (identifier)
         (call_expression
@@ -101,17 +106,19 @@ fun Test () :none {
           (integer_literal)))
       (mut_declaration
         (identifier)
-        (cast_expression
+        (method_call_expression
           (identifier)
-          (primitive_type)))
+          (intrinsic_identifier)
+          (argument_list)
+          (type_arguments
+            (primitive_type))))
       (mut_declaration
         (identifier)
         (string_literal
           (escape_sequence)))
-      (call_expression
-        (field_expression
-          (identifier)
-          (identifier))
+      (method_call_expression
+        (identifier)
+        (function_identifier)
         (argument_list
           (integer_literal)
           (integer_literal))))))
@@ -147,13 +154,14 @@ fun Log (@ctx Context.&, @src SourceLocation, msg Box) :none {
     (block
       (assignment_expression
         (identifier)
-        (src_expression))
+        (call_expression
+          (intrinsic_identifier)
+          (argument_list)))
       (assignment_expression
         (identifier)
         (captured_identifier))
-      (call_expression
-        (field_expression
-          (captured_identifier)
-          (identifier))
+      (method_call_expression
+        (captured_identifier)
+        (function_identifier)
         (argument_list
           (identifier))))))

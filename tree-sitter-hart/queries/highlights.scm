@@ -30,7 +30,6 @@
   "for"
   "while"
   "until"
-  "in"
   "using"
 ] @keyword.repeat
 
@@ -42,7 +41,6 @@
   "defer"
 ] @keyword.return
 
-"as" @keyword.operator
 "or" @keyword.operator
 
 ; Types
@@ -113,10 +111,9 @@
     name: (identifier) @function.call))
 
 ; Intrinsics & Builtins
-"SizeOf!" @function.macro
-"AsTypeOf!" @function.macro
-"TypeInfo!" @function.macro
-(src_expression) @function.macro
+(intrinsic_identifier) @function.builtin
+((function_identifier) @function.builtin
+  (#any-of? @function.builtin "Cast!" "AsTypeOf!" "LayoutOf!" "TypeInfo!" "Src!"))
 (captured_identifier) @variable.builtin
 
 ; Literals
@@ -175,7 +172,6 @@
 ; Modules & Namespaces
 (mod_declaration name: (module_path) @module)
 (use_directive path: (module_path) @module)
-(use_directive alias: (identifier) @module)
 
 (symbol_literal) @string.special.symbol
 (symbol_literal
