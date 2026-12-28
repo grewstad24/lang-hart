@@ -16,7 +16,7 @@ Untyped integer literals default to `s64` unless contextually typed or explicitl
 An atom like `:ok`, `:none`, `:true`, `:false`, or `:error` (also writable with `.` as `.ok`, `.none`) is both a value and a singleton type:
 - `:none` is Hart's unit/void type and value.
 - `Bool` in `std/core` is defined as `:true or :false`.
-- Atoms implicitly coerce (and can be cast) to `String`, producing the atom's name without the leading `:` (e.g., `:ok as String` is `"ok"`).
+- Atoms implicitly coerce (and can be cast) to `String`, producing the atom's name without the leading `:` (e.g., `Cast!(:ok)[String]` is `"ok"`).
 
 ## Pointers
 
@@ -33,7 +33,7 @@ An atom like `:ok`, `:none`, `:true`, `:false`, or `:error` (also writable with 
   - `.len` returns `usize` (`N`).
   - `.ptr` returns `T.&` (or `T.&mut` for mutable array bindings).
   - `arr[i]` indexes element `i`.
-- **Slices**: `Slice[T]` is defined in `std/core` as `{ ptr T.&, len usize }`.
+- **Arrays & Slices**: Fixed-size array types are `[N]T` (literals use `.[]`, e.g., `.[1, 2, 3]`). Immutable slices `Slice[T]` are `{ ptr T.&, len usize }` and mutable slices `MutSlice[T]` are `{ ptr T.&mut, len usize }`.
   - `s[i]` indexes element `i` directly on any `Slice[T]` or `String`.
   - `String` is defined in `std/core` as `{ ptr u8.&, len usize }`.
 
@@ -55,10 +55,10 @@ An atom like `:ok`, `:none`, `:true`, `:false`, or `:error` (also writable with 
 
 ## Mutability and Definite Initialization
 
-- `x = expr` declares an **immutable** local binding (type is inferred from `expr`). Reassigning to it is a compile error (`cannot reassign to immutable constant`). Top-level constants use `const x [Type] expr`.
+- `x = expr` declares an **immutable** local binding (type is inferred from `expr`). Reassigning to it is a compile error (`cannot reassign to immutable constant`). Top-level constants use `const x expr` (always type-inferred; use `Cast!(expr)[Type]` when needed).
 - `mut x = expr` declares a **mutable** local binding (explicit type annotations are not allowed on local variables; type is inferred from `expr`), which can be reassigned with `=` or compound operators `+=`, `-=`, `*=`, `/=`.
 
-## Implicit Coercions vs. Explicit Casts (`as`)
+## Implicit Coercions vs. Explicit Casts (`Cast!`)
 
 ### Implicit Coercions
 1. **Lossless integer widening**: Same signedness and strictly smaller bit width (`u8` -> `u16` -> `u32` -> `u64`, `s8` -> `s16` -> `s32` -> `s64`).
@@ -66,15 +66,16 @@ An atom like `:ok`, `:none`, `:true`, `:false`, or `:error` (also writable with 
 3. **Array to Slice**: `[N]T` -> `Slice[U]` when `T` is compatible with `U`.
 4. **Slice covariance**: `Slice[T]` -> `Slice[U]` when `T` is compatible with `U`.
 5. **Atom to `String`**: `:atom` -> `String`.
-6. **Union widening**: `T` (or sub-union) -> `U1 or U2 or ...` when every source variant uniquely matches a target variant.
-7. **`never`**: Coerces to any expected type.
+6. **Positional struct coercion**: Two structs with the same number of fields coerce implicitly (even with different field names) when every positional field pair satisfies implicit coercion (e.g. `MutHeapPtr[T]` -> `HeapPtr[T]`, `MutVec[T]` -> `Vec[T]`, `MutSlice[T]` -> `Slice[T]`).
+7. **Union widening**: `T` (or sub-union) -> `U1 or U2 or ...` when every source variant uniquely matches a target variant.
+8. **`never`**: Coerces to any expected type.
 
-### Explicit Casts (`expr as TargetType`)
-Includes all implicit coercions plus:
+### Explicit Casts (`Cast!(expr)[TargetType, SourceType]` / `expr.Cast!()[TargetType, SourceType]`)
+Use prefix `Cast!(expr)[TargetType]` for simple identifiers/literals, and UFCS `expr.Cast!()[TargetType]` when `expr` is a complex expression (such as a function call result, pointer dereference, or arithmetic expression). The second type parameter (`SourceType`) is optional and inferred if omitted; when provided, `expr` is checked/coerced against `SourceType` before casting. Includes all implicit coercions plus:
 - **Any integer to any integer**: Signed/unsigned conversions, narrowing, and widening.
-- **Pointer / Function <-> Integer**: `ptr as usize`, `(0 as usize) as opaque.&`.
-- **Struct field reordering**: Structs with the same field names (castable field types) in a different order.
-- **Union-to-union / union-to-target**: Allowed if every variant of the source union can cast to the target. (Narrowing a union to one variant uses `match`, not `as`.)
+- **Pointer / Function <-> Integer**: `Cast!(ptr)[usize]`, `Cast!(0)[usize].Cast!()[opaque.&]`.
+- **Struct field reordering & positional casting**: Structs with the same field names (castable field types) in a different order, or matching positional field count with castable field types.
+- **Union-to-union / union-to-target**: Allowed if every variant of the source union can cast to the target. (Narrowing a union to one variant uses `match`, not `Cast!`.)
 
 ## Tests
 

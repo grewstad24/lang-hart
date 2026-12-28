@@ -5,7 +5,7 @@ All control-flow constructs in Hart are expressions.
 ## Blocks, Implicit `return`, and `yield`
 
 A block `{ stmt1; stmt2; ... }` creates a new lexical scope and a `defer` scope:
-- **No trailing newline before `}`** (e.g. `fun F () s32 { 42 }` or `fun Id [T] (x T) T { x }`): The final expression (unless it is already `return`, `yield`, `break`, `continue`, or `defer`) is **implicitly wrapped in `return`**, returning from the enclosing function.
+- **No trailing newline before `}`** (e.g. `fun F () s32 { 42 }` or `fun Id (x T) [T] T { x }`): The final expression (unless it is already `return`, `yield`, `break`, `continue`, or `defer`) is **implicitly wrapped in `return`**, returning from the enclosing function.
 - **Trailing newline before `}`** (multi-line blocks): Every expression statement is evaluated and discarded (unless it is `return`, `yield`, `break`, `continue`, `defer`, or contains `yield`), and the block evaluates to `:none` unless it uses `yield`.
 - **Explicit `yield`**: `yield expr` exits the innermost enclosing block with `expr` as its value. `yield` with no expression (followed by a newline or `}`) defaults to `yield :none`. All `yield` arms in a block are unified into a sum type if their types differ.
 
@@ -37,7 +37,7 @@ val = match result using res {
 
 Hart provides four loop forms, all evaluating to `:none`:
 - **Counted loop**: `repeat count { ... }` or `repeat count using i { ... }` (where `i` is `usize` from `0` to `count - 1`).
-- **Collection loop**: `for item in iterable { ... }` (or `for iterable { ... }`) iterates over a fixed-size array `[N]T` or a `Slice[T]`.
+- **Collection loop**: `for iterable using item { ... }` (or `for iterable { ... }`) iterates over a fixed-size array `[N]T` or a `Slice[T]`, binding `item` to each element.
 - **Pre-condition loop**: `while cond [using i] { ... }` (`cond` must be `Bool`; optional `i` of type `usize` counts iterations from `0`).
 - **Post-condition loop**: `until cond [using i] { ... }` (`cond` must be `Bool`; continues while `cond` is `:false`; optional `i` of type `usize` counts iterations from `0`).
 

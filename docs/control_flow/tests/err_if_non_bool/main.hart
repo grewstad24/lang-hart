@@ -1,7 +1,6 @@
 fun Main () :none {
-    x = if {
-        42 => 1
-        else => 2
-    }
+  x = if {
+    42 => 1
+    else => 2
+  }
 }
-

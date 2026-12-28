@@ -5,79 +5,78 @@ fun Helper (x s32) s32 { return x + 1 }
 fun ReadVal (p s32.&) s32 { return p.* }
 
 fun OkCastToUsize () usize {
-    x = 42
-    return x.& as usize
+  x = 42
+  return x.&.Cast!()[usize]
 }
 
 fun OkHeap () s32.&mut {
-    p = Malloc(4 as usize) as s32.&mut
-    p.* = 77
-    return p.*.&mut
+  p = Malloc(4).Cast!()[s32.&mut]
+  p.* = 77
+  return p.*.&mut
 }
 
-fun OkGlobalFn () fun(s32) s32 {
-    return Helper.&
+fun OkGlobalFn () fun (s32) s32 {
+  return Helper.&
 }
 
 fun OkConditional (flag :true or :false) s32.& {
-    x = 42
-    h = Malloc(4 as usize) as s32.&mut
-    h.* = 10
-    p = if {
-        flag => x.&
-        else => h
-    }
-    return p
+  x = 42
+  h = Malloc(4).Cast!()[s32.&mut]
+  h.* = 10
+  p = if {
+    flag => x.&
+    else => h
+  }
+  return p
 }
 
 fun OkLocalMut () s32 {
-    mut x = 42
-    mut p = Malloc(4 as usize) as s32.&mut
-    orig = p
-    q = p.&mut
-    q.* = x.&mut
-    res = p.*
-    Free(orig)
-    return res
+  mut x = 42
+  mut p = Malloc(4).Cast!()[s32.&mut]
+  orig = p
+  q = p.&mut
+  q.* = x.&mut
+  res = p.*
+  Free(orig)
+  return res
 }
 
 fun OkDownward () s32 {
-    x = 42
-    return ReadVal(x.&)
+  x = 42
+  return x.&.ReadVal()
 }
 
 fun OkStructNonPtrField () s32 {
-    x = 42
-    r = .{ p x.&, v 10 }
-    return r.v
+  x = 42
+  r =.{ p x.&, v 10 }
+  return r.v
 }
 
 fun Main () s32 {
-    addr = OkCastToUsize()
-    hp = OkHeap()
-    hv = hp.*
-    Free(hp)
+  addr = OkCastToUsize()
+  hp = OkHeap()
+  hv = hp.*
+  Free(hp)
 
-    fn_ptr = OkGlobalFn()
-    fv = fn_ptr(9)
+  fn_ptr = OkGlobalFn()
+  fv = fn_ptr(9)
 
-    c_false = OkConditional(:false)
-    cv = c_false.*
-    Free(c_false)
+  c_false = OkConditional(:false)
+  cv = c_false.*
+  Free(c_false)
 
-    lm = OkLocalMut()
-    dw = OkDownward()
-    sf = OkStructNonPtrField()
+  lm = OkLocalMut()
+  dw = OkDownward()
+  sf = OkStructNonPtrField()
 
-    if {
-        addr == (0 as usize) => return 1
-        hv != 77 => return 2
-        fv != 10 => return 3
-        cv != 10 => return 4
-        lm != 42 => return 5
-        dw != 42 => return 6
-        sf != 10 => return 7
-        else => return 0
-    }
+  if {
+    addr == Cast!(0)[usize] => return 1
+    hv != 77 => return 2
+    fv != 10 => return 3
+    cv != 10 => return 4
+    lm != 42 => return 5
+    dw != 42 => return 6
+    sf != 10 => return 7
+    else => return 0
+  }
 }
-

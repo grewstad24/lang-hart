@@ -1,20 +1,20 @@
 mod mylib::prelude
 pub {
-    use mylib::math::*
-    Cube
-    PreludeTagged
+  use mylib::math::*
+  Cube
+  PreludeTagged
 }
 
-const secret s32  200
+const secret 200
 
 fun Helper () s32 {
-    return 20
+  return 20
 }
 
 fun Cube (n s32) s32 {
-    return n * Square(n)
+  return n * Square(n)
 }
 
 fun PreludeTagged () s32 {
-    return Helper() + secret
+  return Helper() + secret
 }

@@ -1,8 +1,7 @@
 fun Fallible () s32 or :error {
-    return :error
+  return :error
 }
 
 fun Main () :none {
-    Fallible()
+  Fallible()
 }
-

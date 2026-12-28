@@ -8,7 +8,7 @@ An expression is marked `may_point_to_stack` when it originates from:
 - Taking the address of a local variable (`x.&` or `x.&mut`) or `@impl` (`@impl.&`, `@impl.&mut`).
 - Indexing or member-accessing a local aggregate (`arr[i].&`, `s.field.&`).
 - Dereferencing-and-re-addressing a stack pointer (`p.*.&`).
-- Propagating through local bindings (`alias = local.&`), reassignments (`mut p = heap_ptr; p = local.&`), casts (`local.& as opaque.&`), `AsTypeOf!`, blocks, `if`/`match` arms, tuples, structs, or unions.
+- Propagating through local bindings (`alias = local.&`), reassignments (`mut p = heap_ptr; p = local.&`), casts (`Cast!(local.&)[opaque.&]`), `AsTypeOf!`, blocks, `if`/`match` arms, tuples, structs, or unions.
 
 ## Forbidden Escapes
 
@@ -32,5 +32,5 @@ An expression is marked `may_point_to_stack` when it originates from:
 - [err_escape_struct](tests/err_escape_struct/main.hart) — Returning a struct containing `x.&`.
 - [err_escape_tuple](tests/err_escape_tuple/main.hart) — Returning a tuple containing `x.&`.
 - [err_escape_union](tests/err_escape_union/main.hart) — Returning a union containing `x.&`.
-- [err_escape_cast](tests/err_escape_cast/main.hart) — Returning `x.& as opaque.&`.
+- [err_escape_cast](tests/err_escape_cast/main.hart) — Returning `Cast!(x.&)[opaque.&]`.
 - [err_escape_out_param](tests/err_escape_out_param/main.hart) — Storing `x.&` into `out.*`.

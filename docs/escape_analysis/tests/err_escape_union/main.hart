@@ -1,7 +1,6 @@
 fun Bad () s32.& or :error {
-    x = 42
-    return x.&
+  x = 42
+  return x.&
 }
 
-fun Main () :none {}
-
+fun Main () :none { }

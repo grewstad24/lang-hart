@@ -1,8 +1,7 @@
 fun Bad () s32.& {
-    x = 42
-    p = x.&
-    return p
+  x = 42
+  p = x.&
+  return p
 }
 
-fun Main () :none {}
-
+fun Main () :none { }

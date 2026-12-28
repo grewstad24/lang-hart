@@ -1,34 +1,34 @@
-use std::*
+use core::*
 
 fun Malloc (size usize) opaque.&mut from "malloc"
 fun Free (ptr opaque.&) :none from "free"
 
-fun TakeMeta (src SourceLocation, own SourceLocation) :none {}
+fun TakeMeta (src SourceLocation, own SourceLocation) :none { }
 
 fun AddOne (@logger Logger, @src SourceLocation, x s32) s32 {
-    TakeMeta(@src, Src!())
-    return x + 1
+  TakeMeta(@src, Src!())
+  return x + 1
 }
 
 fun AddOffset (@offset s32, x s32) s32 { @offset + x }
 
 fun Main () s32 {
-    @logger = default_logger
-    @offset = 1
-    a = AddOne(@src Src!(), 41)
-    b = AddOne(@logger default_logger, @src Src!(), 100)
-    c = AddOffset(41)
-    d = AddOffset(@offset 100, 2)
+  @logger = default_logger
+  @offset = 1
+  a = AddOne(@src Src!(), 41)
+  b = AddOne(@logger default_logger, @src Src!(), 100)
+  c = AddOffset(41)
+  d = AddOffset(@offset 100, 2)
 
-    mut x = 42
-    sz = SizeOf!(x)
-    raw = Malloc(sz)
-    typed = raw.AsTypeOf!(x.&mut)
-    typed.* = a + (b as s32) + c + (d as s32) + (sz as s32)
-    res = typed.*
-    Free(raw)
-    return if {
-        res == 291 => 0
-        else => 1
-    }
+  mut x = 42
+  sz = LayoutOf!(x).size
+  raw = Malloc(sz)
+  typed = AsTypeOf!(raw, x.&mut)
+  typed.* = a + b + c + d + Cast!(sz)[s32]
+  res = typed.*
+  Free(raw)
+  return if {
+    res == 291 => 0
+    else => 1
+  }
 }

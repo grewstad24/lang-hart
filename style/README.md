@@ -15,21 +15,21 @@ This guide defines the default conventions for writing idiomatic Hart code where
     pair = .(1, "two")
     empty_tup = .()
     single_tup = .(1,)
-    nums = [1, 2, 3]
+    nums = .[1, 2, 3]
     ```
-- **Bindings, Compound Assignment & Equality**:
+- **Forced type inference for `const` and locals**: `x = expr`, `mut y = expr`, and `const z expr` always infer their type from `expr` (use `Cast(expr)[Type]` or `expr.Cast()[Type]` when a specific type is needed).
   - `=` declares and assigns variables (`x = 1`, `mut y = 2`, `y = 3`). Local variables are always type-inferred.
-  - Prefer compound assignments (`+=`, `-=`, `*=`, `/=`, and `...=` for struct override updates) over repeating the target:
+  - Prefer compound assignments (`+=`, `-=`, `*=`, `/=`) over repeating the target:
     ```hart
     count += 1
-    ctx ...= .{ log_level ...= .{ info = :false, warn = :false, error = :false } }
     ```
   - `==` is equality comparison.
 - **Positional top-level declarations** (`type`, `const`, `fun` do not use `=`):
   ```hart
-  pub type ErrorWithReason [T] (:error, T)
-  pub const stdin File .{ fd = 0 }
-  pub fun Add (a s64, b s64) s64 { a + b }
+  pub { ErrorWithReason, stdin, Add }
+  type ErrorWithReason [T] (:error, T)
+  const stdin Cast(.{ file_handle Cast(0)[usize].Cast()[opaque.&], impl_id Cast(1936941392)[u32] })[File]
+  fun Add (a s64, b s64) s64 { a + b }
   ```
 
 ## 2. Naming
@@ -59,13 +59,13 @@ This guide defines the default conventions for writing idiomatic Hart code where
   - **Private:** `type`, `const`, `use`, `fun`
 - **Generics (`[...]`)**:
   - Generic types (`type Box [T] { val T }`) require explicit type arguments (`Box[s64]`).
-  - Generic functions (`fun Must [T, E] (...) T`) infer omitted type arguments from call arguments (`Must(res)`), or allow partial inference with `_` (`Must[_, String](res)`, `Must[_, _](res)`).
+  - Generic functions (`fun Must [T, E] (...) T`) infer omitted type arguments from call arguments (`Must(res)`), or allow short/partial inference (`Must(res)[_, String]`, `Must(res)[String]`).
 - **General `@`-captured variables**:
   - Any `@snake_case` variable in a function signature or `fun(...)` type must be explicitly typed; the name is part of the signature and type.
   - Captured variables are **not** implicitly initialized — the caller must have each captured `@name` initialized in scope, or override it at the call site with `@name <value>`.
 - **Conventional capture names**:
   - `@ctx Context.&`: Active runtime capabilities (logger, allocator, printer, panic handler, file/stream I/O).
-  - `@src SourceLocation`: Call-site source location (`Src!()`) for logging, diagnostics, and `Must` / `Panic`.
+  - `@src SourceLocation`: Call-site source location (`Src()`) for logging, diagnostics, and `Must` / `Panic`.
 
 ## 4. Context (`@ctx`) & Struct Updates
 
@@ -73,17 +73,22 @@ This guide defines the default conventions for writing idiomatic Hart code where
   ```hart
   ctx = default_context
   @ctx = ctx.&
-  @src = Src!()
+  @src = Src()
   ```
-- **Prefer struct spread** when deriving a modified `Context` (cast `as Context` so nested atom fields coerce cleanly), and pass it via `@ctx <ptr>` override:
+- **Prefer struct spread** when deriving a modified capability struct (cast `Cast(...)[fs::Fs]` so nested fields coerce cleanly), and pass it via `@fs <ptr>` override:
   ```hart
-  quiet_ctx = .{
-        ...default_context
-        log_level = .{ info = :false, warn = :false, error = :false }
-  } as Context
-  Log(@ctx quiet_ctx.&, "quiet")
+  my_fs = Cast(.{ ...fs::default_fs, write MyWrite.& })[fs::Fs]
   ```
-- **Route capabilities through `@ctx` wrappers**: Use `Print` (`@ctx.*.printer`), `Log*` (`@ctx.*.logger`), `Panic` / `Must` (`@ctx.*.panic`), `Heap*` (`@ctx.*.heap_*`), and `OpenFile` / `ReadFile` / `WriteFile` (`@ctx.*.(open|close|read|write|seek)`) rather than calling C FFI directly.
+- **Route capabilities through `@ctx` wrappers**: Use `Log` (`@logger`), `Panic` / `Must`, `Heap*`, and `OpenFile` / `ReadFile` / `WriteFile` rather than calling C FFI directly.
+- **Output & Logging (`Log` and `@logger`)**: Normal programs should write to stdout using `Log(...)` (via `@logger`) rather than manual `libc::Write` or `fs::WriteAll(fs::stdout, ...)` calls. Pass structured data (atoms, tuples, structs) directly to `Log(...)` instead of manually formatting strings:
+  ```hart
+  # Good: structured data logged via @logger
+  Log(.(:build_ok, .{ binary out_bin, target :both }))
+  Log(.(:error, "failed to parse build.toml"))
+
+  # Avoid: manual stdout writes or string concatenation for output
+  libc::Write(1, msg.ptr, msg.len)
+  ```
 
 ## 5. Blocks, Implicit `return`, and `yield`
 
@@ -101,10 +106,10 @@ This guide defines the default conventions for writing idiomatic Hart code where
      ```hart
      Print("hello", default_print_cfg).Must()
      ```
-  2. **Chaining a function's return value** as the first argument to another function, or unary/receiver intrinsics (`x.SizeOf!()`, `x.TypeInfo!()`, `raw.AsTypeOf!(x.&mut)`):
+  2. **Chaining a function's return value** as the first argument to another function, or unary/receiver intrinsics (`x.SizeOf()`, `x.TypeInfo()`, `raw.AsTypeOf(x.&mut)`):
      ```hart
-     info = item.TypeInfo!()
-     typed = raw.AsTypeOf!(x.&mut)
+     info = item.TypeInfo()
+     typed = raw.AsTypeOf(x.&mut)
      ```
 - **Pass arguments directly to the first function in a pipeline** rather than chaining the initial input in with UFCS (e.g. `ReadFile(path).Must()`, not `path.ReadFile().Must()`).
 - **Use direct calls** (`Fn(args)`) everywhere else — do not use UFCS on plain variables or literals for ordinary functions (`Log("started")`, `Print(user, default_print_cfg).Must()`).
@@ -113,8 +118,21 @@ This guide defines the default conventions for writing idiomatic Hart code where
 
 - **`match`**: Use for union/sum-type discrimination (enforces exhaustiveness).
 - **`if`**: Use for `Bool` conditions and value comparisons (`if { code == 0 => ..., else => ... }`).
+  - **Omit redundant `else => :none` arms**: When an `if` has no `else` branch, the compiler automatically synthesizes `else => :none`. Always omit `else => :none` rather than writing it explicitly:
+    ```hart
+    # Good
+    if {
+          err => return :error
+    }
+
+    # Avoid
+    if {
+          err => return :error
+          else => :none
+    }
+    ```
 - **Loops**:
-  - `for item in iterable` (or `for iterable` when unused) over arrays and slices.
+  - `for iterable using item` (or `for iterable` when unused) over arrays and slices.
   - `repeat count [using i]` for counted loops.
   - `while cond [using i]` / `until cond [using i]` (prefer `until cond` over `while Not(cond)`).
 - **No mixed-operator precedence**: Same-operator chaining (`a + b + c`) is left-to-right; mixing different operators requires explicit parentheses (`(a * b) + c`).

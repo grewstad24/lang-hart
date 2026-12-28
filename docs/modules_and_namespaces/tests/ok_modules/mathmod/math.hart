@@ -1,22 +1,22 @@
 mod mylib::math
 
-const secret s32  100
+const secret 100
 
 fun Helper () s32 {
-    return 10
+  return 10
 }
 
 fun InternalOffset () s32 { 0 }
 
 pub {
-    Square
-    MathTagged
+  Square
+  MathTagged
 }
 
 fun Square (n s32) s32 {
-    return (n * n) + InternalOffset()
+  return (n * n) + InternalOffset()
 }
 
 fun MathTagged () s32 {
-    return Helper() + secret
+  return Helper() + secret
 }
