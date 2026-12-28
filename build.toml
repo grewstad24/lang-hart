@@ -1,0 +1,6 @@
+binary = "hart"
+output_dir = "build"
+profile = "debug"
+target = "both"
+sources = ["src"]
+

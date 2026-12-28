@@ -1,0 +1,1687 @@
+mod compiler
+
+type VarBinding {
+    name String
+    ty TypeId
+    is_mut Bool
+}
+
+type SemaContext {
+    arena AstArena.&mut
+    expr_types heap::MutVec[TypeId]
+    type_env hash::HashMap[String, TypeId]
+    type_aliases hash::HashMap[String, TypeAlias]
+    fn_sigs hash::HashMap[String, Signature]
+    fn_type_params hash::HashMap[String, heap::MutVec[String]]
+    const_types hash::HashMap[String, TypeId]
+    vars heap::MutVec[VarBinding]
+    scope_marks heap::MutVec[usize]
+    current_ret_ty TypeId
+    current_mod String
+    current_uses heap::MutVec[UseDirective]
+    resolve_cache hash::HashMap[usize, usize]
+    resolve_depth usize
+    s32_ty TypeId
+    s64_ty TypeId
+    u8_ty TypeId
+    usize_ty TypeId
+    bool_ty TypeId
+    none_ty TypeId
+    never_ty TypeId
+    str_ty TypeId
+}
+
+fun InitContext (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, arena AstArena.&mut) Result[SemaContext, heap::HeapError] {
+    s32_ty = AllocType(arena, :s32_ty)
+    s64_ty = AllocType(arena, :s64_ty)
+    u8_ty = AllocType(arena, :u8_ty)
+    usize_ty = AllocType(arena, :usize_ty)
+    never_ty = AllocType(arena, :never_ty)
+    none_ty = AllocType(arena,.(:sym_ty, "none"))
+    true_ty = AllocType(arena,.(:sym_ty, "true"))
+    false_ty = AllocType(arena,.(:sym_ty, "false"))
+    mut b_vars = heap::EmptyMutVec()[TypeId]
+    heap::VecPush(b_vars.&mut, true_ty).Must()
+    heap::VecPush(b_vars.&mut, false_ty).Must()
+    bool_ty = AllocType(arena,.(:union_ty, b_vars))
+
+    u8_ptr = AllocType(arena,.(:ptr_ty,.{ elem u8_ty, is_mut Cast!(:false)[Bool] }))
+    mut str_fields = heap::EmptyMutVec()[StructFieldType]
+    heap::VecPush(str_fields.&mut,.{ name "ptr", ty u8_ptr }).Must()
+    heap::VecPush(str_fields.&mut,.{ name "len", ty usize_ty }).Must()
+    str_ty = AllocType(arena,.(:struct_ty, str_fields))
+
+    mut expr_types = heap::EmptyMutVec()[TypeId]
+    repeat arena.*.exprs.len {
+        heap::VecPush(expr_types.&mut, never_ty).Must()
+    }
+
+    return.{
+        arena arena,
+        expr_types expr_types,
+        type_env hash::EmptyMap()[String, TypeId],
+        type_aliases hash::EmptyMap()[String, TypeAlias],
+        fn_sigs hash::EmptyMap()[String, Signature],
+        fn_type_params hash::EmptyMap()[String, heap::MutVec[String]],
+        const_types hash::EmptyMap()[String, TypeId],
+        vars heap::EmptyMutVec()[VarBinding],
+        scope_marks heap::EmptyMutVec()[usize],
+        current_ret_ty none_ty,
+        current_mod "main",
+        current_uses heap::EmptyMutVec()[UseDirective],
+        resolve_cache hash::EmptyMap()[usize, usize],
+        resolve_depth Cast!(0)[usize],
+        s32_ty s32_ty,
+        s64_ty s64_ty,
+        u8_ty u8_ty,
+        usize_ty usize_ty,
+        bool_ty bool_ty,
+        none_ty none_ty,
+        never_ty never_ty,
+        str_ty str_ty,
+    }
+}
+
+fun PushScope (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, ctx SemaContext.&mut) Result[:none, heap::HeapError] {
+    heap::VecPush(ctx.*.scope_marks.&mut, ctx.*.vars.len).Must()
+    return :none
+}
+
+fun PopScope (ctx SemaContext.&mut) :none {
+    if {
+        ctx.*.scope_marks.len > 0 => {
+            mark = heap::MutVecAsSlice(ctx.*.scope_marks)[ctx.*.scope_marks.len - 1]
+            ctx.*.scope_marks.len -= 1
+            ctx.*.vars.len = mark
+        }
+    }
+    return :none
+}
+
+fun LookupVar (ctx SemaContext.&, name String) Option[TypeId] {
+    mut i = ctx.*.vars.len
+    while i > 0 {
+        i -= 1
+        v = heap::MutVecAsSlice(ctx.*.vars)[i]
+        if {
+            text::Eq(v.name, name) => return v.ty
+        }
+    }
+    return :none
+}
+
+fun SubstType (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, ctx SemaContext.&mut, ty TypeId, tparams Slice[String], targs Slice[TypeId]) TypeId {
+    return SubstTypeDepth(ctx, ty, tparams, targs, 0)
+}
+
+fun SubstTypeDepth (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, ctx SemaContext.&mut, ty TypeId, tparams Slice[String], targs Slice[TypeId], depth usize) TypeId {
+    if {
+        (tparams.len == 0).Or(depth >= 12) => return ty
+    }
+    node = heap::MutVecAsSlice(ctx.*.arena.*.types)[ty]
+    match node using m {
+        (:alias_ty, String) => {
+            repeat tparams.len using i {
+                if {
+                    (i < targs.len).And(text::Eq(tparams[i], m.1)) => return targs[i]
+                }
+            }
+            return ty
+        }
+        (:ptr_ty, PtrType) => {
+            ne = SubstTypeDepth(ctx, m.1.elem, tparams, targs, depth + 1)
+            if {
+                ne == m.1.elem => return ty
+                else => return AllocType(ctx.*.arena,.(:ptr_ty,.{ elem ne, is_mut m.1.is_mut }))
+            }
+        }
+        (:arr_ty, ArrType) => {
+            ne = SubstTypeDepth(ctx, m.1.elem, tparams, targs, depth + 1)
+            if {
+                ne == m.1.elem => return ty
+                else => return AllocType(ctx.*.arena,.(:arr_ty,.{ elem ne, size m.1.size }))
+            }
+        }
+        (:tuple_ty, heap::MutVec[TypeId]) => {
+            mut elems = heap::EmptyMutVec()[TypeId]
+            mut changed = Cast!(:false)[Bool]
+            for heap::MutVecAsSlice(m.1) using el {
+                nel = SubstTypeDepth(ctx, el, tparams, targs, depth + 1)
+                if { nel != el => changed = :true }
+                heap::VecPush(elems.&mut, nel).Must()
+            }
+            if {
+                changed => return AllocType(ctx.*.arena,.(:tuple_ty, elems))
+                else => return ty
+            }
+        }
+        (:struct_ty, heap::MutVec[StructFieldType]) => {
+            mut fields = heap::EmptyMutVec()[StructFieldType]
+            mut changed = Cast!(:false)[Bool]
+            for heap::MutVecAsSlice(m.1) using sf {
+                nf = SubstTypeDepth(ctx, sf.ty, tparams, targs, depth + 1)
+                if { nf != sf.ty => changed = :true }
+                heap::VecPush(fields.&mut,.{ name sf.name, ty nf }).Must()
+            }
+            if {
+                changed => return AllocType(ctx.*.arena,.(:struct_ty, fields))
+                else => return ty
+            }
+        }
+        (:union_ty, heap::MutVec[TypeId]) => {
+            mut vars = heap::EmptyMutVec()[TypeId]
+            mut changed = Cast!(:false)[Bool]
+            for heap::MutVecAsSlice(m.1) using v {
+                nv = SubstTypeDepth(ctx, v, tparams, targs, depth + 1)
+                if { nv != v => changed = :true }
+                heap::VecPush(vars.&mut, nv).Must()
+            }
+            if {
+                changed => return AllocType(ctx.*.arena,.(:union_ty, vars))
+                else => return ty
+            }
+        }
+        (:generic_ty, GenericType) => {
+            mut gargs = heap::EmptyMutVec()[TypeId]
+            mut changed = Cast!(:false)[Bool]
+            for heap::MutVecAsSlice(m.1.args) using ga {
+                nga = SubstTypeDepth(ctx, ga, tparams, targs, depth + 1)
+                if { nga != ga => changed = :true }
+                heap::VecPush(gargs.&mut, nga).Must()
+            }
+            if {
+                changed => return AllocType(ctx.*.arena,.(:generic_ty,.{ name m.1.name, args gargs }))
+                else => return ty
+            }
+        }
+        else => return ty
+    }
+}
+
+fun InferTypeParams (@heap heap::Heap.&, ctx SemaContext.&mut, param_ty TypeId, arg_ty TypeId, tparams Slice[String], inferred heap::MutVec[TypeId].&mut, has_inferred heap::MutVec[Bool].&mut) :none {
+    pnode = heap::MutVecAsSlice(ctx.*.arena.*.types)[param_ty]
+    anode = heap::MutVecAsSlice(ctx.*.arena.*.types)[arg_ty]
+    match pnode using pm {
+        (:alias_ty, String) => {
+            repeat tparams.len using i {
+                if {
+                    heap::MutVecAsSlice(has_inferred.*)[i].Not().And(text::Eq(tparams[i], pm.1)) => {
+                        heap::VecAsMutSlice(inferred.*)[i] = arg_ty
+                        heap::VecAsMutSlice(has_inferred.*)[i] = :true
+                        return :none
+                    }
+                }
+            }
+        }
+        (:ptr_ty, PtrType) => {
+            match anode using am {
+                (:ptr_ty, PtrType) => InferTypeParams(ctx, pm.1.elem, am.1.elem, tparams, inferred, has_inferred)
+                else => :none
+            }
+        }
+        (:arr_ty, ArrType) => {
+            match anode using am {
+                (:arr_ty, ArrType) => InferTypeParams(ctx, pm.1.elem, am.1.elem, tparams, inferred, has_inferred)
+                else => :none
+            }
+        }
+        (:tuple_ty, heap::MutVec[TypeId]) => {
+            match anode using am {
+                (:tuple_ty, heap::MutVec[TypeId]) => {
+                    psl = heap::MutVecAsSlice(pm.1)
+                    asl = heap::MutVecAsSlice(am.1)
+                    repeat psl.len using i {
+                        if {
+                            i < asl.len => InferTypeParams(ctx, psl[i], asl[i], tparams, inferred, has_inferred)
+                        }
+                    }
+                }
+                else => :none
+            }
+        }
+        (:struct_ty, heap::MutVec[StructFieldType]) => {
+            match anode using am {
+                (:struct_ty, heap::MutVec[StructFieldType]) => {
+                    psl = heap::MutVecAsSlice(pm.1)
+                    asl = heap::MutVecAsSlice(am.1)
+                    for psl using pf {
+                        for asl using af {
+                            if {
+                                text::Eq(pf.name, af.name) => InferTypeParams(ctx, pf.ty, af.ty, tparams, inferred, has_inferred)
+                            }
+                        }
+                    }
+                }
+                else => :none
+            }
+        }
+        (:union_ty, heap::MutVec[TypeId]) => {
+            psl = heap::MutVecAsSlice(pm.1)
+            match anode using am {
+                (:union_ty, heap::MutVec[TypeId]) => {
+                    asl = heap::MutVecAsSlice(am.1)
+                    repeat psl.len using i {
+                        if {
+                            i < asl.len => InferTypeParams(ctx, psl[i], asl[i], tparams, inferred, has_inferred)
+                        }
+                    }
+                }
+                else => {
+                    if {
+                        psl.len > 0 => InferTypeParams(ctx, psl[0], arg_ty, tparams, inferred, has_inferred)
+                    }
+                }
+            }
+        }
+        (:generic_ty, GenericType) => {
+            match anode using am {
+                (:generic_ty, GenericType) => {
+                    psl = heap::MutVecAsSlice(pm.1.args)
+                    asl = heap::MutVecAsSlice(am.1.args)
+                    repeat psl.len using i {
+                        if {
+                            i < asl.len => InferTypeParams(ctx, psl[i], asl[i], tparams, inferred, has_inferred)
+                        }
+                    }
+                }
+                else => :none
+            }
+        }
+        else => :none
+    }
+    return :none
+}
+
+fun ResolveType (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, ctx SemaContext.&mut, ty TypeId) Result[TypeId, String] {
+    match hash::MapGet(ctx.*.resolve_cache, ty) using cached_r {
+        usize => return cached_r
+        :none => :none
+    }
+    if {
+        ctx.*.resolve_depth >= 16 => return ty
+    }
+    hash::MapInsert(ctx.*.resolve_cache.&mut, ty, ty).Must()
+    ctx.*.resolve_depth += 1
+    res = ResolveTypeUncached(ctx, ty).Must()
+    ctx.*.resolve_depth -= 1
+    hash::MapInsert(ctx.*.resolve_cache.&mut, ty, res).Must()
+    return res
+}
+
+fun ResolveTypeUncached (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, ctx SemaContext.&mut, ty TypeId) Result[TypeId, String] {
+    node = heap::MutVecAsSlice(ctx.*.arena.*.types)[ty]
+    match node using m {
+        (:alias_ty, String) => {
+            aname = m.1
+            if {
+                text::Eq(aname, "String") => return ctx.*.str_ty
+                text::Eq(aname, "Bool") => return ctx.*.bool_ty
+            }
+            found = LookupScoped(ctx.*.type_env, ctx.*.current_mod, heap::MutVecAsSlice(ctx.*.current_uses), aname)
+            match found using rf {
+                TypeId => {
+                    if {
+                        rf == ty => return ty
+                        else => return ResolveType(ctx, rf)
+                    }
+                }
+                :none => return ty
+            }
+        }
+        (:generic_ty, GenericType) => {
+            gt = m.1
+            mut rargs = heap::EmptyMutVec()[TypeId]
+            for heap::MutVecAsSlice(gt.args) using ga {
+                rga = ResolveType(ctx, ga).Must()
+                heap::VecPush(rargs.&mut, rga).Must()
+            }
+            match LookupScoped(ctx.*.type_aliases, ctx.*.current_mod, heap::MutVecAsSlice(ctx.*.current_uses), gt.name) using ta {
+                TypeAlias => {
+                    sub = SubstType(ctx, ta.target, heap::MutVecAsSlice(ta.type_params), heap::MutVecAsSlice(rargs))
+                    return ResolveType(ctx, sub)
+                }
+                :none => return ty
+            }
+        }
+        (:ptr_ty, PtrType) => {
+            pt = m.1
+            re = ResolveType(ctx, pt.elem).Must()
+            if {
+                re == pt.elem => return ty
+                else => return AllocType(ctx.*.arena,.(:ptr_ty,.{ elem re, is_mut pt.is_mut }))
+            }
+        }
+        (:arr_ty, ArrType) => {
+            at = m.1
+            re = ResolveType(ctx, at.elem).Must()
+            if {
+                re == at.elem => return ty
+                else => return AllocType(ctx.*.arena,.(:arr_ty,.{ elem re, size at.size }))
+            }
+        }
+        (:tuple_ty, heap::MutVec[TypeId]) => {
+            mut elems = heap::EmptyMutVec()[TypeId]
+            mut changed = Cast!(:false)[Bool]
+            for heap::MutVecAsSlice(m.1) using el {
+                rel = ResolveType(ctx, el).Must()
+                if { rel != el => changed = :true }
+                heap::VecPush(elems.&mut, rel).Must()
+            }
+            if {
+                changed => return AllocType(ctx.*.arena,.(:tuple_ty, elems))
+                else => return ty
+            }
+        }
+        (:struct_ty, heap::MutVec[StructFieldType]) => {
+            mut fields = heap::EmptyMutVec()[StructFieldType]
+            mut changed = Cast!(:false)[Bool]
+            for heap::MutVecAsSlice(m.1) using sf {
+                rf = ResolveType(ctx, sf.ty).Must()
+                if { rf != sf.ty => changed = :true }
+                heap::VecPush(fields.&mut,.{ name sf.name, ty rf }).Must()
+            }
+            if {
+                changed => return AllocType(ctx.*.arena,.(:struct_ty, fields))
+                else => return ty
+            }
+        }
+        (:union_ty, heap::MutVec[TypeId]) => {
+            mut vars = heap::EmptyMutVec()[TypeId]
+            mut changed = Cast!(:false)[Bool]
+            for heap::MutVecAsSlice(m.1) using v {
+                rv = ResolveType(ctx, v).Must()
+                if { rv != v => changed = :true }
+                heap::VecPush(vars.&mut, rv).Must()
+            }
+            if {
+                changed => return AllocType(ctx.*.arena,.(:union_ty, vars))
+                else => return ty
+            }
+        }
+        else => return ty
+    }
+}
+
+fun CheckCallExpr (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, ctx SemaContext.&mut, cl CallExpr, eid ExprId, entry ExprEntry) Result[TypeId, String] {
+    mut res_ty = ctx.*.none_ty
+    cargs = heap::MutVecAsSlice(cl.args)
+    mut fn_name = ""
+    match heap::MutVecAsSlice(ctx.*.arena.*.exprs)[cl.target].node using cm {
+        (:ident_expr, String) => fn_name = cm.1
+        else => :none
+    }
+    sig_opt = LookupScoped(ctx.*.fn_sigs, ctx.*.current_mod, heap::MutVecAsSlice(ctx.*.current_uses), fn_name)
+    match sig_opt using sig {
+        Signature => {
+            spars = heap::MutVecAsSlice(sig.parameters)
+            mut targs = heap::EmptyMutVec()[TypeId]
+            for heap::MutVecAsSlice(cl.type_args) using ta {
+                rta = ResolveType(ctx, ta).Must()
+                heap::VecPush(targs.&mut, rta).Must()
+            }
+            mut tparams = heap::EmptyMutVec()[String]
+            match LookupScoped(ctx.*.fn_type_params, ctx.*.current_mod, heap::MutVecAsSlice(ctx.*.current_uses), fn_name) using tp_vec {
+                heap::MutVec[String] => tparams = tp_vec
+                :none => :none
+            }
+            mut inf_args = heap::EmptyMutVec()[TypeId]
+            mut has_inf = heap::EmptyMutVec()[Bool]
+            repeat tparams.len {
+                heap::VecPush(inf_args.&mut, ctx.*.none_ty).Must()
+                heap::VecPush(has_inf.&mut, :false).Must()
+            }
+            repeat cargs.len using ai {
+                if {
+                    ai < spars.len => {
+                        mut pty = ResolveType(ctx, spars[ai].ty).Must()
+                        mut use_exp = Cast!(:true)[Bool]
+                        if {
+                            targs.len > 0 => pty = SubstType(ctx, pty, heap::MutVecAsSlice(tparams), heap::MutVecAsSlice(targs))
+                            tparams.len > 0 => {
+                                mut sub_tp = heap::EmptyMutVec()[String]
+                                mut sub_ta = heap::EmptyMutVec()[TypeId]
+                                repeat tparams.len using ti {
+                                    if {
+                                        heap::MutVecAsSlice(has_inf)[ti] => {
+                                            heap::VecPush(sub_tp.&mut, heap::MutVecAsSlice(tparams)[ti]).Must()
+                                            heap::VecPush(sub_ta.&mut, heap::MutVecAsSlice(inf_args)[ti]).Must()
+                                        }
+                                    }
+                                }
+                                if {
+                                    sub_tp.len > 0 => pty = SubstType(ctx, pty, heap::MutVecAsSlice(sub_tp), heap::MutVecAsSlice(sub_ta))
+                                }
+                                match heap::MutVecAsSlice(ctx.*.arena.*.types)[pty] using ptm {
+                                    (:alias_ty, String) => {
+                                        for heap::MutVecAsSlice(tparams) using tp {
+                                            if { text::Eq(tp, ptm.1) => use_exp = :false }
+                                        }
+                                    }
+                                    else => :none
+                                }
+                            }
+                        }
+                        arg_ty = CheckExpr(ctx, cargs[ai], use_exp, pty).Must()
+                        if {
+                            (tparams.len > 0).And(targs.len == 0) => InferTypeParams(ctx, pty, arg_ty, heap::MutVecAsSlice(tparams), inf_args.&mut, has_inf.&mut)
+                        }
+                        if {
+                            And(use_exp, tparams.len == 0) => {
+                                r_arg = ResolveType(ctx, arg_ty).Must()
+                                r_par = ResolveType(ctx, pty).Must()
+                                if {
+                                    (r_arg != r_par).And(r_arg != ctx.*.never_ty).And(TypesEqual(ctx.*.arena, r_arg, r_par).Not()) => {
+                                        na = heap::MutVecAsSlice(ctx.*.arena.*.types)[r_arg]
+                                        np = heap::MutVecAsSlice(ctx.*.arena.*.types)[r_par]
+                                        mut compat = Cast!(:false)[Bool]
+                                        if {
+                                            And(IsIntType(na), IsIntType(np)) => compat = :true
+                                            else => {
+                                                match np {
+                                                    (:union_ty, heap::MutVec[TypeId]) => compat = :true
+                                                    (:alias_ty, String) => compat = :true
+                                                    (:ptr_ty, PtrType) => {
+                                                        match na {
+                                                            (:ptr_ty, PtrType) => compat = :true
+                                                            else => :none
+                                                        }
+                                                    }
+                                                    (:struct_ty, heap::MutVec[StructFieldType]) => {
+                                                        match na {
+                                                            (:struct_ty, heap::MutVec[StructFieldType]) => compat = :true
+                                                            else => :none
+                                                        }
+                                                    }
+                                                    else => :none
+                                                }
+                                            }
+                                        }
+                                        if {
+                                            Not(compat) => {
+                                                exp_s = FormatType(ctx.*.arena, r_par)
+                                                got_s = FormatType(ctx.*.arena, r_arg)
+                                                snip = FormatExpr(ctx.*.arena, cargs[ai])
+                                                Log(.{ error "argument type mismatch", file entry.span.file, line entry.span.line, fn fn_name, arg ai, expected exp_s, found got_s, snippet snip })
+                                                return.(:error, "argument type mismatch")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    else => {
+                        CheckExpr(ctx, cargs[ai], :false, Cast!(0)[TypeId]).Must()
+                    }
+                }
+            }
+            if {
+                sig.is_variadic.Not().And(cargs.len != spars.len) => {
+                    snip = FormatExpr(ctx.*.arena, eid)
+                    Log(.{ error "wrong number of arguments", file entry.span.file, line entry.span.line, fn fn_name, expected spars.len, found cargs.len, snippet snip })
+                    return.(:error, "wrong number of arguments")
+                }
+            }
+            for heap::MutVecAsSlice(cl.overrides) using ov {
+                CheckExpr(ctx, ov.value, :false, Cast!(0)[TypeId]).Must()
+            }
+            if {
+                targs.len > 0 => {
+                    sub_ret = SubstType(ctx, sig.return_type, heap::MutVecAsSlice(tparams), heap::MutVecAsSlice(targs))
+                    res_ty = ResolveType(ctx, sub_ret).Must()
+                }
+                tparams.len > 0 => {
+                    sub_ret = SubstType(ctx, sig.return_type, heap::MutVecAsSlice(tparams), heap::MutVecAsSlice(inf_args))
+                    res_ty = ResolveType(ctx, sub_ret).Must()
+                }
+                else => res_ty = ResolveType(ctx, sig.return_type).Must()
+            }
+        }
+        :none => {
+            mut is_indirect = Cast!(:false)[Bool]
+            if {
+                fn_name.len == 0 => is_indirect = :true
+                else => {
+                    match LookupVar(ctx, fn_name) {
+                        TypeId => is_indirect = :true
+                        :none => :none
+                    }
+                }
+            }
+            if {
+                is_indirect => {
+                    raw_tgt_ty = CheckExpr(ctx, cl.target, :false, Cast!(0)[TypeId]).Must()
+                    tgt_ty = ResolveType(ctx, raw_tgt_ty).Must()
+                    match heap::MutVecAsSlice(ctx.*.arena.*.types)[tgt_ty] using ttm {
+                        (:fn_ty, FnType) => {
+                            ft_v = ttm.1
+                            ft_ps = heap::MutVecAsSlice(ft_v.params)
+                            repeat cargs.len using ai {
+                                if {
+                                    ai < ft_ps.len => CheckExpr(ctx, cargs[ai], :true, ft_ps[ai]).Must()
+                                    else => CheckExpr(ctx, cargs[ai], :false, Cast!(0)[TypeId]).Must()
+                                }
+                            }
+                            res_ty = ResolveType(ctx, ft_v.ret).Must()
+                        }
+                        else => {
+                            for cargs using ca {
+                                CheckExpr(ctx, ca, :false, Cast!(0)[TypeId]).Must()
+                            }
+                            res_ty = ctx.*.none_ty
+                        }
+                    }
+                }
+                else => {
+                    mut handled_field_call = Cast!(:false)[Bool]
+                    if {
+                        (fn_name.len > 0).And(cargs.len >= 1) => {
+                            recv_eid = cargs[0]
+                            raw_recv_ty = CheckExpr(ctx, recv_eid, :false, Cast!(0)[TypeId]).Must()
+                            recv_ty = ResolveType(ctx, raw_recv_ty).Must()
+                            match heap::MutVecAsSlice(ctx.*.arena.*.types)[recv_ty] using rtm {
+                                (:struct_ty, heap::MutVec[StructFieldType]) => {
+                                    for heap::MutVecAsSlice(rtm.1) using sf {
+                                        if {
+                                            text::Eq(sf.name, fn_name) => {
+                                                rft = ResolveType(ctx, sf.ty).Must()
+                                                match heap::MutVecAsSlice(ctx.*.arena.*.types)[rft] using ftm {
+                                                    (:fn_ty, FnType) => {
+                                                        ft_v = ftm.1
+                                                        ft_ps = heap::MutVecAsSlice(ft_v.params)
+                                                        mut rest_args = heap::EmptyMutVec()[ExprId]
+                                                        mut ri = Cast!(1)[usize]
+                                                        while ri < cargs.len {
+                                                            heap::VecPush(rest_args.&mut, cargs[ri]).Must()
+                                                            ri += 1
+                                                        }
+                                                        rargs_sl = heap::MutVecAsSlice(rest_args)
+                                                        repeat rargs_sl.len using ai {
+                                                            if {
+                                                                ai < ft_ps.len => CheckExpr(ctx, rargs_sl[ai], :true, ft_ps[ai]).Must()
+                                                                else => CheckExpr(ctx, rargs_sl[ai], :false, Cast!(0)[TypeId]).Must()
+                                                            }
+                                                        }
+                                                        new_tgt = AllocExpr(ctx.*.arena,.(:member_expr,.{ expr recv_eid, field fn_name }), entry.span)
+                                                        heap::VecPush(ctx.*.expr_types.&mut, rft).Must()
+                                                        esl = heap::VecAsMutSlice(ctx.*.arena.*.exprs)
+                                                        esl[eid] =.{
+                                                            node.(:call_expr,.{
+                                                                target new_tgt,
+                                                                type_args cl.type_args,
+                                                                args rest_args,
+                                                                overrides cl.overrides,
+                                                            }),
+                                                            span entry.span,
+                                                        }
+                                                        res_ty = ResolveType(ctx, ft_v.ret).Must()
+                                                        handled_field_call = :true
+                                                    }
+                                                    else => :none
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                else => :none
+                            }
+                        }
+                    }
+                    if {
+                        Not(handled_field_call) => {
+                            for cargs using ca {
+                                CheckExpr(ctx, ca, :false, Cast!(0)[TypeId]).Must()
+                            }
+                            res_ty = ctx.*.none_ty
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return res_ty
+}
+
+fun CheckMatchExpr (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, ctx SemaContext.&mut, mc MatchExpr, has_exp Bool, exp_ty TypeId) Result[TypeId, String] {
+    mut res_ty = ctx.*.none_ty
+    raw_target_ty = CheckExpr(ctx, mc.target, :false, Cast!(0)[TypeId]).Must()
+    target_ty = ResolveType(ctx, raw_target_ty).Must()
+    PushScope(ctx).Must()
+    if {
+        mc.binding.len > 0 => heap::VecPush(ctx.*.vars.&mut,.{ name mc.binding, ty target_ty, is_mut :false }).Must()
+    }
+    mut arm_ty = ctx.*.none_ty
+    if {
+        has_exp => arm_ty = ResolveType(ctx, exp_ty).Must()
+    }
+    mut matched_mask = heap::EmptyMutVec()[Bool]
+    match heap::MutVecAsSlice(ctx.*.arena.*.types)[target_ty] using tm {
+        (:union_ty, heap::MutVec[TypeId]) => {
+            repeat tm.1.len {
+                heap::VecPush(matched_mask.&mut, :false).Must()
+            }
+        }
+        else => :none
+    }
+    for heap::MutVecAsSlice(mc.arms) using arm {
+        PushScope(ctx).Must()
+        match arm.pattern using pm {
+            (:typed_bind, { name String, ty TypeId }) => {
+                bty = ResolveType(ctx, pm.1.ty).Must()
+                heap::VecPush(ctx.*.vars.&mut,.{ name pm.1.name, ty bty, is_mut :false }).Must()
+            }
+            (:type_pat, TypeId) => {
+                nty = ResolveType(ctx, pm.1).Must()
+                match heap::MutVecAsSlice(ctx.*.arena.*.types)[target_ty] using tm {
+                    (:union_ty, heap::MutVec[TypeId]) => {
+                        uvs = heap::MutVecAsSlice(tm.1)
+                        repeat uvs.len using ui {
+                            ruv = ResolveType(ctx, uvs[ui]).Must()
+                            if {
+                                TypesEqual(ctx.*.arena, ruv, nty) => heap::VecAsMutSlice(matched_mask)[ui] = :true
+                            }
+                        }
+                    }
+                    else => :none
+                }
+                if {
+                    mc.binding.len > 0 => heap::VecPush(ctx.*.vars.&mut,.{ name mc.binding, ty nty, is_mut :false }).Must()
+                }
+            }
+            (:sym_pat, String) => {
+                match heap::MutVecAsSlice(ctx.*.arena.*.types)[target_ty] using tm {
+                    (:union_ty, heap::MutVec[TypeId]) => {
+                        uvs = heap::MutVecAsSlice(tm.1)
+                        repeat uvs.len using ui {
+                            ruv = ResolveType(ctx, uvs[ui]).Must()
+                            match heap::MutVecAsSlice(ctx.*.arena.*.types)[ruv] using uvm {
+                                (:sym_ty, String) => {
+                                    if {
+                                        text::Eq(uvm.1, pm.1) => heap::VecAsMutSlice(matched_mask)[ui] = :true
+                                    }
+                                }
+                                else => :none
+                            }
+                        }
+                    }
+                    else => :none
+                }
+            }
+            :else_pat => {
+                if {
+                    mc.binding.len > 0 => {
+                        match heap::MutVecAsSlice(ctx.*.arena.*.types)[target_ty] using tm {
+                            (:union_ty, heap::MutVec[TypeId]) => {
+                                mut rem_tys = heap::EmptyMutVec()[TypeId]
+                                uvs = heap::MutVecAsSlice(tm.1)
+                                mm = heap::MutVecAsSlice(matched_mask)
+                                repeat uvs.len using ui {
+                                    if {
+                                        mm[ui].Not() => heap::VecPush(rem_tys.&mut, uvs[ui]).Must()
+                                    }
+                                }
+                                if {
+                                    rem_tys.len == 1 => {
+                                        rem_r = ResolveType(ctx, heap::MutVecAsSlice(rem_tys)[0]).Must()
+                                        heap::VecPush(ctx.*.vars.&mut,.{ name mc.binding, ty rem_r, is_mut :false }).Must()
+                                    }
+                                }
+                            }
+                            else => :none
+                        }
+                    }
+                }
+            }
+            (:tuple_pat, heap::MutVec[MatchPattern]) => {
+                mut pelems = heap::EmptyMutVec()[TypeId]
+                mut first_sym = ""
+                mut has_first_sym = Cast!(:false)[Bool]
+                for heap::MutVecAsSlice(pm.1) using sub_p {
+                    match sub_p using spm {
+                        (:sym_pat, String) => {
+                            if {
+                                Not(has_first_sym) => {
+                                    first_sym = spm.1
+                                    has_first_sym = :true
+                                }
+                            }
+                            sym_el = AllocType(ctx.*.arena,.(:sym_ty, spm.1))
+                            heap::VecPush(pelems.&mut, sym_el).Must()
+                        }
+                        (:type_pat, TypeId) => {
+                            st_r = ResolveType(ctx, spm.1).Must()
+                            heap::VecPush(pelems.&mut, st_r).Must()
+                        }
+                        else => heap::VecPush(pelems.&mut, ctx.*.none_ty).Must()
+                    }
+                }
+                mut tpat_ty = AllocType(ctx.*.arena,.(:tuple_ty, pelems))
+                match heap::MutVecAsSlice(ctx.*.arena.*.types)[target_ty] using tm {
+                    (:union_ty, heap::MutVec[TypeId]) => {
+                        uvs = heap::MutVecAsSlice(tm.1)
+                        repeat uvs.len using ui {
+                            ruv = ResolveType(ctx, uvs[ui]).Must()
+                            if {
+                                TypesEqual(ctx.*.arena, ruv, tpat_ty) => {
+                                    heap::VecAsMutSlice(matched_mask)[ui] = :true
+                                    tpat_ty = ruv
+                                }
+                                has_first_sym => {
+                                    match heap::MutVecAsSlice(ctx.*.arena.*.types)[ruv] using rvm {
+                                        (:tuple_ty, heap::MutVec[TypeId]) => {
+                                            rsl = heap::MutVecAsSlice(rvm.1)
+                                            if {
+                                                rsl.len > 0 => {
+                                                    match heap::MutVecAsSlice(ctx.*.arena.*.types)[rsl[0]] using r0m {
+                                                        (:sym_ty, String) => {
+                                                            if {
+                                                                text::Eq(r0m.1, first_sym) => {
+                                                                    heap::VecAsMutSlice(matched_mask)[ui] = :true
+                                                                    tpat_ty = ruv
+                                                                }
+                                                            }
+                                                        }
+                                                        else => :none
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        else => :none
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    else => :none
+                }
+                if {
+                    mc.binding.len > 0 => heap::VecPush(ctx.*.vars.&mut,.{ name mc.binding, ty tpat_ty, is_mut :false }).Must()
+                }
+            }
+            else => :none
+        }
+        bt = CheckExpr(ctx, arm.body, has_exp, exp_ty).Must()
+        if {
+            Not(has_exp).And(bt != ctx.*.never_ty) => arm_ty = bt
+        }
+        PopScope(ctx)
+    }
+    PopScope(ctx)
+    res_ty = arm_ty
+    return res_ty
+}
+
+fun CheckExpr (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, ctx SemaContext.&mut, eid ExprId, has_exp Bool, exp_ty TypeId) Result[TypeId, String] {
+    entry = heap::MutVecAsSlice(ctx.*.arena.*.exprs)[eid]
+    mut res_ty = ctx.*.none_ty
+
+    match entry.node using m {
+        (:int_expr, s64) => {
+            if {
+                has_exp => {
+                    re = ResolveType(ctx, exp_ty).Must()
+                    if {
+                        heap::MutVecAsSlice(ctx.*.arena.*.types)[re].IsIntType() => res_ty = re
+                        else => res_ty = ctx.*.s32_ty
+                    }
+                }
+                else => res_ty = ctx.*.s32_ty
+            }
+        }
+        (:str_expr, String) => res_ty = ctx.*.str_ty
+        (:sym_expr, String) => res_ty = AllocType(ctx.*.arena,.(:sym_ty, m.1))
+        :break_expr or :continue_expr => res_ty = ctx.*.never_ty
+        (:ident_expr, String) => {
+            iname = m.1
+            v = LookupVar(ctx, iname)
+            match v using vt {
+                TypeId => res_ty = vt
+                :none => {
+                    ct = LookupScoped(ctx.*.const_types, ctx.*.current_mod, heap::MutVecAsSlice(ctx.*.current_uses), iname)
+                    match ct using ctt {
+                        TypeId => res_ty = ctt
+                        :none => {
+                            fsig_opt = LookupScoped(ctx.*.fn_sigs, ctx.*.current_mod, heap::MutVecAsSlice(ctx.*.current_uses), iname)
+                            match fsig_opt using fsig {
+                                Signature => {
+                                    mut p_tys = heap::EmptyMutVec()[TypeId]
+                                    for heap::MutVecAsSlice(fsig.parameters) using par {
+                                        resolved_pty = ResolveType(ctx, par.ty).Must()
+                                        heap::VecPush(p_tys.&mut, resolved_pty).Must()
+                                    }
+                                    r_ty = ResolveType(ctx, fsig.return_type).Must()
+                                    res_ty = AllocType(ctx.*.arena,.(:fn_ty,.{ captured fsig.captured, params p_tys, ret r_ty, is_variadic fsig.is_variadic }))
+                                }
+                                :none => {
+                                    snippet = FormatExpr(ctx.*.arena, eid)
+                                    Log(.{ error "unknown identifier", file entry.span.file, line entry.span.line, ident m.1, snippet snippet })
+                                    return.(:error, "unknown identifier")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        (:return_expr, ExprId) => {
+            CheckExpr(ctx, m.1, :true, ctx.*.current_ret_ty).Must()
+            res_ty = ctx.*.never_ty
+        }
+        (:block_expr, heap::MutVec[ExprId]) => {
+            bexprs = heap::MutVecAsSlice(m.1)
+            PushScope(ctx).Must()
+            mut last_ty = ctx.*.none_ty
+            repeat bexprs.len using i {
+                is_last = (i + 1) == bexprs.len
+                if {
+                    is_last => last_ty = CheckExpr(ctx, bexprs[i], has_exp, exp_ty).Must()
+                    else => last_ty = CheckExpr(ctx, bexprs[i], :false, Cast!(0)[TypeId]).Must()
+                }
+            }
+            PopScope(ctx)
+            res_ty = last_ty
+        }
+        (:var_expr, VarExpr) => {
+            vr = m.1
+            mut vt = ctx.*.none_ty
+            if {
+                vr.has_val => vt = CheckExpr(ctx, vr.val, vr.has_ty, vr.ty).Must()
+                vr.has_ty => vt = ResolveType(ctx, vr.ty).Must()
+            }
+            heap::VecPush(ctx.*.vars.&mut,.{ name vr.name, ty vt, is_mut :true }).Must()
+            res_ty = ctx.*.none_ty
+        }
+        (:assign_expr, AssignExpr) => {
+            asg = m.1
+            tgt_node = heap::MutVecAsSlice(ctx.*.arena.*.exprs)[asg.target].node
+            mut is_fresh_let = Cast!(:false)[Bool]
+            mut fresh_name = ""
+            match tgt_node using tm {
+                (:ident_expr, String) => {
+                    iname = tm.1
+                    match LookupVar(ctx, iname) using existing_ty {
+                        :none => {
+                            is_fresh_let = :true
+                            fresh_name = iname
+                        }
+                        TypeId => {
+                            CheckExpr(ctx, asg.val, :true, existing_ty).Must()
+                            res_ty = ctx.*.none_ty
+                        }
+                    }
+                }
+                else => {
+                    lt = CheckExpr(ctx, asg.target, :false, Cast!(0)[TypeId]).Must()
+                    CheckExpr(ctx, asg.val, :true, lt).Must()
+                    res_ty = ctx.*.none_ty
+                }
+            }
+            if {
+                is_fresh_let => {
+                    vt = CheckExpr(ctx, asg.val, :false, Cast!(0)[TypeId]).Must()
+                    heap::VecPush(ctx.*.vars.&mut,.{ name fresh_name, ty vt, is_mut :false }).Must()
+                    res_ty = ctx.*.none_ty
+                }
+            }
+        }
+        (:bin_expr, BinExpr) => {
+            bn = m.1
+            lt = CheckExpr(ctx, bn.left, has_exp, exp_ty).Must()
+            CheckExpr(ctx, bn.right, :true, lt).Must()
+            res_ty = lt
+        }
+        (:cmp_expr, CmpExpr) => {
+            cm = m.1
+            lt = CheckExpr(ctx, cm.left, :false, Cast!(0)[TypeId]).Must()
+            CheckExpr(ctx, cm.right, :true, lt).Must()
+            res_ty = ctx.*.bool_ty
+        }
+        (:cast_call_expr, CastCallExpr) => {
+            cc = m.1
+            target_resolved = ResolveType(ctx, cc.target).Must()
+            src_ty = CheckExpr(ctx, cc.expr, :false, Cast!(0)[TypeId]).Must()
+            if {
+                TypesEqual(ctx.*.arena, src_ty, target_resolved) => {
+                    snippet = FormatExpr(ctx.*.arena, eid)
+                    ty_str = FormatType(ctx.*.arena, target_resolved)
+                    Log(.{ error "redundant Cast!", file entry.span.file, line entry.span.line, ty ty_str, snippet snippet })
+                    return.(:error, "redundant Cast!")
+                }
+            }
+            res_ty = target_resolved
+        }
+        (:call_expr, CallExpr) => res_ty = CheckCallExpr(ctx, m.1, eid, entry).Must()
+        (:if_expr, heap::MutVec[IfArm]) => {
+            arms = heap::MutVecAsSlice(m.1)
+            mut arm_ty = ctx.*.none_ty
+            mut has_else = Cast!(:false)[Bool]
+            mut saw_true = Cast!(:false)[Bool]
+            mut saw_false = Cast!(:false)[Bool]
+            mut saw_bool = Cast!(:false)[Bool]
+            for arms using arm {
+                match arm.cond using cm {
+                    (:expr_cond, ExprId) => {
+                        CheckExpr(ctx, cm.1, :true, ctx.*.bool_ty).Must()
+                    }
+                    :else_cond => has_else = :true
+                }
+                bt = CheckExpr(ctx, arm.body, has_exp, exp_ty).Must()
+                if {
+                    Not(has_exp).And(bt != ctx.*.never_ty) => {
+                        rbt = ResolveType(ctx, bt).Must()
+                        if {
+                            TypesEqual(ctx.*.arena, rbt, ctx.*.bool_ty) => saw_bool = :true
+                        }
+                        match heap::MutVecAsSlice(ctx.*.arena.*.types)[rbt] using btm {
+                            (:sym_ty, String) => {
+                                if {
+                                    text::Eq(btm.1, "true") => saw_true = :true
+                                    text::Eq(btm.1, "false") => saw_false = :true
+                                }
+                            }
+                            else => :none
+                        }
+                        arm_ty = bt
+                    }
+                }
+            }
+            if {
+                Not(has_else) => arm_ty = ctx.*.none_ty
+                has_exp => arm_ty = ResolveType(ctx, exp_ty).Must()
+                And(saw_true, saw_false) => arm_ty = ctx.*.bool_ty
+                And(saw_bool, Or(saw_true, saw_false)) => arm_ty = ctx.*.bool_ty
+            }
+            res_ty = arm_ty
+        }
+        (:while_expr, LoopExpr) => {
+            wh = m.1
+            CheckExpr(ctx, wh.cond_or_iter, :true, ctx.*.bool_ty).Must()
+            PushScope(ctx).Must()
+            if {
+                wh.has_binder => heap::VecPush(ctx.*.vars.&mut,.{ name wh.binder, ty ctx.*.bool_ty, is_mut :false }).Must()
+            }
+            CheckExpr(ctx, wh.body, :false, Cast!(0)[TypeId]).Must()
+            PopScope(ctx)
+            res_ty = ctx.*.none_ty
+        }
+        (:until_expr, LoopExpr) => {
+            un = m.1
+            CheckExpr(ctx, un.cond_or_iter, :true, ctx.*.bool_ty).Must()
+            PushScope(ctx).Must()
+            if {
+                un.has_binder => heap::VecPush(ctx.*.vars.&mut,.{ name un.binder, ty ctx.*.bool_ty, is_mut :false }).Must()
+            }
+            CheckExpr(ctx, un.body, :false, Cast!(0)[TypeId]).Must()
+            PopScope(ctx)
+            res_ty = ctx.*.none_ty
+        }
+        (:repeat_expr, LoopExpr) => {
+            rp = m.1
+            cnt_ty = CheckExpr(ctx, rp.cond_or_iter, :true, ctx.*.usize_ty).Must()
+            PushScope(ctx).Must()
+            if {
+                rp.has_binder => heap::VecPush(ctx.*.vars.&mut,.{ name rp.binder, ty cnt_ty, is_mut :false }).Must()
+            }
+            CheckExpr(ctx, rp.body, :false, Cast!(0)[TypeId]).Must()
+            PopScope(ctx)
+            res_ty = ctx.*.none_ty
+        }
+        (:for_expr, LoopExpr) => {
+            fr = m.1
+            it_ty = CheckExpr(ctx, fr.cond_or_iter, :false, Cast!(0)[TypeId]).Must()
+            mut elem_ty = ctx.*.usize_ty
+            match heap::MutVecAsSlice(ctx.*.arena.*.types)[it_ty] using im {
+                (:arr_ty, ArrType) => elem_ty = im.1.elem
+                (:struct_ty, heap::MutVec[StructFieldType]) => {
+                    for heap::MutVecAsSlice(im.1) using sf {
+                        if {
+                            text::Eq(sf.name, "ptr") => {
+                                match heap::MutVecAsSlice(ctx.*.arena.*.types)[sf.ty] using pm {
+                                    (:ptr_ty, PtrType) => elem_ty = pm.1.elem
+                                    else => :none
+                                }
+                            }
+                        }
+                    }
+                }
+                else => :none
+            }
+            PushScope(ctx).Must()
+            if {
+                fr.has_binder => heap::VecPush(ctx.*.vars.&mut,.{ name fr.binder, ty elem_ty, is_mut :false }).Must()
+            }
+            CheckExpr(ctx, fr.body, :false, Cast!(0)[TypeId]).Must()
+            PopScope(ctx)
+            res_ty = ctx.*.none_ty
+        }
+        (:match_expr, MatchExpr) => res_ty = CheckMatchExpr(ctx, m.1, has_exp, exp_ty).Must()
+        (:defer_expr, ExprId) => {
+            CheckExpr(ctx, m.1, :false, Cast!(0)[TypeId]).Must()
+            res_ty = ctx.*.none_ty
+        }
+        (:yield_expr, ExprId) => {
+            CheckExpr(ctx, m.1, :false, Cast!(0)[TypeId]).Must()
+            res_ty = ctx.*.none_ty
+        }
+        :break_expr or :continue_expr => res_ty = ctx.*.never_ty
+        (:tuple_expr, heap::MutVec[ExprId]) => {
+            mut tys = heap::EmptyMutVec()[TypeId]
+            for heap::MutVecAsSlice(m.1) using el {
+                elt = CheckExpr(ctx, el, :false, Cast!(0)[TypeId]).Must()
+                heap::VecPush(tys.&mut, elt).Must()
+            }
+            res_ty = AllocType(ctx.*.arena,.(:tuple_ty, tys))
+        }
+        (:array_expr, heap::MutVec[ExprId]) => {
+            els = heap::MutVecAsSlice(m.1)
+            mut elem_ty = ctx.*.s64_ty
+            for els using el {
+                elem_ty = CheckExpr(ctx, el, :false, Cast!(0)[TypeId]).Must()
+            }
+            res_ty = AllocType(ctx.*.arena,.(:arr_ty,.{ elem elem_ty, size els.len }))
+        }
+        (:struct_expr, heap::MutVec[StructFieldInit]) => {
+            mut exp_st_fields = heap::EmptyMutVec()[StructFieldType]
+            mut has_exp_st = Cast!(:false)[Bool]
+            if {
+                has_exp => {
+                    re = ResolveType(ctx, exp_ty).Must()
+                    match heap::MutVecAsSlice(ctx.*.arena.*.types)[re] using rem {
+                        (:struct_ty, heap::MutVec[StructFieldType]) => {
+                            exp_st_fields = rem.1
+                            has_exp_st = :true
+                        }
+                        else => :none
+                    }
+                }
+            }
+            mut fields = heap::EmptyMutVec()[StructFieldType]
+            for heap::MutVecAsSlice(m.1) using fi {
+                mut f_has_exp = Cast!(:false)[Bool]
+                mut f_exp_ty = Cast!(0)[TypeId]
+                if {
+                    And(has_exp_st, fi.has_name) => {
+                        for heap::MutVecAsSlice(exp_st_fields) using sf {
+                            if {
+                                text::Eq(sf.name, fi.name) => {
+                                    f_has_exp = :true
+                                    f_exp_ty = ResolveType(ctx, sf.ty).Must()
+                                    break
+                                }
+                            }
+                        }
+                    }
+                }
+                ft = CheckExpr(ctx, fi.value, f_has_exp, f_exp_ty).Must()
+                if {
+                    fi.has_name => heap::VecPush(fields.&mut,.{ name fi.name, ty ft }).Must()
+                }
+            }
+            if {
+                has_exp => res_ty = ResolveType(ctx, exp_ty).Must()
+                else => res_ty = AllocType(ctx.*.arena,.(:struct_ty, fields))
+            }
+        }
+        (:member_expr, MemberExpr) => {
+            me = m.1
+            raw_base = CheckExpr(ctx, me.expr, :false, Cast!(0)[TypeId]).Must()
+            base_ty = ResolveType(ctx, raw_base).Must()
+            mut found_ty = ctx.*.none_ty
+            match heap::MutVecAsSlice(ctx.*.arena.*.types)[base_ty] using bm {
+                (:struct_ty, heap::MutVec[StructFieldType]) => {
+                    for heap::MutVecAsSlice(bm.1) using sf {
+                        if {
+                            text::Eq(sf.name, me.field) => found_ty = ResolveType(ctx, sf.ty).Must()
+                        }
+                    }
+                }
+                (:tuple_ty, heap::MutVec[TypeId]) => {
+                    match text::ParseU64(me.field) using idx_opt {
+                        u64 => {
+                            tsl = heap::MutVecAsSlice(bm.1)
+                            if {
+                                Cast!(idx_opt)[usize] < tsl.len => found_ty = ResolveType(ctx, tsl[Cast!(idx_opt)[usize]]).Must()
+                            }
+                        }
+                        :none => :none
+                    }
+                }
+                else => :none
+            }
+            res_ty = found_ty
+        }
+        (:index_expr, IndexExpr) => {
+            ix = m.1
+            raw_base = CheckExpr(ctx, ix.expr, :false, Cast!(0)[TypeId]).Must()
+            base_ty = ResolveType(ctx, raw_base).Must()
+            CheckExpr(ctx, ix.idx, :true, ctx.*.usize_ty).Must()
+            mut elem_ty = ctx.*.u8_ty
+            match heap::MutVecAsSlice(ctx.*.arena.*.types)[base_ty] using bm {
+                (:arr_ty, ArrType) => elem_ty = ResolveType(ctx, bm.1.elem).Must()
+                (:struct_ty, heap::MutVec[StructFieldType]) => {
+                    for heap::MutVecAsSlice(bm.1) using sf {
+                        if {
+                            text::Eq(sf.name, "ptr") => {
+                                rft = ResolveType(ctx, sf.ty).Must()
+                                match heap::MutVecAsSlice(ctx.*.arena.*.types)[rft] using pm {
+                                    (:ptr_ty, PtrType) => elem_ty = ResolveType(ctx, pm.1.elem).Must()
+                                    else => :none
+                                }
+                            }
+                        }
+                    }
+                }
+                else => :none
+            }
+            res_ty = elem_ty
+        }
+        (:addr_expr, AddrExpr) => {
+            ad = m.1
+            et = CheckExpr(ctx, ad.expr, :false, Cast!(0)[TypeId]).Must()
+            res_ty = AllocType(ctx.*.arena,.(:ptr_ty,.{ elem et, is_mut ad.is_mut }))
+        }
+        (:deref_expr, ExprId) => {
+            raw_pt = CheckExpr(ctx, m.1, :false, Cast!(0)[TypeId]).Must()
+            pt = ResolveType(ctx, raw_pt).Must()
+            match heap::MutVecAsSlice(ctx.*.arena.*.types)[pt] using pm {
+                (:ptr_ty, PtrType) => res_ty = ResolveType(ctx, pm.1.elem).Must()
+                else => {
+                    snippet = FormatExpr(ctx.*.arena, eid)
+                    ty_str = FormatType(ctx.*.arena, pt)
+                    Log(.{ error "cannot dereference non-pointer", file entry.span.file, line entry.span.line, ty ty_str, snippet snippet })
+                    return.(:error, "cannot dereference non-pointer")
+                }
+            }
+        }
+        (:layout_of_expr, TypeId) => {
+            mut lfields = heap::EmptyMutVec()[StructFieldType]
+            heap::VecPush(lfields.&mut,.{ name "size", ty ctx.*.usize_ty }).Must()
+            heap::VecPush(lfields.&mut,.{ name "align", ty ctx.*.usize_ty }).Must()
+            res_ty = AllocType(ctx.*.arena,.(:struct_ty, lfields))
+        }
+        (:layout_of_val_expr, ExprId) => {
+            CheckExpr(ctx, m.1, :false, Cast!(0)[TypeId]).Must()
+            mut lfields = heap::EmptyMutVec()[StructFieldType]
+            heap::VecPush(lfields.&mut,.{ name "size", ty ctx.*.usize_ty }).Must()
+            heap::VecPush(lfields.&mut,.{ name "align", ty ctx.*.usize_ty }).Must()
+            res_ty = AllocType(ctx.*.arena,.(:struct_ty, lfields))
+        }
+        (:type_info_expr, TypeId) => {
+            match LookupScoped(ctx.*.type_env, "core", heap::MutVecAsSlice(ctx.*.current_uses), "TypeInfo") using ti_id {
+                TypeId => res_ty = ResolveType(ctx, ti_id).Must()
+                :none => res_ty = ctx.*.none_ty
+            }
+        }
+        (:type_info_val_expr, ExprId) => {
+            CheckExpr(ctx, m.1, :false, Cast!(0)[TypeId]).Must()
+            match LookupScoped(ctx.*.type_env, "core", heap::MutVecAsSlice(ctx.*.current_uses), "TypeInfo") using ti_id {
+                TypeId => res_ty = ResolveType(ctx, ti_id).Must()
+                :none => res_ty = ctx.*.none_ty
+            }
+        }
+        (:src_expr, SrcExpr) => {
+            u64_ty = AllocType(ctx.*.arena, :u64_ty)
+            mut sfields = heap::EmptyMutVec()[StructFieldType]
+            heap::VecPush(sfields.&mut,.{ name "line", ty u64_ty }).Must()
+            heap::VecPush(sfields.&mut,.{ name "file", ty ctx.*.str_ty }).Must()
+            res_ty = AllocType(ctx.*.arena,.(:struct_ty, sfields))
+        }
+        else => res_ty = ctx.*.none_ty
+    }
+
+    heap::VecAsMutSlice(ctx.*.expr_types)[eid] = res_ty
+    return res_ty
+}
+
+fun ModuleShortName (@heap heap::Heap.&, mod_name String) String {
+    match text::LastIndexOf(mod_name, "::") using idx_opt {
+        usize => return text::Drop(mod_name, idx_opt + 2)
+        :none => return mod_name
+    }
+}
+
+fun QualifyName (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, mod_name String, name String) String {
+    mut buf = text::EmptyMutDynamicString()
+    text::Push(buf.&mut, mod_name).Must()
+    text::Push(buf.&mut, "::").Must()
+    text::Push(buf.&mut, name).Must()
+    return text::MutAsString(buf)
+}
+
+fun LookupScoped[V] (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, m hash::HashMap[String, V], cur_mod String, uses Slice[UseDirective], name String) Option[V] {
+    mut q_cur_buf = text::EmptyMutDynamicString()
+    text::Push(q_cur_buf.&mut, cur_mod).Must()
+    text::Push(q_cur_buf.&mut, "::").Must()
+    text::Push(q_cur_buf.&mut, name).Must()
+    cur_res = hash::MapGet(m, text::MutAsString(q_cur_buf))
+    text::MutFree(q_cur_buf.&mut)
+    match cur_res using v {
+        V => return v
+        :none => :none
+    }
+    match hash::MapGet(m, name) using v {
+        V => return v
+        :none => :none
+    }
+    match text::IndexOf(name, "::") using sep_idx {
+        usize => {
+            prefix = text::Take(name, sep_idx)
+            rest = text::Drop(name, sep_idx + 2)
+            for uses using u {
+                psl = heap::MutVecAsSlice(u.path)
+                if {
+                    u.is_glob.Not().And(psl.len > 0) => {
+                        if {
+                            text::Eq(psl[psl.len - 1], prefix) => {
+                                mut full_p = text::EmptyMutDynamicString()
+                                repeat psl.len using i {
+                                    if { i > 0 => text::Push(full_p.&mut, "::").Must() }
+                                    text::Push(full_p.&mut, psl[i]).Must()
+                                }
+                                text::Push(full_p.&mut, "::").Must()
+                                text::Push(full_p.&mut, rest).Must()
+                                u_res = hash::MapGet(m, text::MutAsString(full_p))
+                                text::MutFree(full_p.&mut)
+                                match u_res using v {
+                                    V => return v
+                                    :none => :none
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        :none => :none
+    }
+    for uses using u {
+        if {
+            u.is_glob => {
+                mut mod_p = text::EmptyMutDynamicString()
+                psl = heap::MutVecAsSlice(u.path)
+                repeat psl.len using i {
+                    if { i > 0 => text::Push(mod_p.&mut, "::").Must() }
+                    text::Push(mod_p.&mut, psl[i]).Must()
+                }
+                text::Push(mod_p.&mut, "::").Must()
+                text::Push(mod_p.&mut, name).Must()
+                u_res = hash::MapGet(m, text::MutAsString(mod_p))
+                text::MutFree(mod_p.&mut)
+                match u_res using v {
+                    V => return v
+                    :none => :none
+                }
+            }
+            else => {
+                psl = heap::MutVecAsSlice(u.path)
+                if {
+                    psl.len > 0 => {
+                        if {
+                            text::Eq(psl[psl.len - 1], name) => {
+                                mut full_p = text::EmptyMutDynamicString()
+                                repeat psl.len using i {
+                                    if { i > 0 => text::Push(full_p.&mut, "::").Must() }
+                                    text::Push(full_p.&mut, psl[i]).Must()
+                                }
+                                u_res = hash::MapGet(m, text::MutAsString(full_p))
+                                text::MutFree(full_p.&mut)
+                                match u_res using v {
+                                    V => return v
+                                    :none => :none
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return :none
+}
+
+fun ValidateTypeExists (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, ctx SemaContext.&mut, ty TypeId, file_path String, decl_name String, line u64, depth usize) Result[:none, String] {
+    if {
+        depth >= 12 => return :none
+    }
+    rty = ResolveType(ctx, ty).Must()
+    node = heap::MutVecAsSlice(ctx.*.arena.*.types)[rty]
+    match node using m {
+        (:alias_ty, String) => {
+            aname = m.1
+            if {
+                text::Eq(aname, "String").Or(text::Eq(aname, "Bool")).Or(text::Eq(aname, "opaque")).Or(text::Eq(aname, "never")) => return :none
+            }
+            match LookupScoped(ctx.*.type_env, ctx.*.current_mod, heap::MutVecAsSlice(ctx.*.current_uses), aname) {
+                TypeId => return :none
+                :none => {
+                    snip = FormatType(ctx.*.arena, ty)
+                    Log(.{ error "unknown type", file file_path, line line, decl decl_name, missing aname, snippet snip })
+                    return.(:error, "unknown type")
+                }
+            }
+        }
+        (:ptr_ty, PtrType) => return ValidateTypeExists(ctx, m.1.elem, file_path, decl_name, line, depth + 1)
+        (:arr_ty, ArrType) => return ValidateTypeExists(ctx, m.1.elem, file_path, decl_name, line, depth + 1)
+        (:struct_ty, heap::MutVec[StructFieldType]) => {
+            for heap::MutVecAsSlice(m.1) using sf {
+                match ValidateTypeExists(ctx, sf.ty, file_path, decl_name, line, depth + 1) using r {
+                    :none => :none
+                    Error[String] => return r
+                }
+            }
+        }
+        (:tuple_ty, heap::MutVec[TypeId]) => {
+            for heap::MutVecAsSlice(m.1) using el {
+                match ValidateTypeExists(ctx, el, file_path, decl_name, line, depth + 1) using r {
+                    :none => :none
+                    Error[String] => return r
+                }
+            }
+        }
+        (:union_ty, heap::MutVec[TypeId]) => {
+            for heap::MutVecAsSlice(m.1) using v {
+                match ValidateTypeExists(ctx, v, file_path, decl_name, line, depth + 1) using r {
+                    :none => :none
+                    Error[String] => return r
+                }
+            }
+        }
+        else => :none
+    }
+    return :none
+}
+
+fun CheckFiles (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, arena AstArena.&mut, files heap::MutVec[ParsedFile]) Result[SemaContext, String] {
+    mut ctx = InitContext(arena).Must()
+    files_sl = heap::MutVecAsSlice(files)
+    mut mod_uses = hash::EmptyMap()[String, heap::MutVec[UseDirective]]
+
+    # 1. Register type aliases, extern functions, function signatures, and module uses
+    for files_sl using f {
+        mname = if {
+            f.has_module_name => f.module_name
+            else => "main"
+        }
+        mut uvec = heap::EmptyMutVec()[UseDirective]
+        match hash::MapGet(mod_uses, mname) using uv {
+            heap::MutVec[UseDirective] => uvec = uv
+            :none => :none
+        }
+        for heap::MutVecAsSlice(f.uses) using u {
+            heap::VecPush(uvec.&mut, u).Must()
+        }
+        hash::MapInsert(mod_uses.&mut, mname, uvec).Must()
+
+        for heap::MutVecAsSlice(f.type_aliases) using ta {
+            qta = QualifyName(mname, ta.name)
+            hash::MapInsert(ctx.type_env.&mut, qta, ta.target).Must()
+            hash::MapInsert(ctx.type_aliases.&mut, qta, ta).Must()
+        }
+    }
+
+    # 1a-reexport. Propagate non-glob use re-exports for types
+    for files_sl using f {
+        mname = if {
+            f.has_module_name => f.module_name
+            else => "main"
+        }
+        for heap::MutVecAsSlice(f.uses) using u {
+            psl = heap::MutVecAsSlice(u.path)
+            if {
+                u.is_glob.Not().And(psl.len >= 2) => {
+                    mut full_p = text::EmptyMutDynamicString()
+                    repeat psl.len using i {
+                        if { i > 0 => text::Push(full_p.&mut, "::").Must() }
+                        text::Push(full_p.&mut, psl[i]).Must()
+                    }
+                    full_ps = text::MutAsString(full_p)
+                    alias_q = QualifyName(mname, psl[psl.len - 1])
+                    match hash::MapGet(ctx.type_env, full_ps) using tv {
+                        TypeId => hash::MapInsert(ctx.type_env.&mut, alias_q, tv).Must()
+                        :none => :none
+                    }
+                    match hash::MapGet(ctx.type_aliases, full_ps) using tav {
+                        TypeAlias => hash::MapInsert(ctx.type_aliases.&mut, alias_q, tav).Must()
+                        :none => :none
+                    }
+                    text::MutFree(full_p.&mut)
+                }
+            }
+        }
+    }
+
+    # 1b. Resolve type aliases across modules (two passes so cross-module aliases see expanded bodies)
+    repeat 2 {
+        for files_sl using f {
+            mname = if {
+                f.has_module_name => f.module_name
+                else => "main"
+            }
+            if {
+                text::Eq(ctx.current_mod, mname).Not() => ctx.resolve_cache = hash::EmptyMap()[usize, usize]
+            }
+            ctx.current_mod = mname
+            ctx.current_uses = match hash::MapGet(mod_uses, mname) using uv {
+                heap::MutVec[UseDirective] => uv
+                :none => heap::EmptyMutVec()[UseDirective]
+            }
+            for heap::MutVecAsSlice(f.type_aliases) using ta {
+                rtgt = ctx.&mut.ResolveType(ta.target).Must()
+                qta = QualifyName(mname, ta.name)
+                hash::MapInsert(ctx.type_env.&mut, qta, rtgt).Must()
+                hash::MapInsert(ctx.type_aliases.&mut, qta,.{ name ta.name, type_params ta.type_params, target rtgt, span ta.span, is_pub ta.is_pub }).Must()
+            }
+        }
+        ctx.resolve_cache = hash::EmptyMap()[usize, usize]
+    }
+
+    # 1b-reexport-types. Refresh re-exported type aliases with resolved targets
+    for files_sl using f {
+        mname = if {
+            f.has_module_name => f.module_name
+            else => "main"
+        }
+        for heap::MutVecAsSlice(f.uses) using u {
+            psl = heap::MutVecAsSlice(u.path)
+            if {
+                u.is_glob.Not().And(psl.len >= 2) => {
+                    mut full_p = text::EmptyMutDynamicString()
+                    repeat psl.len using i {
+                        if { i > 0 => text::Push(full_p.&mut, "::").Must() }
+                        text::Push(full_p.&mut, psl[i]).Must()
+                    }
+                    full_ps = text::MutAsString(full_p)
+                    alias_q = QualifyName(mname, psl[psl.len - 1])
+                    match hash::MapGet(ctx.type_env, full_ps) using tv {
+                        TypeId => hash::MapInsert(ctx.type_env.&mut, alias_q, tv).Must()
+                        :none => :none
+                    }
+                    match hash::MapGet(ctx.type_aliases, full_ps) using tav {
+                        TypeAlias => hash::MapInsert(ctx.type_aliases.&mut, alias_q, tav).Must()
+                        :none => :none
+                    }
+                    text::MutFree(full_p.&mut)
+                }
+            }
+        }
+    }
+
+    # 1b-sig. Resolve function signatures in their defining module scope
+    for files_sl using f {
+        mname = if {
+            f.has_module_name => f.module_name
+            else => "main"
+        }
+        if {
+            text::Eq(ctx.current_mod, mname).Not() => ctx.resolve_cache = hash::EmptyMap()[usize, usize]
+        }
+        ctx.current_mod = mname
+        ctx.current_uses = match hash::MapGet(mod_uses, mname) using uv {
+            heap::MutVec[UseDirective] => uv
+            :none => heap::EmptyMutVec()[UseDirective]
+        }
+        for heap::MutVecAsSlice(f.extern_fns) using ef {
+            mut rcaps = heap::EmptyMutVec()[Parameter]
+            for heap::MutVecAsSlice(ef.sig.captured) using cap {
+                rc_ty = ctx.&mut.ResolveType(cap.ty).Must()
+                heap::VecPush(rcaps.&mut,.{ name cap.name, ty rc_ty }).Must()
+            }
+            mut rpars = heap::EmptyMutVec()[Parameter]
+            for heap::MutVecAsSlice(ef.sig.parameters) using par {
+                rp_ty = ctx.&mut.ResolveType(par.ty).Must()
+                heap::VecPush(rpars.&mut,.{ name par.name, ty rp_ty }).Must()
+            }
+            rret = ctx.&mut.ResolveType(ef.sig.return_type).Must()
+            rsig =.{ captured rcaps, parameters rpars, return_type rret, is_variadic ef.sig.is_variadic }
+            hash::MapInsert(ctx.fn_sigs.&mut, QualifyName(mname, ef.name), rsig).Must()
+        }
+        for heap::MutVecAsSlice(f.definitions) using df {
+            if {
+                df.has_sig => {
+                    mut rcaps = heap::EmptyMutVec()[Parameter]
+                    for heap::MutVecAsSlice(df.sig.captured) using cap {
+                        rc_ty = ctx.&mut.ResolveType(cap.ty).Must()
+                        heap::VecPush(rcaps.&mut,.{ name cap.name, ty rc_ty }).Must()
+                    }
+                    mut rpars = heap::EmptyMutVec()[Parameter]
+                    for heap::MutVecAsSlice(df.sig.parameters) using par {
+                        rp_ty = ctx.&mut.ResolveType(par.ty).Must()
+                        heap::VecPush(rpars.&mut,.{ name par.name, ty rp_ty }).Must()
+                    }
+                    rret = ctx.&mut.ResolveType(df.sig.return_type).Must()
+                    rsig =.{ captured rcaps, parameters rpars, return_type rret, is_variadic df.sig.is_variadic }
+                    qdf = QualifyName(mname, df.name)
+                    hash::MapInsert(ctx.fn_sigs.&mut, qdf, rsig).Must()
+                    if {
+                        df.type_params.len > 0 => hash::MapInsert(ctx.fn_type_params.&mut, qdf, df.type_params).Must()
+                    }
+                }
+            }
+        }
+    }
+
+    # 1b-reexport. Propagate non-glob use re-exports for functions
+    for files_sl using f {
+        mname = if {
+            f.has_module_name => f.module_name
+            else => "main"
+        }
+        for heap::MutVecAsSlice(f.uses) using u {
+            psl = heap::MutVecAsSlice(u.path)
+            if {
+                u.is_glob.Not().And(psl.len >= 2) => {
+                    mut full_p = text::EmptyMutDynamicString()
+                    repeat psl.len using i {
+                        if { i > 0 => text::Push(full_p.&mut, "::").Must() }
+                        text::Push(full_p.&mut, psl[i]).Must()
+                    }
+                    full_ps = text::MutAsString(full_p)
+                    alias_q = QualifyName(mname, psl[psl.len - 1])
+                    match hash::MapGet(ctx.fn_sigs, full_ps) using sv {
+                        Signature => hash::MapInsert(ctx.fn_sigs.&mut, alias_q, sv).Must()
+                        :none => :none
+                    }
+                    match hash::MapGet(ctx.fn_type_params, full_ps) using tpv {
+                        heap::MutVec[String] => hash::MapInsert(ctx.fn_type_params.&mut, alias_q, tpv).Must()
+                        :none => :none
+                    }
+                    text::MutFree(full_p.&mut)
+                }
+            }
+        }
+    }
+
+    # 1c. Validate non-generic type aliases resolve cleanly
+    for files_sl using f {
+        mname = if {
+            f.has_module_name => f.module_name
+            else => "main"
+        }
+        if {
+            text::Eq(ctx.current_mod, mname).Not() => ctx.resolve_cache = hash::EmptyMap()[usize, usize]
+        }
+        ctx.current_mod = mname
+        ctx.current_uses = match hash::MapGet(mod_uses, mname) using uv {
+            heap::MutVec[UseDirective] => uv
+            :none => heap::EmptyMutVec()[UseDirective]
+        }
+        for heap::MutVecAsSlice(f.type_aliases) using ta {
+            if {
+                ta.type_params.len == 0 => {
+                    match ctx.&mut.ValidateTypeExists(ta.target, f.file_path, ta.name, ta.span.line, 0) using r {
+                        :none => :none
+                        Error[String] => return r
+                    }
+                }
+            }
+        }
+    }
+
+    # 2a. Type-check constants first
+    for files_sl using f {
+        mname = if {
+            f.has_module_name => f.module_name
+            else => "main"
+        }
+        if {
+            text::Eq(ctx.current_mod, mname).Not() => ctx.resolve_cache = hash::EmptyMap()[usize, usize]
+        }
+        ctx.current_mod = mname
+        ctx.current_uses = match hash::MapGet(mod_uses, mname) using uv {
+            heap::MutVec[UseDirective] => uv
+            :none => heap::EmptyMutVec()[UseDirective]
+        }
+        for heap::MutVecAsSlice(f.definitions) using df {
+            if {
+                df.has_sig.Not() => {
+                    ct = ctx.&mut.CheckExpr(df.value, df.has_const_ty, df.const_ty).Must()
+                    hash::MapInsert(ctx.const_types.&mut, QualifyName(mname, df.name), ct).Must()
+                }
+            }
+        }
+    }
+
+    # 2b. Type-check functions
+    for files_sl using f {
+        mname = if {
+            f.has_module_name => f.module_name
+            else => "main"
+        }
+        if {
+            text::Eq(ctx.current_mod, mname).Not() => ctx.resolve_cache = hash::EmptyMap()[usize, usize]
+        }
+        ctx.current_mod = mname
+        ctx.current_uses = match hash::MapGet(mod_uses, mname) using uv {
+            heap::MutVec[UseDirective] => uv
+            :none => heap::EmptyMutVec()[UseDirective]
+        }
+        for heap::MutVecAsSlice(f.definitions) using df {
+            if {
+                df.has_sig => {
+                    ctx.&mut.PushScope().Must()
+                    ctx.current_ret_ty = ctx.&mut.ResolveType(df.sig.return_type).Must()
+                    for heap::MutVecAsSlice(df.sig.captured) using cap {
+                        ct = ctx.&mut.ResolveType(cap.ty).Must()
+                        mut cname = text::EmptyMutDynamicString()
+                        text::Push(cname.&mut, "@").Must()
+                        text::Push(cname.&mut, cap.name).Must()
+                        heap::VecPush(ctx.vars.&mut,.{ name text::MutAsString(cname), ty ct, is_mut :false }).Must()
+                    }
+                    for heap::MutVecAsSlice(df.sig.parameters) using par {
+                        pt = ctx.&mut.ResolveType(par.ty).Must()
+                        heap::VecPush(ctx.vars.&mut,.{ name par.name, ty pt, is_mut :false }).Must()
+                    }
+                    match heap::MutVecAsSlice(ctx.arena.*.exprs)[df.value].node using fm {
+                        (:fn_expr, FnExpr) => {
+                            ctx.&mut.CheckExpr(fm.1.body, :true, ctx.current_ret_ty).Must()
+                        }
+                        else => :none
+                    }
+                    ctx.&mut.PopScope()
+                }
+            }
+        }
+    }
+
+    return ctx
+}

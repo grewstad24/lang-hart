@@ -1,0 +1,299 @@
+mod compiler
+
+pub {
+    FormatType
+    FormatExpr
+}
+
+fun FormatTypeInto (@heap heap::Heap.&, @logger Logger, @fs fs::Fs.&, @src SourceLocation, arena AstArena.&, ty TypeId, buf MutDynamicString.&mut, depth usize) :none {
+    if {
+        depth >= 8 => {
+            text::Push(buf, "...").Discard()
+            return :none
+        }
+        ty >= arena.*.types.len => {
+            text::Push(buf, "<invalid_type>").Discard()
+            return :none
+        }
+    }
+    node = heap::MutVecAsSlice(arena.*.types)[ty]
+    match node using m {
+        :opaque_ty => text::Push(buf, "opaque").Discard()
+        :never_ty => text::Push(buf, "never").Discard()
+        :s8_ty => text::Push(buf, "s8").Discard()
+        :s16_ty => text::Push(buf, "s16").Discard()
+        :s32_ty => text::Push(buf, "s32").Discard()
+        :s64_ty => text::Push(buf, "s64").Discard()
+        :u8_ty => text::Push(buf, "u8").Discard()
+        :u16_ty => text::Push(buf, "u16").Discard()
+        :u32_ty => text::Push(buf, "u32").Discard()
+        :u64_ty => text::Push(buf, "u64").Discard()
+        :usize_ty => text::Push(buf, "usize").Discard()
+        :ssize_ty => text::Push(buf, "ssize").Discard()
+        :inferred_ty => text::Push(buf, "_").Discard()
+        :self_ty => text::Push(buf, "Self").Discard()
+        (:sym_ty, String) => {
+            text::Push(buf, ":").Discard()
+            text::Push(buf, m.1).Discard()
+        }
+        (:alias_ty, String) => text::Push(buf, m.1).Discard()
+        (:generic_ty, GenericType) => {
+            gt = m.1
+            text::Push(buf, gt.name).Discard()
+            text::Push(buf, "[").Discard()
+            args = heap::MutVecAsSlice(gt.args)
+            repeat args.len using i {
+                if { i > 0 => text::Push(buf, ", ").Discard() }
+                FormatTypeInto(arena, args[i], buf, depth + 1)
+            }
+            text::Push(buf, "]").Discard()
+        }
+        (:ptr_ty, PtrType) => {
+            pt = m.1
+            FormatTypeInto(arena, pt.elem, buf, depth + 1)
+            if {
+                pt.is_mut => text::Push(buf, ".&mut").Discard()
+                else => text::Push(buf, ".&").Discard()
+            }
+        }
+        (:arr_ty, ArrType) => {
+            at = m.1
+            text::Push(buf, "[").Discard()
+            FormatTypeInto(arena, at.elem, buf, depth + 1)
+            text::Push(buf, "; ").Discard()
+            text::PushU64(buf, Cast!(at.size)[u64]).Discard()
+            text::Push(buf, "]").Discard()
+        }
+        (:tuple_ty, heap::MutVec[TypeId]) => {
+            els = heap::MutVecAsSlice(m.1)
+            text::Push(buf, "(").Discard()
+            repeat els.len using i {
+                if { i > 0 => text::Push(buf, ", ").Discard() }
+                FormatTypeInto(arena, els[i], buf, depth + 1)
+            }
+            text::Push(buf, ")").Discard()
+        }
+        (:struct_ty, heap::MutVec[StructFieldType]) => {
+            sfs = heap::MutVecAsSlice(m.1)
+            text::Push(buf, "{ ").Discard()
+            repeat sfs.len using i {
+                if { i > 0 => text::Push(buf, ", ").Discard() }
+                text::Push(buf, sfs[i].name).Discard()
+                text::Push(buf, " ").Discard()
+                FormatTypeInto(arena, sfs[i].ty, buf, depth + 1)
+            }
+            text::Push(buf, " }").Discard()
+        }
+        (:union_ty, heap::MutVec[TypeId]) => {
+            vs = heap::MutVecAsSlice(m.1)
+            repeat vs.len using i {
+                if { i > 0 => text::Push(buf, " or ").Discard() }
+                FormatTypeInto(arena, vs[i], buf, depth + 1)
+            }
+        }
+        (:fn_ty, FnType) => {
+            ft = m.1
+            text::Push(buf, "fun (").Discard()
+            ps = heap::MutVecAsSlice(ft.params)
+            repeat ps.len using i {
+                if { i > 0 => text::Push(buf, ", ").Discard() }
+                FormatTypeInto(arena, ps[i], buf, depth + 1)
+            }
+            text::Push(buf, ") ").Discard()
+            FormatTypeInto(arena, ft.ret, buf, depth + 1)
+        }
+    }
+    return :none
+}
+
+fun FormatType (@heap heap::Heap.&, @logger Logger, @fs fs::Fs.&, @src SourceLocation, arena AstArena.&, ty TypeId) String {
+    mut buf = text::EmptyMutDynamicString()
+    FormatTypeInto(arena, ty, buf.&mut, 0)
+    return text::MutAsString(buf)
+}
+
+fun FormatExprInto (@heap heap::Heap.&, @logger Logger, @fs fs::Fs.&, @src SourceLocation, arena AstArena.&, eid ExprId, buf MutDynamicString.&mut, depth usize) :none {
+    if {
+        depth >= 8 => {
+            text::Push(buf, "...").Discard()
+            return :none
+        }
+        eid >= arena.*.exprs.len => {
+            text::Push(buf, "<invalid_expr>").Discard()
+            return :none
+        }
+    }
+    node = heap::MutVecAsSlice(arena.*.exprs)[eid].node
+    match node using m {
+        :break_expr => text::Push(buf, "break").Discard()
+        :continue_expr => text::Push(buf, "continue").Discard()
+        (:int_expr, s64) => text::PushS64(buf, m.1).Discard()
+        (:str_expr, String) => {
+            text::Push(buf, "\"").Discard()
+            text::Push(buf, m.1).Discard()
+            text::Push(buf, "\"").Discard()
+        }
+        (:sym_expr, String) => {
+            text::Push(buf, ":").Discard()
+            text::Push(buf, m.1).Discard()
+        }
+        (:ident_expr, String) => text::Push(buf, m.1).Discard()
+        (:member_expr, MemberExpr) => {
+            FormatExprInto(arena, m.1.expr, buf, depth + 1)
+            text::Push(buf, ".").Discard()
+            text::Push(buf, m.1.field).Discard()
+        }
+        (:index_expr, IndexExpr) => {
+            FormatExprInto(arena, m.1.expr, buf, depth + 1)
+            text::Push(buf, "[").Discard()
+            FormatExprInto(arena, m.1.idx, buf, depth + 1)
+            text::Push(buf, "]").Discard()
+        }
+        (:addr_expr, AddrExpr) => {
+            FormatExprInto(arena, m.1.expr, buf, depth + 1)
+            if {
+                m.1.is_mut => text::Push(buf, ".&mut").Discard()
+                else => text::Push(buf, ".&").Discard()
+            }
+        }
+        (:deref_expr, ExprId) => {
+            FormatExprInto(arena, m.1, buf, depth + 1)
+            text::Push(buf, ".*").Discard()
+        }
+        (:cast_call_expr, CastCallExpr) => {
+            text::Push(buf, "Cast!(").Discard()
+            FormatExprInto(arena, m.1.expr, buf, depth + 1)
+            text::Push(buf, ")[").Discard()
+            FormatTypeInto(arena, m.1.target, buf, depth + 1)
+            text::Push(buf, "]").Discard()
+        }
+        (:call_expr, CallExpr) => {
+            FormatExprInto(arena, m.1.target, buf, depth + 1)
+            text::Push(buf, "(").Discard()
+            args = heap::MutVecAsSlice(m.1.args)
+            repeat args.len using i {
+                if { i > 0 => text::Push(buf, ", ").Discard() }
+                FormatExprInto(arena, args[i], buf, depth + 1)
+            }
+            text::Push(buf, ")").Discard()
+        }
+        (:bin_expr, BinExpr) => {
+            FormatExprInto(arena, m.1.left, buf, depth + 1)
+            match m.1.op {
+                :add => text::Push(buf, " + ").Discard()
+                :sub => text::Push(buf, " - ").Discard()
+                :mul => text::Push(buf, " * ").Discard()
+                :div => text::Push(buf, " / ").Discard()
+                :mod => text::Push(buf, " % ").Discard()
+            }
+            FormatExprInto(arena, m.1.right, buf, depth + 1)
+        }
+        (:cmp_expr, CmpExpr) => {
+            FormatExprInto(arena, m.1.left, buf, depth + 1)
+            match m.1.op {
+                :eq => text::Push(buf, " == ").Discard()
+                :ne => text::Push(buf, " != ").Discard()
+                :lt => text::Push(buf, " < ").Discard()
+                :le => text::Push(buf, " <= ").Discard()
+                :gt => text::Push(buf, " > ").Discard()
+                :ge => text::Push(buf, " >= ").Discard()
+            }
+            FormatExprInto(arena, m.1.right, buf, depth + 1)
+        }
+        (:tuple_expr, heap::MutVec[ExprId]) => {
+            els = heap::MutVecAsSlice(m.1)
+            text::Push(buf, ".(").Discard()
+            repeat els.len using i {
+                if { i > 0 => text::Push(buf, ", ").Discard() }
+                FormatExprInto(arena, els[i], buf, depth + 1)
+            }
+            text::Push(buf, ")").Discard()
+        }
+        (:struct_expr, heap::MutVec[StructFieldInit]) => {
+            fs = heap::MutVecAsSlice(m.1)
+            text::Push(buf, ".{ ").Discard()
+            repeat fs.len using i {
+                if { i > 0 => text::Push(buf, ", ").Discard() }
+                if {
+                    fs[i].has_name => {
+                        text::Push(buf, fs[i].name).Discard()
+                        text::Push(buf, " ").Discard()
+                    }
+                }
+                FormatExprInto(arena, fs[i].value, buf, depth + 1)
+            }
+            text::Push(buf, " }").Discard()
+        }
+        (:array_expr, heap::MutVec[ExprId]) => {
+            els = heap::MutVecAsSlice(m.1)
+            text::Push(buf, "[").Discard()
+            repeat els.len using i {
+                if { i > 0 => text::Push(buf, ", ").Discard() }
+                FormatExprInto(arena, els[i], buf, depth + 1)
+            }
+            text::Push(buf, "]").Discard()
+        }
+        (:return_expr, ExprId) => {
+            text::Push(buf, "return ").Discard()
+            FormatExprInto(arena, m.1, buf, depth + 1)
+        }
+        (:yield_expr, ExprId) => {
+            text::Push(buf, "yield ").Discard()
+            FormatExprInto(arena, m.1, buf, depth + 1)
+        }
+        (:defer_expr, ExprId) => {
+            text::Push(buf, "defer ").Discard()
+            FormatExprInto(arena, m.1, buf, depth + 1)
+        }
+        (:var_expr, VarExpr) => {
+            text::Push(buf, "mut ").Discard()
+            text::Push(buf, m.1.name).Discard()
+            if {
+                m.1.has_val => {
+                    text::Push(buf, " = ").Discard()
+                    FormatExprInto(arena, m.1.val, buf, depth + 1)
+                }
+            }
+        }
+        (:assign_expr, AssignExpr) => {
+            FormatExprInto(arena, m.1.target, buf, depth + 1)
+            text::Push(buf, " = ").Discard()
+            FormatExprInto(arena, m.1.val, buf, depth + 1)
+        }
+        (:if_expr, heap::MutVec[IfArm]) => text::Push(buf, "if { ... }").Discard()
+        (:match_expr, MatchExpr) => {
+            text::Push(buf, "match ").Discard()
+            FormatExprInto(arena, m.1.target, buf, depth + 1)
+            text::Push(buf, " { ... }").Discard()
+        }
+        (:block_expr, heap::MutVec[ExprId]) => text::Push(buf, "{ ... }").Discard()
+        (:layout_of_expr, TypeId) => {
+            text::Push(buf, "LayoutOf!()[").Discard()
+            FormatTypeInto(arena, m.1, buf, depth + 1)
+            text::Push(buf, "]").Discard()
+        }
+        (:layout_of_val_expr, ExprId) => {
+            text::Push(buf, "LayoutOf!(").Discard()
+            FormatExprInto(arena, m.1, buf, depth + 1)
+            text::Push(buf, ")").Discard()
+        }
+        (:type_info_expr, TypeId) => {
+            text::Push(buf, "TypeInfo!()[").Discard()
+            FormatTypeInto(arena, m.1, buf, depth + 1)
+            text::Push(buf, "]").Discard()
+        }
+        (:type_info_val_expr, ExprId) => {
+            text::Push(buf, "TypeInfo!(").Discard()
+            FormatExprInto(arena, m.1, buf, depth + 1)
+            text::Push(buf, ")").Discard()
+        }
+        else => text::Push(buf, "<expr>").Discard()
+    }
+    return :none
+}
+
+fun FormatExpr (@heap heap::Heap.&, @logger Logger, @fs fs::Fs.&, @src SourceLocation, arena AstArena.&, eid ExprId) String {
+    mut buf = text::EmptyMutDynamicString()
+    FormatExprInto(arena, eid, buf.&mut, 0)
+    return text::MutAsString(buf)
+}

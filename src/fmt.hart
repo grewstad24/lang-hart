@@ -1,0 +1,432 @@
+mod compiler
+
+pub {
+    FormatHartSource
+    FormatHartFile
+    FormatHartPath
+}
+
+type FmtTokKind
+:ident
+or :number
+or :string
+or :symbol
+or :op
+or :punct
+or :comment
+or :newline
+
+type FmtTok {
+    kind FmtTokKind
+    text String
+}
+
+fun SliceSub (s String, start usize, end usize) String {
+    if {
+        end <= start => return ""
+    }
+    return.{
+        ptr (Cast!(s.ptr)[usize] + start).Cast!()[u8.&]
+        len end - start
+    }
+}
+
+fun IsFmtAlpha (b u8) Bool {
+    return (b >= 65).And(b <= 90).Or((b >= 97).And(b <= 122)).Or(b == 95)
+}
+
+fun IsFmtDigit (b u8) Bool {
+    return (b >= 48).And(b <= 57)
+}
+
+fun IsFmtAlnum (b u8) Bool {
+    return IsFmtAlpha(b).Or(IsFmtDigit(b))
+}
+
+fun IsFmtHex (b u8) Bool {
+    return IsFmtDigit(b).Or((b >= 65).And(b <= 70)).Or((b >= 97).And(b <= 102))
+}
+
+fun IsFmtKeywordForSpace (t String) Bool {
+    return text::Eq(t, "mod").Or(text::Eq(t, "use")).Or(text::Eq(t, "pub")).Or(text::Eq(t, "fun")).Or(text::Eq(t, "type")).Or(text::Eq(t, "const")).Or(text::Eq(t, "mut")).Or(text::Eq(t, "if")).Or(text::Eq(t, "else")).Or(text::Eq(t, "match")).Or(text::Eq(t, "using")).Or(text::Eq(t, "return")).Or(text::Eq(t, "yield")).Or(text::Eq(t, "defer")).Or(text::Eq(t, "repeat")).Or(text::Eq(t, "while")).Or(text::Eq(t, "until")).Or(text::Eq(t, "for")).Or(text::Eq(t, "or")).Or(text::Eq(t, "from"))
+}
+
+fun IsFmtBinOrAssignOp (t String) Bool {
+    return text::Eq(t, "+").Or(text::Eq(t, "-")).Or(text::Eq(t, "*")).Or(text::Eq(t, "/")).Or(text::Eq(t, "%")).Or(text::Eq(t, "==")).Or(text::Eq(t, "!=")).Or(text::Eq(t, "<")).Or(text::Eq(t, "<=")).Or(text::Eq(t, ">")).Or(text::Eq(t, ">=")).Or(text::Eq(t, "=")).Or(text::Eq(t, "+=")).Or(text::Eq(t, "-=")).Or(text::Eq(t, "*=")).Or(text::Eq(t, "/=")).Or(text::Eq(t, "%=")).Or(text::Eq(t, "=>"))
+}
+
+fun IsFmtUnaryPrev (t String) Bool {
+    return text::Eq(t, "(").Or(text::Eq(t, "[")).Or(text::Eq(t, "{")).Or(text::Eq(t, ",")).Or(text::Eq(t, "=>")).Or(text::Eq(t, "=")).Or(text::Eq(t, "==")).Or(text::Eq(t, "!=")).Or(text::Eq(t, "<")).Or(text::Eq(t, "<=")).Or(text::Eq(t, ">")).Or(text::Eq(t, ">=")).Or(text::Eq(t, "+")).Or(text::Eq(t, "-")).Or(text::Eq(t, "*")).Or(text::Eq(t, "/")).Or(text::Eq(t, "%")).Or(text::Eq(t, "return")).Or(text::Eq(t, "yield"))
+}
+
+fun FmtIsTokKind (k FmtTokKind, want FmtTokKind) Bool {
+    return match k {
+        :ident => match want { :ident => :true else => :false }
+        :number => match want { :number => :true else => :false }
+        :string => match want { :string => :true else => :false }
+        :symbol => match want { :symbol => :true else => :false }
+        :op => match want { :op => :true else => :false }
+        :punct => match want { :punct => :true else => :false }
+        :comment => match want { :comment => :true else => :false }
+        :newline => match want { :newline => :true else => :false }
+    }
+}
+
+fun TrimEndStr (s String) String {
+    mut end = s.len
+    while end > 0 {
+        b = s[end - 1]
+        if {
+            (b == 32).Or(b == 9).Or(b == 13) => end -= 1
+            else => break
+        }
+    }
+    return SliceSub(s, 0, end)
+}
+
+fun TokenizeForFmt (@heap heap::Heap.&, source String) Result[heap::MutVec[FmtTok], heap::HeapError] {
+    mut out = heap::EmptyMutVec()[FmtTok]
+    n = source.len
+    mut i = Cast!(0)[usize]
+    while i < n {
+        ch = source[i]
+        if {
+            ch == 13 => {
+                i += 1
+                continue
+            }
+            ch == 10 => {
+                heap::VecPush(out.&mut,.{ kind :newline, text "\n" }).Must()
+                i += 1
+                continue
+            }
+            (ch == 32).Or(ch == 9) => {
+                i += 1
+                continue
+            }
+            ch == 35 => {
+                start = i
+                while (i < n).And(source[i] != 10) {
+                    i += 1
+                }
+                ct = TrimEndStr(SliceSub(source, start, i))
+                heap::VecPush(out.&mut,.{ kind :comment, text ct }).Must()
+                continue
+            }
+            ch == 34 => {
+                start = i
+                i += 1
+                while i < n {
+                    if {
+                        (source[i] == 92).And((i + 1) < n) => {
+                            i += 2
+                            continue
+                        }
+                        source[i] == 34 => {
+                            i += 1
+                            break
+                        }
+                    }
+                    i += 1
+                }
+                heap::VecPush(out.&mut,.{ kind :string, text SliceSub(source, start, i) }).Must()
+                continue
+            }
+            ch == 58 => {
+                if {
+                    ((i + 1) < n).And(source[i + 1] == 58) => {
+                        heap::VecPush(out.&mut,.{ kind :op, text "::" }).Must()
+                        i += 2
+                        continue
+                    }
+                    ((i + 1) < n).And(IsFmtAlnum(source[i + 1])) => {
+                        start = i
+                        i += 1
+                        while (i < n).And(IsFmtAlnum(source[i])) {
+                            i += 1
+                        }
+                        heap::VecPush(out.&mut,.{ kind :symbol, text SliceSub(source, start, i) }).Must()
+                        continue
+                    }
+                }
+                heap::VecPush(out.&mut,.{ kind :punct, text ":" }).Must()
+                i += 1
+                continue
+            }
+            ch == 46 => {
+                if {
+                    ((i + 2) < n).And((source[i + 1] == 46).And(source[i + 2] == 46)) => {
+                        heap::VecPush(out.&mut,.{ kind :op, text "..." }).Must()
+                        i += 3
+                        continue
+                    }
+                    ((i + 1) < n).And(source[i + 1] == 38) => {
+                        if {
+                            ((i + 4) < n).And(source[i + 2] == 109).And(source[i + 3] == 117).And(source[i + 4] == 116) => {
+                                mut more = Cast!(:false)[Bool]
+                                if {
+                                    (i + 5) < n => more = IsFmtAlnum(source[i + 5])
+                                }
+                                if {
+                                    Not(more) => {
+                                        heap::VecPush(out.&mut,.{ kind :op, text ".&mut" }).Must()
+                                        i += 5
+                                        continue
+                                    }
+                                }
+                            }
+                        }
+                        heap::VecPush(out.&mut,.{ kind :op, text ".&" }).Must()
+                        i += 2
+                        continue
+                    }
+                    ((i + 1) < n).And(source[i + 1] == 42) => {
+                        heap::VecPush(out.&mut,.{ kind :op, text ".*" }).Must()
+                        i += 2
+                        continue
+                    }
+                }
+                heap::VecPush(out.&mut,.{ kind :punct, text "." }).Must()
+                i += 1
+                continue
+            }
+            IsFmtDigit(ch) => {
+                start = i
+                if {
+                    (ch == 48).And((i + 1) < n).And((source[i + 1] == 120).Or(source[i + 1] == 88)) => {
+                        i += 2
+                        while (i < n).And(IsFmtHex(source[i]).Or(source[i] == 95)) {
+                            i += 1
+                        }
+                    }
+                    (ch == 48).And((i + 1) < n).And((source[i + 1] == 98).Or(source[i + 1] == 66)) => {
+                        i += 2
+                        while (i < n).And((source[i] == 48).Or(source[i] == 49).Or(source[i] == 95)) {
+                            i += 1
+                        }
+                    }
+                    else => {
+                        while (i < n).And(IsFmtDigit(source[i]).Or(source[i] == 95)) {
+                            i += 1
+                        }
+                    }
+                }
+                heap::VecPush(out.&mut,.{ kind :number, text SliceSub(source, start, i) }).Must()
+                continue
+            }
+            IsFmtAlpha(ch) => {
+                start = i
+                i += 1
+                while (i < n).And(IsFmtAlnum(source[i])) {
+                    i += 1
+                }
+                if {
+                    ((i < n).And(source[i] == 33)) => i += 1
+                }
+                heap::VecPush(out.&mut,.{ kind :ident, text SliceSub(source, start, i) }).Must()
+                continue
+            }
+            (ch == 40).Or(ch == 41).Or(ch == 91).Or(ch == 93).Or(ch == 123).Or(ch == 125).Or(ch == 44) => {
+                heap::VecPush(out.&mut,.{ kind :punct, text SliceSub(source, i, i + 1) }).Must()
+                i += 1
+                continue
+            }
+        }
+        if {
+            (i + 1) < n => {
+                two = SliceSub(source, i, i + 2)
+                if {
+                    text::Eq(two, "==").Or(text::Eq(two, "!=")).Or(text::Eq(two, "<=")).Or(text::Eq(two, ">=")).Or(text::Eq(two, "+=")).Or(text::Eq(two, "-=")).Or(text::Eq(two, "*=")).Or(text::Eq(two, "/=")).Or(text::Eq(two, "%=")).Or(text::Eq(two, "=>")) => {
+                        heap::VecPush(out.&mut,.{ kind :op, text two }).Must()
+                        i += 2
+                        continue
+                    }
+                }
+            }
+        }
+        heap::VecPush(out.&mut,.{ kind :op, text SliceSub(source, i, i + 1) }).Must()
+        i += 1
+    }
+    return out
+}
+
+fun FmtNeedsSpace (prev FmtTok, curr FmtTok, has_pp Bool, pp FmtTok) Bool {
+    if {
+        FmtIsTokKind(prev.kind, :newline).Or(FmtIsTokKind(curr.kind, :newline)) => return :false
+        FmtIsTokKind(curr.kind, :comment) => return :true
+        text::Eq(prev.text, "@").Or(text::Eq(prev.text, "::")).Or(text::Eq(curr.text, "::")) => return :false
+        text::Eq(curr.text, ",").Or(text::Eq(curr.text, ")")).Or(text::Eq(curr.text, "]")) => return :false
+        text::Eq(prev.text, "(").Or(text::Eq(prev.text, "[")) => return :false
+        text::Eq(prev.text, ".").Or(text::Eq(curr.text, ".")).Or(text::Eq(curr.text, ".&")).Or(text::Eq(curr.text, ".&mut")).Or(text::Eq(curr.text, ".*")) => return :false
+    }
+    if {
+        text::Eq(prev.text, ".&").Or(text::Eq(prev.text, ".&mut")).Or(text::Eq(prev.text, ".*")) => {
+            return text::Eq(curr.text, "(").Or(text::Eq(curr.text, "[")).Or(text::Eq(curr.text, ",")).Or(text::Eq(curr.text, ")")).Or(text::Eq(curr.text, "]")).Not()
+        }
+    }
+    if {
+        text::Eq(curr.text, "(").And(FmtIsTokKind(prev.kind, :ident)).And(IsFmtKeywordForSpace(prev.text).Not()) => {
+            mut prev_is_fun = Cast!(:false)[Bool]
+            if {
+                has_pp => prev_is_fun = text::Eq(pp.text, "fun")
+            }
+            if {
+                Not(prev_is_fun) => return :false
+            }
+        }
+    }
+    if {
+        text::Eq(curr.text, "[").And(text::Eq(prev.text, ")").Or(FmtIsTokKind(prev.kind, :ident).And(IsFmtKeywordForSpace(prev.text).Not()))) => return :false
+    }
+    if {
+        text::Eq(prev.text, "-") => {
+            mut unary = Cast!(:true)[Bool]
+            if {
+                has_pp => unary = FmtIsTokKind(pp.kind, :newline).Or(IsFmtUnaryPrev(pp.text))
+            }
+            if {
+                unary => return :false
+            }
+        }
+    }
+    if {
+        text::Eq(curr.text, "{").And(text::Eq(prev.text, ".")) => return :false
+        IsFmtBinOrAssignOp(prev.text).Or(IsFmtBinOrAssignOp(curr.text)) => return :true
+        text::Eq(prev.text, ",").Or(text::Eq(prev.text, ":")) => return :true
+    }
+    return :true
+}
+
+fun FlushFmtLine (@heap heap::Heap.&, line_toks Slice[FmtTok], indent usize.&mut, out text::MutDynamicString.&mut, prev_blank Bool.&mut) Result[:none, heap::HeapError] {
+    if {
+        line_toks.len == 0 => {
+            if {
+                Not(prev_blank.*) => {
+                    text::Push(out, "\n").Must()
+                    prev_blank.* = :true
+                }
+            }
+            return :none
+        }
+    }
+    starts_close = text::Eq(line_toks[0].text, "}")
+    mut eff = indent.*
+    if {
+        starts_close.And(eff > 0) => eff -= 1
+    }
+    repeat eff {
+        text::Push(out, "    ").Must()
+    }
+    mut dummy =.{ kind Cast!(:newline)[FmtTokKind], text "" }
+    repeat line_toks.len using idx {
+        if {
+            idx > 0 => {
+                mut has_pp = Cast!(:false)[Bool]
+                mut pp = dummy
+                if {
+                    idx >= 2 => {
+                        has_pp = :true
+                        pp = line_toks[idx - 2]
+                    }
+                }
+                if {
+                    FmtNeedsSpace(line_toks[idx - 1], line_toks[idx], has_pp, pp) => text::Push(out, " ").Must()
+                }
+            }
+        }
+        text::Push(out, line_toks[idx].text).Must()
+    }
+    text::Push(out, "\n").Must()
+    prev_blank.* = :false
+
+    repeat line_toks.len using idx {
+        tk = line_toks[idx]
+        if {
+            FmtIsTokKind(tk.kind, :punct) => {
+                if {
+                    text::Eq(tk.text, "{") => indent.* += 1
+                    text::Eq(tk.text, "}").And(indent.* > 0) => indent.* -= 1
+                }
+            }
+        }
+    }
+    return :none
+}
+
+fun FormatHartSource (@heap heap::Heap.&, source String) Result[text::MutDynamicString, heap::HeapError] {
+    mut toks = TokenizeForFmt(source).Must()
+    defer heap::MutVecFree(toks.&mut)
+
+    mut out = text::EmptyMutDynamicString()
+    mut line_toks = heap::EmptyMutVec()[FmtTok]
+    defer heap::MutVecFree(line_toks.&mut)
+    mut indent = Cast!(0)[usize]
+    mut prev_blank = Cast!(:true)[Bool]
+
+    sl = heap::MutVecAsSlice(toks)
+    repeat sl.len using i {
+        tk = sl[i]
+        if {
+            FmtIsTokKind(tk.kind, :newline) => {
+                FlushFmtLine(heap::MutVecAsSlice(line_toks), indent.&mut, out.&mut, prev_blank.&mut).Must()
+                line_toks.len = 0
+            }
+            else => heap::VecPush(line_toks.&mut, tk).Must()
+        }
+    }
+    if {
+        line_toks.len > 0 => FlushFmtLine(heap::MutVecAsSlice(line_toks), indent.&mut, out.&mut, prev_blank.&mut).Must()
+    }
+    while (out.len >= 2).And((text::MutAsString(out)[out.len - 1] == 10).And(text::MutAsString(out)[out.len - 2] == 10)) {
+        out.len -= 1
+    }
+    return out
+}
+
+fun FormatHartFile (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, file_path String, check_only Bool) Result[Bool, String] {
+    src_res = fs::ReadFile(file_path)
+    mut src = match src_res using r {
+        text::DynamicString => r
+        Error[fs::FsError] => return.(:error, "failed to read file")
+    }
+    defer text::Free(src.&mut)
+    src_str = text::AsString(src)
+    mut formatted = FormatHartSource(src_str).Must()
+    defer text::MutFree(formatted.&mut)
+    fmt_str = text::MutAsString(formatted)
+    if {
+        text::Eq(src_str, fmt_str) => return :false
+    }
+    if {
+        check_only => {
+            Log(.(:fmt_diff, file_path))
+            return :true
+        }
+    }
+    match fs::WriteFile(file_path, fmt_str) {
+        :none => :none
+        Error[fs::FsError] => return.(:error, "failed to write formatted file")
+    }
+    Log(.(:formatted, file_path))
+    return :true
+}
+
+fun FormatHartPath (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, target String, check_only Bool) Result[Bool, String] {
+    if {
+        path::HasExtension(target, ".hart") => return FormatHartFile(target, check_only)
+    }
+    mut files = heap::EmptyMutVec()[String]
+    defer heap::MutVecFree(files.&mut)
+    match CollectHartFiles(target, files.&mut) using r {
+        :none => :none
+        Error[String] => return r
+    }
+    mut any_changed = Cast!(:false)[Bool]
+    for heap::MutVecAsSlice(files) using f {
+        changed = FormatHartFile(f, check_only).Must()
+        if {
+            changed => any_changed = :true
+        }
+    }
+    return any_changed
+}

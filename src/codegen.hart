@@ -1,0 +1,3164 @@
+mod compiler
+
+pub {
+    CodegenVar
+    CodegenState
+    InitTargets
+    ToLLVMType
+    MakeFnType
+    LookupCgVar
+    EmitExpr
+    CompileFilesToObject
+}
+
+type CodegenVar {
+    name String
+    alloca opaque.&mut
+    ty TypeId
+}
+
+type ConstInit {
+    gv opaque.&mut
+    val ExprId
+    mname String
+}
+
+type MonoItem {
+    key String
+    sig Signature
+    df Definition
+    mname String
+    targs heap::MutVec[TypeId]
+}
+
+type CodegenState {
+    llvm_ctx opaque.&mut
+    llvm_mod opaque.&mut
+    builder opaque.&mut
+    target_data opaque.&mut
+    sema SemaContext.&mut
+    arena AstArena.&mut
+    expr_types heap::MutVec[TypeId]
+    fn_map hash::HashMap[String, opaque.&mut]
+    fn_ty_map hash::HashMap[String, opaque.&mut]
+    fn_sigs hash::HashMap[String, Signature]
+    poly_defs hash::HashMap[String, Definition]
+    poly_mods hash::HashMap[String, String]
+    nonpoly_defs hash::HashMap[String, Definition]
+    nonpoly_mods hash::HashMap[String, String]
+    emit_queue heap::MutVec[String]
+    emitted_fns hash::HashMap[String, Bool]
+    mod_uses_map hash::HashMap[String, heap::MutVec[UseDirective]]
+    mono_queue heap::MutVec[MonoItem]
+    mono_tparams heap::MutVec[String]
+    mono_targs heap::MutVec[TypeId]
+    const_map hash::HashMap[String, opaque.&mut]
+    const_defs heap::MutVec[ConstInit]
+    vars heap::MutVec[CodegenVar]
+    scope_marks heap::MutVec[usize]
+    defer_exprs heap::MutVec[ExprId]
+    defer_marks heap::MutVec[usize]
+    current_fn opaque.&mut
+    current_ret_ty TypeId
+    loop_break_bb opaque.&mut
+    loop_cont_bb opaque.&mut
+    null_ptr opaque.&mut
+    str_ty_llvm opaque.&mut
+    llvm_ty_cache hash::HashMap[usize, opaque.&mut]
+    type_depth usize
+    ti_cache hash::HashMap[usize, opaque.&mut]
+    ti_depth usize
+}
+
+fun InitTargets () :none {
+    llvm::InitializeX86TargetInfo()
+    llvm::InitializeX86Target()
+    llvm::InitializeX86TargetMC()
+    llvm::InitializeX86AsmPrinter()
+    llvm::InitializeAArch64TargetInfo()
+    llvm::InitializeAArch64Target()
+    llvm::InitializeAArch64TargetMC()
+    llvm::InitializeAArch64AsmPrinter()
+    return :none
+}
+
+fun IsUnitSym (arena AstArena.&, ty TypeId) Bool {
+    match heap::MutVecAsSlice(arena.*.types)[ty] {
+        (:sym_ty, String) => return :true
+        else => return :false
+    }
+}
+
+fun IsUnitUnion (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, variants Slice[TypeId]) Bool {
+    for variants using v {
+        rv = ResolveType(@cg.*.sema, v).Must()
+        if {
+            IsUnitSym(@cg.*.arena, rv).Not() => return :false
+        }
+    }
+    return :true
+}
+
+fun SubstCgType (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, ty TypeId) TypeId {
+    if {
+        @cg.*.mono_tparams.len > 0 => return SubstType(@cg.*.sema, ty, heap::MutVecAsSlice(@cg.*.mono_tparams), heap::MutVecAsSlice(@cg.*.mono_targs))
+    }
+    return ty
+}
+
+fun IsVoidLike (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, ty TypeId) Bool {
+    sty = SubstCgType(ty)
+    rty = ResolveType(@cg.*.sema, sty).Must()
+    match heap::MutVecAsSlice(@cg.*.arena.*.types)[rty] using m {
+        :opaque_ty or :never_ty => return :true
+        (:sym_ty, String) => return text::Eq(m.1, "none")
+        else => return :false
+    }
+}
+
+fun ToLLVMType (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, ty TypeId) Result[opaque.&mut, String] {
+    if {
+        @cg.*.type_depth >= 24 => return llvm::Int64TypeInContext(@cg.*.llvm_ctx)
+    }
+    @cg.*.type_depth += 1
+
+    sty = SubstCgType(ty)
+    rty = ResolveType(@cg.*.sema, sty).Must()
+    match hash::MapGet(@cg.*.llvm_ty_cache, rty) using cached_t {
+        opaque.&mut => {
+            @cg.*.type_depth -= 1
+            return cached_t
+        }
+        :none => :none
+    }
+    built_t = ToLLVMTypeUncached(rty).Must()
+    @cg.*.type_depth -= 1
+    hash::MapInsert(@cg.*.llvm_ty_cache.&mut, rty, built_t).Must()
+    return built_t
+}
+
+fun ToLLVMTypeUncached (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, rty TypeId) Result[opaque.&mut, String] {
+    node = heap::MutVecAsSlice(@cg.*.arena.*.types)[rty]
+    match node using m {
+        :opaque_ty or :never_ty => return llvm::Int8TypeInContext(@cg.*.llvm_ctx)
+        :s8_ty or :u8_ty => return llvm::Int8TypeInContext(@cg.*.llvm_ctx)
+        :s16_ty or :u16_ty => return llvm::Int16TypeInContext(@cg.*.llvm_ctx)
+        :s32_ty or :u32_ty => return llvm::Int32TypeInContext(@cg.*.llvm_ctx)
+        :s64_ty or :u64_ty or :usize_ty or :ssize_ty => return llvm::Int64TypeInContext(@cg.*.llvm_ctx)
+        (:sym_ty, String) => return llvm::StructTypeInContext(@cg.*.llvm_ctx, Cast!(0)[opaque.&mut.&mut], 0, 0)
+        (:ptr_ty, PtrType) => return llvm::PointerTypeInContext(@cg.*.llvm_ctx, 0)
+        (:fn_ty, FnType) => return llvm::PointerTypeInContext(@cg.*.llvm_ctx, 0)
+        (:arr_ty, ArrType) => {
+            ar = m.1
+            et = ToLLVMType(ar.elem).Must()
+            return llvm::ArrayType2(et, Cast!(ar.size)[u64])
+        }
+        (:tuple_ty, heap::MutVec[TypeId]) => {
+            tps = heap::MutVecAsSlice(m.1)
+            mut elems = heap::EmptyMutVec()[opaque.&mut]
+            for tps using tp {
+                et = ToLLVMType(tp).Must()
+                heap::VecPush(elems.&mut, et).Must()
+            }
+            mut ptr = Cast!(0)[opaque.&mut.&mut]
+            if {
+                elems.len > 0 => ptr = heap::VecAsMutSlice(elems).ptr
+            }
+            return llvm::StructTypeInContext(@cg.*.llvm_ctx, ptr, Cast!(elems.len)[u32], 0)
+        }
+        (:struct_ty, heap::MutVec[StructFieldType]) => {
+            sts = heap::MutVecAsSlice(m.1)
+            mut elems = heap::EmptyMutVec()[opaque.&mut]
+            for sts using st {
+                ft = ToLLVMType(st.ty).Must()
+                heap::VecPush(elems.&mut, ft).Must()
+            }
+            mut ptr = Cast!(0)[opaque.&mut.&mut]
+            if {
+                elems.len > 0 => ptr = heap::VecAsMutSlice(elems).ptr
+            }
+            return llvm::StructTypeInContext(@cg.*.llvm_ctx, ptr, Cast!(elems.len)[u32], 0)
+        }
+        (:union_ty, heap::MutVec[TypeId]) => {
+            vars = heap::MutVecAsSlice(m.1)
+            if {
+                IsUnitUnion(vars) => return llvm::Int32TypeInContext(@cg.*.llvm_ctx)
+            }
+            mut max_sz = Cast!(0)[u64]
+            mut max_al = Cast!(1)[u64]
+            for vars using v {
+                if {
+                    IsVoidLike(v).Not() => {
+                        vt = ToLLVMType(v).Must()
+                        vsz = llvm::ABISizeOfType(@cg.*.target_data, vt)
+                        val = llvm::ABIAlignmentOfType(@cg.*.target_data, vt).Cast!()[u64]
+                        if {
+                            vsz > max_sz => max_sz = vsz
+                        }
+                        if {
+                            val > max_al => max_al = val
+                        }
+                    }
+                }
+            }
+            mut ufields = heap::EmptyMutVec()[opaque.&mut]
+            heap::VecPush(ufields.&mut, llvm::Int32TypeInContext(@cg.*.llvm_ctx)).Must()
+            if {
+                max_sz > 0 => {
+                    mut pay_elem_ty = llvm::Int8TypeInContext(@cg.*.llvm_ctx)
+                    mut pay_cnt = max_sz
+                    if {
+                        max_al >= 8 => {
+                            pay_elem_ty = llvm::Int64TypeInContext(@cg.*.llvm_ctx)
+                            pay_cnt = (max_sz + 7) / 8
+                        }
+                        max_al >= 4 => {
+                            pay_elem_ty = llvm::Int32TypeInContext(@cg.*.llvm_ctx)
+                            pay_cnt = (max_sz + 3) / 4
+                        }
+                        max_al >= 2 => {
+                            pay_elem_ty = llvm::Int16TypeInContext(@cg.*.llvm_ctx)
+                            pay_cnt = (max_sz + 1) / 2
+                        }
+                    }
+                    arr_ty = llvm::ArrayType2(pay_elem_ty, pay_cnt)
+                    heap::VecPush(ufields.&mut, arr_ty).Must()
+                }
+            }
+            return llvm::StructTypeInContext(@cg.*.llvm_ctx, heap::VecAsMutSlice(ufields).ptr, Cast!(ufields.len)[u32], 0)
+        }
+        else => return llvm::Int64TypeInContext(@cg.*.llvm_ctx)
+    }
+}
+
+fun MakeFnType (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, sig Signature) Result[opaque.&mut, String] {
+    mut p_tys = heap::EmptyMutVec()[opaque.&mut]
+    for heap::MutVecAsSlice(sig.captured) using cap {
+        ct = ToLLVMType(cap.ty).Must()
+        heap::VecPush(p_tys.&mut, ct).Must()
+    }
+    for heap::MutVecAsSlice(sig.parameters) using par {
+        pt = ToLLVMType(par.ty).Must()
+        heap::VecPush(p_tys.&mut, pt).Must()
+    }
+    mut ret_llvm = llvm::VoidTypeInContext(@cg.*.llvm_ctx)
+    if {
+        IsVoidLike(sig.return_type).Not() => ret_llvm = ToLLVMType(sig.return_type).Must()
+    }
+    mut ptr = Cast!(0)[opaque.&mut.&mut]
+    if {
+        p_tys.len > 0 => ptr = heap::VecAsMutSlice(p_tys).ptr
+    }
+    is_var_i = if { sig.is_variadic => 1 else => 0 }
+    return llvm::FunctionType(ret_llvm, ptr, Cast!(p_tys.len)[u32], is_var_i)
+}
+
+fun LookupCgVar (@cg CodegenState.&mut, name String) Option[CodegenVar] {
+    mut i = @cg.*.vars.len
+    sl = heap::MutVecAsSlice(@cg.*.vars)
+    while i > 0 {
+        i -= 1
+        if {
+            text::Eq(sl[i].name, name) => return sl[i]
+        }
+    }
+    return :none
+}
+
+fun IsTerminated (@cg CodegenState.&mut) Bool {
+    cur_bb = llvm::GetInsertBlock(@cg.*.builder)
+    if {
+        Cast!(cur_bb)[usize] == 0 => return :true
+    }
+    term = llvm::GetBasicBlockTerminator(cur_bb)
+    return Cast!(term)[usize] != 0
+}
+
+fun EntryAlloca (@cg CodegenState.&mut, ty opaque.&mut, name u8.&) opaque.&mut {
+    if {
+        Cast!(@cg.*.current_fn)[usize] == 0 => return llvm::BuildAlloca(@cg.*.builder, ty, name)
+    }
+    cur_bb = llvm::GetInsertBlock(@cg.*.builder)
+    entry_bb = llvm::GetEntryBasicBlock(@cg.*.current_fn)
+    if {
+        Cast!(entry_bb)[usize] == 0 => return llvm::BuildAlloca(@cg.*.builder, ty, name)
+    }
+    first_inst = llvm::GetFirstInstruction(entry_bb)
+    if {
+        Cast!(first_inst)[usize] != 0 => llvm::PositionBuilderBefore(@cg.*.builder, first_inst)
+        else => llvm::PositionBuilderAtEnd(@cg.*.builder, entry_bb)
+    }
+    alloca = llvm::BuildAlloca(@cg.*.builder, ty, name)
+    if {
+        Cast!(cur_bb)[usize] != 0 => llvm::PositionBuilderAtEnd(@cg.*.builder, cur_bb)
+    }
+    return alloca
+}
+
+fun EmitDefers (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, mark usize) :none {
+    mut i = @cg.*.defer_exprs.len
+    sl = heap::MutVecAsSlice(@cg.*.defer_exprs)
+    while i > mark {
+        i -= 1
+        if {
+            IsTerminated().Not() => EmitExpr(sl[i]).Must()
+        }
+    }
+    return :none
+}
+
+fun MakeStringVal (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, s String) Result[opaque.&mut, String] {
+    mut cs = cstr::ToCStr(s).Must()
+    defer text::MutFree(cs.&mut)
+    gptr = llvm::BuildGlobalStringPtr(@cg.*.builder, text::MutAsString(cs).ptr, "\0".ptr)
+    i64_ty = llvm::Int64TypeInContext(@cg.*.llvm_ctx)
+    len_val = llvm::ConstInt(i64_ty, Cast!(s.len)[u64], 0)
+    alloca = EntryAlloca(@cg.*.str_ty_llvm, "\0".ptr)
+    p0 = llvm::BuildStructGEP2(@cg.*.builder, @cg.*.str_ty_llvm, alloca, 0, "\0".ptr)
+    llvm::BuildStore(@cg.*.builder, gptr, p0)
+    p1 = llvm::BuildStructGEP2(@cg.*.builder, @cg.*.str_ty_llvm, alloca, 1, "\0".ptr)
+    llvm::BuildStore(@cg.*.builder, len_val, p1)
+    return llvm::BuildLoad2(@cg.*.builder, @cg.*.str_ty_llvm, alloca, "\0".ptr)
+}
+
+fun TypesEqualRes (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, a TypeId, b TypeId, depth usize) Bool {
+    if {
+        a == b => return :true
+        depth >= 6 => return :true
+    }
+    ra = ResolveType(@cg.*.sema, a).Must()
+    rb = ResolveType(@cg.*.sema, b).Must()
+    if {
+        ra == rb => return :true
+    }
+    na = heap::MutVecAsSlice(@cg.*.arena.*.types)[ra]
+    nb = heap::MutVecAsSlice(@cg.*.arena.*.types)[rb]
+    match na using ma {
+        (:ptr_ty, PtrType) => {
+            match nb using mb {
+                (:ptr_ty, PtrType) => {
+                    if { ma.1.is_mut != mb.1.is_mut => return :false }
+                    return TypesEqualRes(ma.1.elem, mb.1.elem, depth + 1)
+                }
+                else => return :false
+            }
+        }
+        (:struct_ty, heap::MutVec[StructFieldType]) => {
+            sa = heap::MutVecAsSlice(ma.1)
+            match nb using mb {
+                (:struct_ty, heap::MutVec[StructFieldType]) => {
+                    sb = heap::MutVecAsSlice(mb.1)
+                    if { sa.len != sb.len => return :false }
+                    repeat sa.len using i {
+                        if { text::Eq(sa[i].name, sb[i].name).Not() => return :false }
+                        if { TypesEqualRes(sa[i].ty, sb[i].ty, depth + 1).Not() => return :false }
+                    }
+                    return :true
+                }
+                else => return :false
+            }
+        }
+        (:tuple_ty, heap::MutVec[TypeId]) => {
+            ta = heap::MutVecAsSlice(ma.1)
+            match nb using mb {
+                (:tuple_ty, heap::MutVec[TypeId]) => {
+                    tb = heap::MutVecAsSlice(mb.1)
+                    if { ta.len != tb.len => return :false }
+                    repeat ta.len using i {
+                        if { TypesEqualRes(ta[i], tb[i], depth + 1).Not() => return :false }
+                    }
+                    return :true
+                }
+                else => return :false
+            }
+        }
+        (:union_ty, heap::MutVec[TypeId]) => {
+            ua = heap::MutVecAsSlice(ma.1)
+            match nb using mb {
+                (:union_ty, heap::MutVec[TypeId]) => {
+                    ub = heap::MutVecAsSlice(mb.1)
+                    if { ua.len != ub.len => return :false }
+                    repeat ua.len using i {
+                        if { TypesEqualRes(ua[i], ub[i], depth + 1).Not() => return :false }
+                    }
+                    return :true
+                }
+                else => return :false
+            }
+        }
+        else => return TypesEqual(@cg.*.arena, ra, rb)
+    }
+}
+
+fun UnionContainsVariant (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, union_ty TypeId, val_ty TypeId) Bool {
+    ru = ResolveType(@cg.*.sema, union_ty).Must()
+    rv = ResolveType(@cg.*.sema, val_ty).Must()
+    match heap::MutVecAsSlice(@cg.*.arena.*.types)[ru] using um {
+        (:union_ty, heap::MutVec[TypeId]) => {
+            for heap::MutVecAsSlice(um.1) using v {
+                vi = ResolveType(@cg.*.sema, v).Must()
+                if {
+                    TypesEqualRes(vi, rv, 0).Or(TupleMatchesVariant(vi, rv)) => return :true
+                }
+            }
+        }
+        else => :none
+    }
+    return :false
+}
+
+fun WidenUnion (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, val opaque.&mut, rs TypeId, rd TypeId) Result[opaque.&mut, String] {
+    s_llvm = ToLLVMType(rs).Must()
+    d_llvm = ToLLVMType(rd).Must()
+    src_alloca = EntryAlloca(s_llvm, "wu.src\0".ptr)
+    llvm::BuildStore(@cg.*.builder, val, src_alloca)
+    dst_alloca = EntryAlloca(d_llvm, "wu.dst\0".ptr)
+    i32_ty = llvm::Int32TypeInContext(@cg.*.llvm_ctx)
+    merge_bb = llvm::AppendBasicBlockInContext(@cg.*.llvm_ctx, @cg.*.current_fn, "wu.end\0".ptr)
+
+    mut svars = heap::EmptyMutVec()[TypeId]
+    match heap::MutVecAsSlice(@cg.*.arena.*.types)[rs] using sm {
+        (:union_ty, heap::MutVec[TypeId]) => svars = sm.1
+        else => return WrapInUnion(val, rs, rd)
+    }
+    sv_sl = heap::MutVecAsSlice(svars)
+    is_unit = IsUnitUnion(sv_sl)
+    mut src_tag = llvm::ConstInt(i32_ty, 0, 0)
+    if {
+        is_unit => src_tag = llvm::BuildLoad2(@cg.*.builder, i32_ty, src_alloca, "\0".ptr)
+        else => {
+            tp = llvm::BuildStructGEP2(@cg.*.builder, s_llvm, src_alloca, 0, "\0".ptr)
+            src_tag = llvm::BuildLoad2(@cg.*.builder, i32_ty, tp, "\0".ptr)
+        }
+    }
+    repeat sv_sl.len using i {
+        sv = ResolveType(@cg.*.sema, sv_sl[i]).Must()
+        then_bb = llvm::AppendBasicBlockInContext(@cg.*.llvm_ctx, @cg.*.current_fn, "wu.arm\0".ptr)
+        next_bb = llvm::AppendBasicBlockInContext(@cg.*.llvm_ctx, @cg.*.current_fn, "wu.nxt\0".ptr)
+        c_eq = llvm::BuildICmp(@cg.*.builder, 32, src_tag, llvm::ConstInt(i32_ty, Cast!(i)[u64], 0), "\0".ptr)
+        llvm::BuildCondBr(@cg.*.builder, c_eq, then_bb, next_bb)
+        llvm::PositionBuilderAtEnd(@cg.*.builder, then_bb)
+        mut pay_val = @cg.*.null_ptr
+        if {
+            Not(is_unit).And(IsVoidLike(sv).Not()) => {
+                pay_ptr = llvm::BuildStructGEP2(@cg.*.builder, s_llvm, src_alloca, 1, "\0".ptr)
+                sv_llvm = ToLLVMType(sv).Must()
+                pay_val = llvm::BuildLoad2(@cg.*.builder, sv_llvm, pay_ptr, "\0".ptr)
+            }
+        }
+        wval = WrapInUnion(pay_val, sv, rd).Must()
+        llvm::BuildStore(@cg.*.builder, wval, dst_alloca)
+        llvm::BuildBr(@cg.*.builder, merge_bb)
+        llvm::PositionBuilderAtEnd(@cg.*.builder, next_bb)
+    }
+    llvm::BuildBr(@cg.*.builder, merge_bb)
+    llvm::PositionBuilderAtEnd(@cg.*.builder, merge_bb)
+    return llvm::BuildLoad2(@cg.*.builder, d_llvm, dst_alloca, "\0".ptr)
+}
+
+fun TupleMatchesVariant (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, target_ty TypeId, src_ty TypeId) Bool {
+    rt = ResolveType(@cg.*.sema, target_ty).Must()
+    rs = ResolveType(@cg.*.sema, src_ty).Must()
+    match heap::MutVecAsSlice(@cg.*.arena.*.types)[rt] using tm {
+        (:tuple_ty, heap::MutVec[TypeId]) => {
+            match heap::MutVecAsSlice(@cg.*.arena.*.types)[rs] using sm {
+                (:tuple_ty, heap::MutVec[TypeId]) => {
+                    t_els = heap::MutVecAsSlice(tm.1)
+                    s_els = heap::MutVecAsSlice(sm.1)
+                    if {
+                        t_els.len != s_els.len => return :false
+                    }
+                    repeat t_els.len using k {
+                        te = ResolveType(@cg.*.sema, t_els[k]).Must()
+                        se = ResolveType(@cg.*.sema, s_els[k]).Must()
+                        if {
+                            TypesEqualRes(te, se, 0).Not().And(UnionContainsVariant(te, se).Not()) => return :false
+                        }
+                    }
+                    return :true
+                }
+                else => return :false
+            }
+        }
+        else => return :false
+    }
+}
+
+fun CoerceTupleVal (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, val opaque.&mut, src_ty TypeId, dst_ty TypeId) Result[opaque.&mut, String] {
+    rt = ResolveType(@cg.*.sema, dst_ty).Must()
+    rs = ResolveType(@cg.*.sema, src_ty).Must()
+    d_llvm = ToLLVMType(rt).Must()
+    s_llvm = ToLLVMType(rs).Must()
+    src_alloca = EntryAlloca(s_llvm, "\0".ptr)
+    llvm::BuildStore(@cg.*.builder, val, src_alloca)
+    dst_alloca = EntryAlloca(d_llvm, "\0".ptr)
+    llvm::BuildStore(@cg.*.builder, llvm::ConstNull(d_llvm), dst_alloca)
+    match heap::MutVecAsSlice(@cg.*.arena.*.types)[rt] using tm {
+        (:tuple_ty, heap::MutVec[TypeId]) => {
+            match heap::MutVecAsSlice(@cg.*.arena.*.types)[rs] using sm {
+                (:tuple_ty, heap::MutVec[TypeId]) => {
+                    t_els = heap::MutVecAsSlice(tm.1)
+                    s_els = heap::MutVecAsSlice(sm.1)
+                    repeat t_els.len using k {
+                        te = ResolveType(@cg.*.sema, t_els[k]).Must()
+                        se = ResolveType(@cg.*.sema, s_els[k]).Must()
+                        sp = llvm::BuildStructGEP2(@cg.*.builder, s_llvm, src_alloca, Cast!(k)[u32], "\0".ptr)
+                        se_llvm = ToLLVMType(se).Must()
+                        sv = llvm::BuildLoad2(@cg.*.builder, se_llvm, sp, "\0".ptr)
+                        mut cv = sv
+                        if {
+                            TypesEqualRes(te, se, 0).Not() => cv = WrapInUnion(sv, se, te).Must()
+                        }
+                        dp = llvm::BuildStructGEP2(@cg.*.builder, d_llvm, dst_alloca, Cast!(k)[u32], "\0".ptr)
+                        llvm::BuildStore(@cg.*.builder, cv, dp)
+                    }
+                }
+                else => :none
+            }
+        }
+        else => :none
+    }
+    return llvm::BuildLoad2(@cg.*.builder, d_llvm, dst_alloca, "\0".ptr)
+}
+
+fun WrapInUnion (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, val opaque.&mut, val_ty TypeId, union_ty TypeId) Result[opaque.&mut, String] {
+    ru = ResolveType(@cg.*.sema, union_ty).Must()
+    rv = ResolveType(@cg.*.sema, val_ty).Must()
+    if {
+        (ru == rv).Or(TypesEqual(@cg.*.arena, ru, rv)) => return val
+    }
+    match heap::MutVecAsSlice(@cg.*.arena.*.types)[ru] using um {
+        (:union_ty, heap::MutVec[TypeId]) => {
+            vars = heap::MutVecAsSlice(um.1)
+            mut tag_idx = Cast!(0)[u64]
+            mut matched = Cast!(:false)[Bool]
+            mut store_val = val
+            mut store_ty = rv
+            repeat vars.len using i {
+                vi = ResolveType(@cg.*.sema, vars[i]).Must()
+                if {
+                    TypesEqualRes(vi, rv, 0) => {
+                        tag_idx = Cast!(i)[u64]
+                        matched = :true
+                        break
+                    }
+                }
+            }
+            if {
+                Not(matched) => {
+                    repeat vars.len using i {
+                        vi = ResolveType(@cg.*.sema, vars[i]).Must()
+                        if {
+                            UnionContainsVariant(vi, rv) => {
+                                tag_idx = Cast!(i)[u64]
+                                store_val = WrapInUnion(val, rv, vi).Must()
+                                store_ty = vi
+                                matched = :true
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+            if {
+                Not(matched) => {
+                    repeat vars.len using i {
+                        vi = ResolveType(@cg.*.sema, vars[i]).Must()
+                        if {
+                            TupleMatchesVariant(vi, rv) => {
+                                tag_idx = Cast!(i)[u64]
+                                store_val = CoerceTupleVal(val, rv, vi).Must()
+                                store_ty = vi
+                                matched = :true
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+            u_llvm = ToLLVMType(ru).Must()
+            if {
+                IsUnitUnion(vars) => {
+                    if {
+                        vars.len == 2 => {
+                            v0 = ResolveType(@cg.*.sema, vars[0]).Must()
+                            v1 = ResolveType(@cg.*.sema, vars[1]).Must()
+                            match heap::MutVecAsSlice(@cg.*.arena.*.types)[v0] using m0 {
+                                (:sym_ty, String) => {
+                                    match heap::MutVecAsSlice(@cg.*.arena.*.types)[v1] using m1 {
+                                        (:sym_ty, String) => {
+                                            if {
+                                                text::Eq(m0.1, "true").And(text::Eq(m1.1, "false")) => {
+                                                    tag_idx = if { tag_idx == 0 => Cast!(1)[u64] else => Cast!(0)[u64] }
+                                                }
+                                            }
+                                        }
+                                        else => :none
+                                    }
+                                }
+                                else => :none
+                            }
+                        }
+                    }
+                    i32_ty = llvm::Int32TypeInContext(@cg.*.llvm_ctx)
+                    return llvm::ConstInt(i32_ty, tag_idx, 0)
+                }
+            }
+            alloca = EntryAlloca(u_llvm, "\0".ptr)
+            tag_ptr = llvm::BuildStructGEP2(@cg.*.builder, u_llvm, alloca, 0, "\0".ptr)
+            i32_ty = llvm::Int32TypeInContext(@cg.*.llvm_ctx)
+            tag_val = llvm::ConstInt(i32_ty, tag_idx, 0)
+            llvm::BuildStore(@cg.*.builder, tag_val, tag_ptr)
+            if {
+                IsVoidLike(store_ty).Not().And(Cast!(store_val)[usize] != 0) => {
+                    pay_ptr = llvm::BuildStructGEP2(@cg.*.builder, u_llvm, alloca, 1, "\0".ptr)
+                    llvm::BuildStore(@cg.*.builder, store_val, pay_ptr)
+                }
+            }
+            return llvm::BuildLoad2(@cg.*.builder, u_llvm, alloca, "\0".ptr)
+        }
+        else => return val
+    }
+}
+
+fun CastVal (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, val opaque.&mut, src_ty TypeId, dst_ty TypeId) Result[opaque.&mut, String] {
+    if {
+        src_ty == dst_ty => return val
+    }
+    rs = ResolveType(@cg.*.sema, src_ty).Must()
+    rd = ResolveType(@cg.*.sema, dst_ty).Must()
+    if {
+        (rs == rd).Or(TypesEqual(@cg.*.arena, rs, rd)) => return val
+    }
+    if {
+        Cast!(val)[usize] == 0 => {
+            d_llvm = ToLLVMType(rd).Must()
+            return llvm::ConstNull(d_llvm)
+        }
+    }
+    snode = heap::MutVecAsSlice(@cg.*.arena.*.types)[rs]
+    dnode = heap::MutVecAsSlice(@cg.*.arena.*.types)[rd]
+    match dnode {
+        (:union_ty, heap::MutVec[TypeId]) => {
+            match snode {
+                (:union_ty, heap::MutVec[TypeId]) => {
+                    if {
+                        UnionContainsVariant(rd, rs).Not() => return WidenUnion(val, rs, rd)
+                    }
+                }
+                else => :none
+            }
+            return WrapInUnion(val, rs, rd)
+        }
+        else => :none
+    }
+    d_llvm = ToLLVMType(rd).Must()
+    if {
+        IsIntType(snode).And(IsIntType(dnode)) => {
+            sbits = IntBits(snode, 64)
+            dbits = IntBits(dnode, 64)
+            if {
+                dbits < sbits => return llvm::BuildTrunc(@cg.*.builder, val, d_llvm, "\0".ptr)
+                dbits > sbits => {
+                    if {
+                        IsSignedInt(snode) => return llvm::BuildSExt(@cg.*.builder, val, d_llvm, "\0".ptr)
+                        else => return llvm::BuildZExt(@cg.*.builder, val, d_llvm, "\0".ptr)
+                    }
+                }
+                else => return val
+            }
+        }
+    }
+    match snode {
+        (:ptr_ty, PtrType) => {
+            if {
+                IsIntType(dnode) => return llvm::BuildPtrToInt(@cg.*.builder, val, d_llvm, "\0".ptr)
+            }
+        }
+        else => :none
+    }
+    match dnode {
+        (:ptr_ty, PtrType) => {
+            if {
+                IsIntType(snode) => return llvm::BuildIntToPtr(@cg.*.builder, val, d_llvm, "\0".ptr)
+                else => return val
+            }
+        }
+        else => :none
+    }
+    return val
+}
+
+fun EmitLValue (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, eid ExprId) Result[opaque.&mut, String] {
+    if {
+        IsTerminated() => return @cg.*.null_ptr
+    }
+    node = heap::MutVecAsSlice(@cg.*.arena.*.exprs)[eid].node
+    match node using m {
+        (:ident_expr, String) => {
+            match LookupCgVar(m.1) using v {
+                CodegenVar => return v.alloca
+                :none => {
+                    match LookupScoped(@cg.*.const_map, @cg.*.sema.*.current_mod, heap::MutVecAsSlice(@cg.*.sema.*.current_uses), m.1) using g {
+                        opaque.&mut => return g
+                        :none => return @cg.*.null_ptr
+                    }
+                }
+            }
+        }
+        (:deref_expr, ExprId) => return EmitExpr(m.1)
+        (:member_expr, MemberExpr) => {
+            me = m.1
+            base_ptr = EmitLValue(me.expr).Must()
+            if {
+                Cast!(base_ptr)[usize] == 0 => return @cg.*.null_ptr
+            }
+            raw_bty = heap::MutVecAsSlice(@cg.*.expr_types)[me.expr]
+            bty = ResolveType(@cg.*.sema, SubstCgType(raw_bty)).Must()
+            b_llvm = ToLLVMType(bty).Must()
+            mut fidx = Cast!(0)[u32]
+            match heap::MutVecAsSlice(@cg.*.arena.*.types)[bty] using bm {
+                (:struct_ty, heap::MutVec[StructFieldType]) => {
+                    fsl = heap::MutVecAsSlice(bm.1)
+                    repeat fsl.len using i {
+                        if {
+                            text::Eq(fsl[i].name, me.field) => fidx = Cast!(i)[u32]
+                        }
+                    }
+                    return llvm::BuildStructGEP2(@cg.*.builder, b_llvm, base_ptr, fidx, "\0".ptr)
+                }
+                (:tuple_ty, heap::MutVec[TypeId]) => {
+                    match text::ParseU64(me.field) using idx_opt {
+                        u64 => fidx = Cast!(idx_opt)[u32]
+                        :none => :none
+                    }
+                    return llvm::BuildStructGEP2(@cg.*.builder, b_llvm, base_ptr, fidx, "\0".ptr)
+                }
+                else => return @cg.*.null_ptr
+            }
+        }
+        (:index_expr, IndexExpr) => {
+            ix = m.1
+            raw_bty = heap::MutVecAsSlice(@cg.*.expr_types)[ix.expr]
+            bty = ResolveType(@cg.*.sema, raw_bty).Must()
+            idx_val = EmitExpr(ix.idx).Must()
+            if {
+                Cast!(idx_val)[usize] == 0 => return @cg.*.null_ptr
+            }
+            ety = ResolveType(@cg.*.sema, heap::MutVecAsSlice(@cg.*.expr_types)[eid]).Must()
+            e_llvm = ToLLVMType(ety).Must()
+            mut indices = heap::EmptyMutVec()[opaque.&mut]
+            match heap::MutVecAsSlice(@cg.*.arena.*.types)[bty] {
+                (:arr_ty, ArrType) => {
+                    base_ptr = EmitLValue(ix.expr).Must()
+                    if {
+                        Cast!(base_ptr)[usize] == 0 => return @cg.*.null_ptr
+                    }
+                    b_llvm = ToLLVMType(bty).Must()
+                    i64_ty = llvm::Int64TypeInContext(@cg.*.llvm_ctx)
+                    z0 = llvm::ConstInt(i64_ty, 0, 0)
+                    heap::VecPush(indices.&mut, z0).Must()
+                    heap::VecPush(indices.&mut, idx_val).Must()
+                    return llvm::BuildGEP2(@cg.*.builder, b_llvm, base_ptr, heap::VecAsMutSlice(indices).ptr, 2, "\0".ptr)
+                }
+                (:ptr_ty, PtrType) => {
+                    ptr_val = EmitExpr(ix.expr).Must()
+                    if {
+                        Cast!(ptr_val)[usize] == 0 => return @cg.*.null_ptr
+                    }
+                    heap::VecPush(indices.&mut, idx_val).Must()
+                    return llvm::BuildGEP2(@cg.*.builder, e_llvm, ptr_val, heap::VecAsMutSlice(indices).ptr, 1, "\0".ptr)
+                }
+                (:struct_ty, heap::MutVec[StructFieldType]) => {
+                    sl_val = EmitExpr(ix.expr).Must()
+                    if {
+                        Cast!(sl_val)[usize] == 0 => return @cg.*.null_ptr
+                    }
+                    ptr_val = llvm::BuildExtractValue(@cg.*.builder, sl_val, 0, "\0".ptr)
+                    if {
+                        Cast!(ptr_val)[usize] == 0 => return @cg.*.null_ptr
+                    }
+                    heap::VecPush(indices.&mut, idx_val).Must()
+                    return llvm::BuildGEP2(@cg.*.builder, e_llvm, ptr_val, heap::VecAsMutSlice(indices).ptr, 1, "\0".ptr)
+                }
+                else => return @cg.*.null_ptr
+            }
+        }
+        else => {
+            val = EmitExpr(eid).Must()
+            if {
+                Cast!(val)[usize] == 0 => return @cg.*.null_ptr
+            }
+            ety = ResolveType(@cg.*.sema, heap::MutVecAsSlice(@cg.*.expr_types)[eid]).Must()
+            lty = ToLLVMType(ety).Must()
+            alloca = EntryAlloca(lty, "\0".ptr)
+            llvm::BuildStore(@cg.*.builder, val, alloca)
+            return alloca
+        }
+    }
+}
+
+fun SubstSig (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, sig Signature, tparams Slice[String], targs Slice[TypeId]) Signature {
+    mut caps = heap::EmptyMutVec()[Parameter]
+    for heap::MutVecAsSlice(sig.captured) using cap {
+        heap::VecPush(caps.&mut,.{ name cap.name, ty SubstType(@cg.*.sema, cap.ty, tparams, targs) }).Must()
+    }
+    mut pars = heap::EmptyMutVec()[Parameter]
+    for heap::MutVecAsSlice(sig.parameters) using par {
+        heap::VecPush(pars.&mut,.{ name par.name, ty SubstType(@cg.*.sema, par.ty, tparams, targs) }).Must()
+    }
+    ret = SubstType(@cg.*.sema, sig.return_type, tparams, targs)
+    return.{ captured caps, parameters pars, return_type ret, is_variadic sig.is_variadic }
+}
+
+fun MangleMonoName (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, base String, targs Slice[TypeId]) String {
+    mut buf = text::EmptyMutDynamicString()
+    text::Push(buf.&mut, base).Must()
+    for targs using ta {
+        text::Push(buf.&mut, "__").Must()
+        text::PushU64(buf.&mut, Cast!(ta)[u64]).Must()
+    }
+    return text::MutAsString(buf)
+}
+
+fun EmitStructExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, inits Slice[StructFieldInit], ety TypeId) Result[opaque.&mut, String] {
+    empty_name = "\0".ptr
+    mut st_ty = ety
+    match heap::MutVecAsSlice(@cg.*.arena.*.types)[ety] using em {
+        (:union_ty, heap::MutVec[TypeId]) => {
+            for heap::MutVecAsSlice(em.1) using uv {
+                ruv = ResolveType(@cg.*.sema, uv).Must()
+                match heap::MutVecAsSlice(@cg.*.arena.*.types)[ruv] using uvm {
+                    (:struct_ty, heap::MutVec[StructFieldType]) => {
+                        if {
+                            uvm.1.len == inits.len => {
+                                st_ty = ruv
+                                break
+                            }
+                        }
+                    }
+                    else => :none
+                }
+            }
+        }
+        else => :none
+    }
+    mut is_st = Cast!(:false)[Bool]
+    match heap::MutVecAsSlice(@cg.*.arena.*.types)[st_ty] {
+        (:struct_ty, heap::MutVec[StructFieldType]) => is_st = :true
+        else => :none
+    }
+    if {
+        Not(is_st) => {
+            mut sfields = heap::EmptyMutVec()[StructFieldType]
+            for inits using fi {
+                raw_ft = heap::MutVecAsSlice(@cg.*.expr_types)[fi.value]
+                ft = ResolveType(@cg.*.sema, SubstCgType(raw_ft)).Must()
+                heap::VecPush(sfields.&mut,.{ name fi.name, ty ft }).Must()
+            }
+            st_ty = AllocType(@cg.*.arena,.(:struct_ty, sfields))
+        }
+    }
+    s_llvm = ToLLVMType(st_ty).Must()
+    alloca = EntryAlloca(s_llvm, empty_name)
+    repeat inits.len using i {
+        fv_raw = EmitExpr(inits[i].value).Must()
+        raw_fty = heap::MutVecAsSlice(@cg.*.expr_types)[inits[i].value].SubstCgType()
+        fty = ResolveType(@cg.*.sema, raw_fty).Must()
+        mut dst_fty = fty
+        mut field_idx = Cast!(i)[u32]
+        match heap::MutVecAsSlice(@cg.*.arena.*.types)[st_ty] using sm {
+            (:struct_ty, heap::MutVec[StructFieldType]) => {
+                sfs = heap::MutVecAsSlice(sm.1)
+                repeat sfs.len using j {
+                    if {
+                        text::Eq(sfs[j].name, inits[i].name) => {
+                            dst_fty = ResolveType(@cg.*.sema, SubstCgType(sfs[j].ty)).Must()
+                            field_idx = Cast!(j)[u32]
+                            break
+                        }
+                    }
+                }
+            }
+            else => :none
+        }
+        fv = CastVal(fv_raw, fty, dst_fty).Must()
+        if {
+            Cast!(fv)[usize] != 0 => {
+                fp = llvm::BuildStructGEP2(@cg.*.builder, s_llvm, alloca, field_idx, empty_name)
+                llvm::BuildStore(@cg.*.builder, fv, fp)
+            }
+        }
+    }
+    sval = llvm::BuildLoad2(@cg.*.builder, s_llvm, alloca, empty_name)
+    if {
+        st_ty != ety => return WrapInUnion(sval, st_ty, ety)
+        else => return sval
+    }
+}
+
+fun EmitCallExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, cl CallExpr, ety TypeId) Result[opaque.&mut, String] {
+    empty_name = "\0".ptr
+    mut fn_name = ""
+    match heap::MutVecAsSlice(@cg.*.arena.*.exprs)[cl.target].node using cm {
+        (:ident_expr, String) => fn_name = cm.1
+        else => :none
+    }
+    mut arg_vals = heap::EmptyMutVec()[opaque.&mut]
+    mut has_sig_pars = Cast!(:false)[Bool]
+    mut sig_pars = heap::EmptyMutVec()[Parameter]
+    f_opt = LookupScoped(@cg.*.fn_map, @cg.*.sema.*.current_mod, heap::MutVecAsSlice(@cg.*.sema.*.current_uses), fn_name)
+    ft_opt = LookupScoped(@cg.*.fn_ty_map, @cg.*.sema.*.current_mod, heap::MutVecAsSlice(@cg.*.sema.*.current_uses), fn_name)
+    mut sig_opt = LookupScoped(@cg.*.fn_sigs, @cg.*.sema.*.current_mod, heap::MutVecAsSlice(@cg.*.sema.*.current_uses), fn_name)
+    mut resolved_f = @cg.*.null_ptr
+    mut resolved_ft = @cg.*.null_ptr
+    match f_opt using fp {
+        opaque.&mut => resolved_f = fp
+        :none => :none
+    }
+    match ft_opt using ftp {
+        opaque.&mut => resolved_ft = ftp
+        :none => :none
+    }
+
+    match f_opt {
+        :none => {
+            match LookupScoped(@cg.*.poly_defs, @cg.*.sema.*.current_mod, heap::MutVecAsSlice(@cg.*.sema.*.current_uses), fn_name) using pdf {
+                Definition => {
+                    is_poly_call = :true
+                    mut targs = heap::EmptyMutVec()[TypeId]
+                    for heap::MutVecAsSlice(cl.type_args) using cta {
+                        sct = SubstCgType(cta)
+                        rta = ResolveType(@cg.*.sema, sct).Must()
+                        heap::VecPush(targs.&mut, rta).Must()
+                    }
+                    mut inf_args = heap::EmptyMutVec()[TypeId]
+                    mut has_inf = heap::EmptyMutVec()[Bool]
+                    repeat pdf.type_params.len {
+                        heap::VecPush(inf_args.&mut, @cg.*.sema.*.none_ty).Must()
+                        heap::VecPush(has_inf.&mut, :false).Must()
+                    }
+                    pmname = match LookupScoped(@cg.*.poly_mods, @cg.*.sema.*.current_mod, heap::MutVecAsSlice(@cg.*.sema.*.current_uses), fn_name) using pm {
+                        String => pm
+                        :none => @cg.*.sema.*.current_mod
+                    }
+                    saved_mod = @cg.*.sema.*.current_mod
+                    saved_uses = @cg.*.sema.*.current_uses
+                    @cg.*.sema.*.current_mod = pmname
+                    match hash::MapGet(@cg.*.mod_uses_map, pmname) using uv {
+                        heap::MutVec[UseDirective] => @cg.*.sema.*.current_uses = uv
+                        :none => :none
+                    }
+                    pspars = heap::MutVecAsSlice(pdf.sig.parameters)
+                    pcargs = heap::MutVecAsSlice(cl.args)
+                    if {
+                        targs.len == 0 => {
+                            repeat pcargs.len using ai {
+                                if {
+                                    ai < pspars.len => {
+                                        pty = ResolveType(@cg.*.sema, pspars[ai].ty).Must()
+                                        raw_aty_p = heap::MutVecAsSlice(@cg.*.expr_types)[pcargs[ai]].SubstCgType()
+                                        aty = ResolveType(@cg.*.sema, raw_aty_p).Must()
+                                        InferTypeParams(@cg.*.sema, pty, aty, heap::MutVecAsSlice(pdf.type_params), inf_args.&mut, has_inf.&mut)
+                                    }
+                                }
+                            }
+                            targs = inf_args
+                        }
+                    }
+                    base_m = MangleLlvmName(pmname, pdf.name)
+                    mkey = MangleMonoName(base_m, heap::MutVecAsSlice(targs))
+                    sub_sig = SubstSig(pdf.sig, heap::MutVecAsSlice(pdf.type_params), heap::MutVecAsSlice(targs))
+                    sig_opt = sub_sig
+                    match hash::MapGet(@cg.*.fn_map, mkey) using mf {
+                        opaque.&mut => {
+                            resolved_f = mf
+                            match hash::MapGet(@cg.*.fn_ty_map, mkey) using mft_v {
+                                opaque.&mut => resolved_ft = mft_v
+                                :none => :none
+                            }
+                        }
+                        :none => {
+                            mft = MakeFnType(sub_sig).Must()
+                            mut cmkey = cstr::ToCStr(mkey).Must()
+                            mfv = llvm::AddFunction(@cg.*.llvm_mod, text::MutAsString(cmkey).ptr, mft)
+                            text::MutFree(cmkey.&mut)
+                            hash::MapInsert(@cg.*.fn_map.&mut, mkey, mfv).Must()
+                            hash::MapInsert(@cg.*.fn_ty_map.&mut, mkey, mft).Must()
+                            heap::VecPush(@cg.*.mono_queue.&mut,.{ key mkey, sig sub_sig, df pdf, mname pmname, targs targs }).Must()
+                            resolved_f = mfv
+                            resolved_ft = mft
+                        }
+                    }
+                    @cg.*.sema.*.current_mod = saved_mod
+                    @cg.*.sema.*.current_uses = saved_uses
+                }
+                :none => :none
+            }
+        }
+        else => :none
+    }
+    if {
+        Cast!(resolved_f)[usize] == 0 => {
+            raw_cty = heap::MutVecAsSlice(@cg.*.expr_types)[cl.target].SubstCgType()
+            cty = ResolveType(@cg.*.sema, raw_cty).Must()
+            match heap::MutVecAsSlice(@cg.*.arena.*.types)[cty] using ctm {
+                (:fn_ty, FnType) => {
+                    ft_val = ctm.1
+                    mut f_pars = heap::EmptyMutVec()[Parameter]
+                    for heap::MutVecAsSlice(ft_val.params) using fpt {
+                        heap::VecPush(f_pars.&mut,.{ name "", ty fpt }).Must()
+                    }
+                    fsig =.{ captured ft_val.captured, parameters f_pars, return_type ft_val.ret, is_variadic ft_val.is_variadic }
+                    resolved_f = EmitExpr(cl.target).Must()
+                    resolved_ft = MakeFnType(fsig).Must()
+                    sig_opt = fsig
+                }
+                else => :none
+            }
+        }
+    }
+    match sig_opt using sig {
+        Signature => {
+            has_sig_pars = :true
+            sig_pars = sig.parameters
+            for heap::MutVecAsSlice(sig.captured) using cap {
+                mut found_ov = Cast!(:false)[Bool]
+                for heap::MutVecAsSlice(cl.overrides) using ov {
+                    if {
+                        text::Eq(ov.name, cap.name) => {
+                            ov_val = EmitExpr(ov.value).Must()
+                            ov_ty = heap::MutVecAsSlice(@cg.*.expr_types)[ov.value]
+                            c_ov = CastVal(ov_val, ov_ty, cap.ty).Must()
+                            heap::VecPush(arg_vals.&mut, c_ov).Must()
+                            found_ov = :true
+                            break
+                        }
+                    }
+                }
+                if {
+                    Not(found_ov) => {
+                        mut cname = text::EmptyMutDynamicString()
+                        text::Push(cname.&mut, "@").Must()
+                        text::Push(cname.&mut, cap.name).Must()
+                        match text::MutAsString(cname).LookupCgVar() using cv {
+                            CodegenVar => {
+                                cty = ToLLVMType(cv.ty).Must()
+                                cval = llvm::BuildLoad2(@cg.*.builder, cty, cv.alloca, empty_name)
+                                heap::VecPush(arg_vals.&mut, cval).Must()
+                            }
+                            :none => {
+                                cty = ToLLVMType(cap.ty).Must()
+                                cnull = llvm::ConstNull(cty)
+                                heap::VecPush(arg_vals.&mut, cnull).Must()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        :none => :none
+    }
+    cargs_sl = heap::MutVecAsSlice(cl.args)
+    spars_sl = heap::MutVecAsSlice(sig_pars)
+    repeat cargs_sl.len using ai {
+        ca = cargs_sl[ai]
+        av = EmitExpr(ca).Must()
+        aty = heap::MutVecAsSlice(@cg.*.expr_types)[ca]
+        mut final_av = av
+        if {
+            And(has_sig_pars, ai < spars_sl.len) => final_av = CastVal(av, aty, spars_sl[ai].ty).Must()
+        }
+        if {
+            Cast!(final_av)[usize] != 0 => heap::VecPush(arg_vals.&mut, final_av).Must()
+            else => {
+                at_llvm = ToLLVMType(aty).Must()
+                heap::VecPush(arg_vals.&mut, llvm::ConstNull(at_llvm)).Must()
+            }
+        }
+    }
+    if {
+        (Cast!(resolved_f)[usize] != 0).And(Cast!(resolved_ft)[usize] != 0) => {
+            # Enqueue non-polymorphic callee if not yet emitted
+            match LookupScoped(@cg.*.nonpoly_defs, @cg.*.sema.*.current_mod, heap::MutVecAsSlice(@cg.*.sema.*.current_uses), fn_name) using np_df {
+                Definition => {
+                    npm = match LookupScoped(@cg.*.nonpoly_mods, @cg.*.sema.*.current_mod, heap::MutVecAsSlice(@cg.*.sema.*.current_uses), fn_name) using m_s {
+                        String => m_s
+                        :none => @cg.*.sema.*.current_mod
+                    }
+                    np_q = QualifyName(npm, np_df.name)
+                    match hash::MapGet(@cg.*.emitted_fns, np_q) {
+                        :none => {
+                            hash::MapInsert(@cg.*.emitted_fns.&mut, np_q, :true).Must()
+                            heap::VecPush(@cg.*.emit_queue.&mut, np_q).Must()
+                        }
+                        else => :none
+                    }
+                }
+                :none => :none
+            }
+            mut aptr = Cast!(0)[opaque.&mut.&mut]
+            if {
+                arg_vals.len > 0 => aptr = heap::VecAsMutSlice(arg_vals).ptr
+            }
+            call_res = llvm::BuildCall2(@cg.*.builder, resolved_ft, resolved_f, aptr, Cast!(arg_vals.len)[u32], empty_name)
+            if {
+                IsVoidLike(ety) => return @cg.*.null_ptr
+                else => return call_res
+            }
+        }
+        else => {
+            tty = ToLLVMType(ety).Must()
+            return llvm::ConstNull(tty)
+        }
+    }
+}
+
+fun EmitIfExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, arms Slice[IfArm], ety TypeId) Result[opaque.&mut, String] {
+    empty_name = "\0".ptr
+    merge_bb = llvm::AppendBasicBlockInContext(@cg.*.llvm_ctx, @cg.*.current_fn, "if.end\0".ptr)
+    has_val = IsVoidLike(ety).Not()
+    mut res_alloca = @cg.*.null_ptr
+    if {
+        has_val => {
+            tty = ToLLVMType(ety).Must()
+            res_alloca = EntryAlloca(tty, "if.res\0".ptr)
+        }
+    }
+    repeat arms.len using i {
+        if {
+            IsTerminated() => break
+        }
+        arm = arms[i]
+        match arm.cond using cm {
+            (:expr_cond, ExprId) => {
+                raw_cond_val = EmitExpr(cm.1).Must()
+                i32_ty = llvm::Int32TypeInContext(@cg.*.llvm_ctx)
+                zero = llvm::ConstInt(i32_ty, 0, 0)
+                mut cond_val = if {
+                    Cast!(raw_cond_val)[usize] == 0 => zero
+                    else => raw_cond_val
+                }
+                match heap::MutVecAsSlice(@cg.*.arena.*.exprs)[cm.1].node using cn {
+                    (:ident_expr, String) => :none
+                    (:str_expr, String) => :none
+                    (:sym_expr, String) => cond_val = if { text::Eq(cn.1, "true") => llvm::ConstInt(i32_ty, 1, 0) else => zero }
+                    else => :none
+                }
+                c_bool = llvm::BuildICmp(@cg.*.builder, 33, cond_val, zero, empty_name)
+                then_bb = llvm::AppendBasicBlockInContext(@cg.*.llvm_ctx, @cg.*.current_fn, "if.then\0".ptr)
+                next_bb = llvm::AppendBasicBlockInContext(@cg.*.llvm_ctx, @cg.*.current_fn, "if.else\0".ptr)
+                llvm::BuildCondBr(@cg.*.builder, c_bool, then_bb, next_bb)
+                llvm::PositionBuilderAtEnd(@cg.*.builder, then_bb)
+                bval = EmitExpr(arm.body).Must()
+                if {
+                    IsTerminated().Not() => {
+                        if {
+                            And(has_val, Cast!(bval)[usize] != 0) => {
+                                raw_bty = heap::MutVecAsSlice(@cg.*.expr_types)[arm.body].SubstCgType()
+                                bty = ResolveType(@cg.*.sema, raw_bty).Must()
+                                cbval = CastVal(bval, bty, ety).Must()
+                                llvm::BuildStore(@cg.*.builder, cbval, res_alloca)
+                            }
+                        }
+                        llvm::BuildBr(@cg.*.builder, merge_bb)
+                    }
+                }
+                llvm::PositionBuilderAtEnd(@cg.*.builder, next_bb)
+            }
+            :else_cond => {
+                bval = EmitExpr(arm.body).Must()
+                if {
+                    IsTerminated().Not() => {
+                        if {
+                            And(has_val, Cast!(bval)[usize] != 0) => {
+                                raw_bty = heap::MutVecAsSlice(@cg.*.expr_types)[arm.body].SubstCgType()
+                                bty = ResolveType(@cg.*.sema, raw_bty).Must()
+                                cbval = CastVal(bval, bty, ety).Must()
+                                llvm::BuildStore(@cg.*.builder, cbval, res_alloca)
+                            }
+                        }
+                        llvm::BuildBr(@cg.*.builder, merge_bb)
+                    }
+                }
+            }
+        }
+    }
+    if {
+        IsTerminated().Not() => llvm::BuildBr(@cg.*.builder, merge_bb)
+    }
+    llvm::PositionBuilderAtEnd(@cg.*.builder, merge_bb)
+    if {
+        has_val => {
+            tty = ToLLVMType(ety).Must()
+            return llvm::BuildLoad2(@cg.*.builder, tty, res_alloca, empty_name)
+        }
+        else => return @cg.*.null_ptr
+    }
+}
+
+fun EmitForExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, fr LoopExpr) Result[opaque.&mut, String] {
+    empty_name = "\0".ptr
+    it_val = EmitExpr(fr.cond_or_iter).Must()
+    raw_it_ty = heap::MutVecAsSlice(@cg.*.expr_types)[fr.cond_or_iter].SubstCgType()
+    it_ty = ResolveType(@cg.*.sema, raw_it_ty).Must()
+    i64_ty = llvm::Int64TypeInContext(@cg.*.llvm_ctx)
+    idx_alloca = EntryAlloca(i64_ty, "fr.idx\0".ptr)
+    llvm::BuildStore(@cg.*.builder, llvm::ConstInt(i64_ty, 0, 0), idx_alloca)
+    mut len_val = llvm::ConstInt(i64_ty, 0, 0)
+    pty_f = llvm::PointerTypeInContext(@cg.*.llvm_ctx, 0)
+    mut ptr_val = llvm::ConstNull(pty_f)
+    mut elem_ty = @cg.*.sema.*.usize_ty
+    match heap::MutVecAsSlice(@cg.*.arena.*.types)[it_ty] using im {
+        (:arr_ty, ArrType) => {
+            len_val = llvm::ConstInt(i64_ty, Cast!(im.1.size)[u64], 0)
+            elem_ty = ResolveType(@cg.*.sema, im.1.elem).Must()
+            arr_llvm = ToLLVMType(it_ty).Must()
+            arr_alloca = EntryAlloca(arr_llvm, "fr.arr\0".ptr)
+            llvm::BuildStore(@cg.*.builder, it_val, arr_alloca)
+            ptr_val = arr_alloca
+        }
+        (:struct_ty, heap::MutVec[StructFieldType]) => {
+            if {
+                Cast!(it_val)[usize] != 0 => {
+                    ptr_val = llvm::BuildExtractValue(@cg.*.builder, it_val, 0, empty_name)
+                    len_val = llvm::BuildExtractValue(@cg.*.builder, it_val, 1, empty_name)
+                }
+            }
+            for heap::MutVecAsSlice(im.1) using sf {
+                if {
+                    text::Eq(sf.name, "ptr") => {
+                        rft = ResolveType(@cg.*.sema, sf.ty).Must()
+                        match heap::MutVecAsSlice(@cg.*.arena.*.types)[rft] using pm {
+                            (:ptr_ty, PtrType) => elem_ty = ResolveType(@cg.*.sema, pm.1.elem).Must()
+                            else => :none
+                        }
+                    }
+                }
+            }
+        }
+        else => :none
+    }
+    cond_bb = llvm::AppendBasicBlockInContext(@cg.*.llvm_ctx, @cg.*.current_fn, "fr.cond\0".ptr)
+    body_bb = llvm::AppendBasicBlockInContext(@cg.*.llvm_ctx, @cg.*.current_fn, "fr.body\0".ptr)
+    step_bb = llvm::AppendBasicBlockInContext(@cg.*.llvm_ctx, @cg.*.current_fn, "fr.step\0".ptr)
+    end_bb = llvm::AppendBasicBlockInContext(@cg.*.llvm_ctx, @cg.*.current_fn, "fr.end\0".ptr)
+    prev_brk = @cg.*.loop_break_bb
+    prev_cont = @cg.*.loop_cont_bb
+    @cg.*.loop_break_bb = end_bb
+    @cg.*.loop_cont_bb = step_bb
+    llvm::BuildBr(@cg.*.builder, cond_bb)
+    llvm::PositionBuilderAtEnd(@cg.*.builder, cond_bb)
+    cur_idx = llvm::BuildLoad2(@cg.*.builder, i64_ty, idx_alloca, empty_name)
+    c_bool = llvm::BuildICmp(@cg.*.builder, 36, cur_idx, len_val, empty_name)
+    llvm::BuildCondBr(@cg.*.builder, c_bool, body_bb, end_bb)
+    llvm::PositionBuilderAtEnd(@cg.*.builder, body_bb)
+    heap::VecPush(@cg.*.scope_marks.&mut, @cg.*.vars.len).Must()
+    if {
+        fr.has_binder => {
+            el_llvm = ToLLVMType(elem_ty).Must()
+            mut idxs = heap::EmptyMutVec()[opaque.&mut]
+            heap::VecPush(idxs.&mut, cur_idx).Must()
+            ep = llvm::BuildGEP2(@cg.*.builder, el_llvm, ptr_val, heap::VecAsMutSlice(idxs).ptr, 1, empty_name)
+            ev = llvm::BuildLoad2(@cg.*.builder, el_llvm, ep, empty_name)
+            ba = EntryAlloca(el_llvm, "fr.el\0".ptr)
+            llvm::BuildStore(@cg.*.builder, ev, ba)
+            heap::VecPush(@cg.*.vars.&mut,.{ name fr.binder, alloca ba, ty elem_ty }).Must()
+        }
+    }
+    EmitExpr(fr.body).Must()
+    mark = heap::MutVecAsSlice(@cg.*.scope_marks)[@cg.*.scope_marks.len - 1]
+    @cg.*.scope_marks.len -= 1
+    @cg.*.vars.len = mark
+    if {
+        IsTerminated().Not() => llvm::BuildBr(@cg.*.builder, step_bb)
+    }
+    llvm::PositionBuilderAtEnd(@cg.*.builder, step_bb)
+    nxt_idx = llvm::BuildAdd(@cg.*.builder, llvm::BuildLoad2(@cg.*.builder, i64_ty, idx_alloca, empty_name), llvm::ConstInt(i64_ty, 1, 0), empty_name)
+    llvm::BuildStore(@cg.*.builder, nxt_idx, idx_alloca)
+    llvm::BuildBr(@cg.*.builder, cond_bb)
+    llvm::PositionBuilderAtEnd(@cg.*.builder, end_bb)
+    @cg.*.loop_break_bb = prev_brk
+    @cg.*.loop_cont_bb = prev_cont
+    return @cg.*.null_ptr
+}
+
+fun EmitMatchExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, mc MatchExpr, ety TypeId) Result[opaque.&mut, String] {
+    empty_name = "\0".ptr
+    tval = EmitExpr(mc.target).Must()
+    raw_tty = heap::MutVecAsSlice(@cg.*.expr_types)[mc.target].SubstCgType()
+    tty = ResolveType(@cg.*.sema, raw_tty).Must()
+    merge_bb = llvm::AppendBasicBlockInContext(@cg.*.llvm_ctx, @cg.*.current_fn, "m.end\0".ptr)
+    has_val = IsVoidLike(ety).Not()
+    mut res_alloca = @cg.*.null_ptr
+    if {
+        has_val => {
+            r_llvm = ToLLVMType(ety).Must()
+            res_alloca = EntryAlloca(r_llvm, "m.res\0".ptr)
+        }
+    }
+    t_llvm = ToLLVMType(tty).Must()
+    t_alloca = EntryAlloca(t_llvm, "m.tgt\0".ptr)
+    if {
+        Cast!(tval)[usize] != 0 => llvm::BuildStore(@cg.*.builder, tval, t_alloca)
+    }
+    mut is_tagged_union = Cast!(:false)[Bool]
+    i32_ty_m = llvm::Int32TypeInContext(@cg.*.llvm_ctx)
+    mut tag_val = llvm::ConstInt(i32_ty_m, 0, 0)
+    match heap::MutVecAsSlice(@cg.*.arena.*.types)[tty] using tm {
+        (:union_ty, heap::MutVec[TypeId]) => {
+            if {
+                heap::MutVecAsSlice(tm.1).IsUnitUnion().Not() => {
+                    is_tagged_union = :true
+                    if {
+                        Cast!(tval)[usize] != 0 => tag_val = llvm::BuildExtractValue(@cg.*.builder, tval, 0, empty_name)
+                    }
+                }
+                else => {
+                    if {
+                        Cast!(tval)[usize] != 0 => tag_val = tval
+                    }
+                }
+            }
+        }
+        else => :none
+    }
+    mut matched_mask = heap::EmptyMutVec()[Bool]
+    match heap::MutVecAsSlice(@cg.*.arena.*.types)[tty] using tm {
+        (:union_ty, heap::MutVec[TypeId]) => {
+            repeat tm.1.len {
+                heap::VecPush(matched_mask.&mut, :false).Must()
+            }
+        }
+        else => :none
+    }
+    for heap::MutVecAsSlice(mc.arms) using arm {
+        if {
+            IsTerminated() => break
+        }
+        mut is_else = Cast!(:false)[Bool]
+        mut want_tag = Cast!(0)[u64]
+        mut arm_bind_ty = tty
+        match arm.pattern using pm {
+            :else_pat => {
+                is_else = :true
+                match heap::MutVecAsSlice(@cg.*.arena.*.types)[tty] using tm {
+                    (:union_ty, heap::MutVec[TypeId]) => {
+                        mut rem_tys = heap::EmptyMutVec()[TypeId]
+                        uvs = heap::MutVecAsSlice(tm.1)
+                        mm = heap::MutVecAsSlice(matched_mask)
+                        repeat uvs.len using ui {
+                            if {
+                                mm[ui].Not() => heap::VecPush(rem_tys.&mut, uvs[ui]).Must()
+                            }
+                        }
+                        if {
+                            rem_tys.len == 1 => arm_bind_ty = ResolveType(@cg.*.sema, heap::MutVecAsSlice(rem_tys)[0]).Must()
+                        }
+                    }
+                    else => :none
+                }
+            }
+            (:int_pat, s64) => want_tag = Cast!(pm.1)[u64]
+            (:sym_pat, String) => {
+                match heap::MutVecAsSlice(@cg.*.arena.*.types)[tty] using tm {
+                    (:union_ty, heap::MutVec[TypeId]) => {
+                        vars = heap::MutVecAsSlice(tm.1)
+                        repeat vars.len using vi {
+                            rv = ResolveType(@cg.*.sema, vars[vi]).Must()
+                            match heap::MutVecAsSlice(@cg.*.arena.*.types)[rv] using vm {
+                                (:sym_ty, String) => {
+                                    if {
+                                        text::Eq(vm.1, pm.1) => {
+                                            want_tag = Cast!(vi)[u64]
+                                            heap::VecAsMutSlice(matched_mask)[vi] = :true
+                                        }
+                                    }
+                                }
+                                else => :none
+                            }
+                        }
+                    }
+                    else => :none
+                }
+            }
+            (:type_pat, TypeId) => {
+                raw_arm_ty = SubstCgType(pm.1)
+                arm_bind_ty = ResolveType(@cg.*.sema, raw_arm_ty).Must()
+                match heap::MutVecAsSlice(@cg.*.arena.*.types)[tty] using tm {
+                    (:union_ty, heap::MutVec[TypeId]) => {
+                        vars = heap::MutVecAsSlice(tm.1)
+                        repeat vars.len using vi {
+                            rv = ResolveType(@cg.*.sema, vars[vi]).Must()
+                            if {
+                                TypesEqualRes(rv, arm_bind_ty, 0) => {
+                                    want_tag = Cast!(vi)[u64]
+                                    heap::VecAsMutSlice(matched_mask)[vi] = :true
+                                    break
+                                }
+                            }
+                        }
+                    }
+                    else => :none
+                }
+            }
+            (:tuple_pat, heap::MutVec[MatchPattern]) => {
+                mut pelems = heap::EmptyMutVec()[TypeId]
+                mut first_sym = ""
+                mut has_first_sym = Cast!(:false)[Bool]
+                for heap::MutVecAsSlice(pm.1) using sub_p {
+                    match sub_p using spm {
+                        (:sym_pat, String) => {
+                            if {
+                                Not(has_first_sym) => {
+                                    first_sym = spm.1
+                                    has_first_sym = :true
+                                }
+                            }
+                            sym_el = AllocType(@cg.*.arena,.(:sym_ty, spm.1))
+                            heap::VecPush(pelems.&mut, sym_el).Must()
+                        }
+                        (:type_pat, TypeId) => {
+                            raw_st = SubstCgType(spm.1)
+                            st_r = ResolveType(@cg.*.sema, raw_st).Must()
+                            heap::VecPush(pelems.&mut, st_r).Must()
+                        }
+                        else => heap::VecPush(pelems.&mut, @cg.*.sema.*.none_ty).Must()
+                    }
+                }
+                arm_bind_ty = AllocType(@cg.*.arena,.(:tuple_ty, pelems))
+                match heap::MutVecAsSlice(@cg.*.arena.*.types)[tty] using tm {
+                    (:union_ty, heap::MutVec[TypeId]) => {
+                        vars = heap::MutVecAsSlice(tm.1)
+                        repeat vars.len using vi {
+                            rv = ResolveType(@cg.*.sema, vars[vi]).Must()
+                            if {
+                                TypesEqual(@cg.*.arena, rv, arm_bind_ty) => {
+                                    want_tag = Cast!(vi)[u64]
+                                    heap::VecAsMutSlice(matched_mask)[vi] = :true
+                                }
+                                has_first_sym => {
+                                    match heap::MutVecAsSlice(@cg.*.arena.*.types)[rv] using rvm {
+                                        (:tuple_ty, heap::MutVec[TypeId]) => {
+                                            rsl = heap::MutVecAsSlice(rvm.1)
+                                            if {
+                                                rsl.len > 0 => {
+                                                    match heap::MutVecAsSlice(@cg.*.arena.*.types)[rsl[0]] using r0m {
+                                                        (:sym_ty, String) => {
+                                                            if {
+                                                                text::Eq(r0m.1, first_sym) => {
+                                                                    want_tag = Cast!(vi)[u64]
+                                                                    heap::VecAsMutSlice(matched_mask)[vi] = :true
+                                                                }
+                                                            }
+                                                        }
+                                                        else => :none
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        (:union_ty, heap::MutVec[TypeId]) => {
+                                            for heap::MutVecAsSlice(rvm.1) using inner_v {
+                                                r_iv = ResolveType(@cg.*.sema, inner_v).Must()
+                                                match heap::MutVecAsSlice(@cg.*.arena.*.types)[r_iv] using ivm {
+                                                    (:tuple_ty, heap::MutVec[TypeId]) => {
+                                                        isl = heap::MutVecAsSlice(ivm.1)
+                                                        if {
+                                                            isl.len > 0 => {
+                                                                match heap::MutVecAsSlice(@cg.*.arena.*.types)[isl[0]] using i0m {
+                                                                    (:sym_ty, String) => {
+                                                                        if {
+                                                                            text::Eq(i0m.1, first_sym) => {
+                                                                                want_tag = Cast!(vi)[u64]
+                                                                                heap::VecAsMutSlice(matched_mask)[vi] = :true
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                    else => :none
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    else => :none
+                                                }
+                                            }
+                                        }
+                                        else => :none
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    else => :none
+                }
+            }
+            else => is_else = :true
+        }
+        if {
+            is_else => {
+                heap::VecPush(@cg.*.scope_marks.&mut, @cg.*.vars.len).Must()
+                if {
+                    mc.binding.len > 0 => {
+                        if {
+                            And(is_tagged_union, arm_bind_ty != tty).And(IsVoidLike(arm_bind_ty).Not()) => {
+                                pay_ptr = llvm::BuildStructGEP2(@cg.*.builder, t_llvm, t_alloca, 1, empty_name)
+                                heap::VecPush(@cg.*.vars.&mut,.{ name mc.binding, alloca pay_ptr, ty arm_bind_ty }).Must()
+                            }
+                            else => heap::VecPush(@cg.*.vars.&mut,.{ name mc.binding, alloca t_alloca, ty arm_bind_ty }).Must()
+                        }
+                    }
+                }
+                bval = EmitExpr(arm.body).Must()
+                mark = heap::MutVecAsSlice(@cg.*.scope_marks)[@cg.*.scope_marks.len - 1]
+                @cg.*.scope_marks.len -= 1
+                @cg.*.vars.len = mark
+                if {
+                    IsTerminated().Not() => {
+                        if {
+                            And(has_val, Cast!(bval)[usize] != 0) => {
+                                raw_bty = heap::MutVecAsSlice(@cg.*.expr_types)[arm.body].SubstCgType()
+                                bty = ResolveType(@cg.*.sema, raw_bty).Must()
+                                cbval = CastVal(bval, bty, ety).Must()
+                                llvm::BuildStore(@cg.*.builder, cbval, res_alloca)
+                            }
+                        }
+                        llvm::BuildBr(@cg.*.builder, merge_bb)
+                    }
+                }
+            }
+            else => {
+                then_bb = llvm::AppendBasicBlockInContext(@cg.*.llvm_ctx, @cg.*.current_fn, "m.then\0".ptr)
+                next_bb = llvm::AppendBasicBlockInContext(@cg.*.llvm_ctx, @cg.*.current_fn, "m.next\0".ptr)
+                if {
+                    Not(is_tagged_union) => {
+                        match heap::MutVecAsSlice(@cg.*.arena.*.types)[tty] using btm {
+                            (:union_ty, heap::MutVec[TypeId]) => {
+                                bvars = heap::MutVecAsSlice(btm.1)
+                                if {
+                                    bvars.len == 2 => {
+                                        bv0 = ResolveType(@cg.*.sema, bvars[0]).Must()
+                                        bv1 = ResolveType(@cg.*.sema, bvars[1]).Must()
+                                        match heap::MutVecAsSlice(@cg.*.arena.*.types)[bv0] using bm0 {
+                                            (:sym_ty, String) => {
+                                                match heap::MutVecAsSlice(@cg.*.arena.*.types)[bv1] using bm1 {
+                                                    (:sym_ty, String) => {
+                                                        if {
+                                                            text::Eq(bm0.1, "true").And(text::Eq(bm1.1, "false")) => {
+                                                                want_tag = if { want_tag == 0 => Cast!(1)[u64] else => Cast!(0)[u64] }
+                                                            }
+                                                        }
+                                                    }
+                                                    else => :none
+                                                }
+                                            }
+                                            else => :none
+                                        }
+                                    }
+                                }
+                            }
+                            else => :none
+                        }
+                    }
+                }
+                i32_ty = llvm::Int32TypeInContext(@cg.*.llvm_ctx)
+                w_val = llvm::ConstInt(i32_ty, want_tag, 0)
+                mut cmp_tag = tag_val
+                ct_ty = llvm::TypeOf(cmp_tag)
+                if {
+                    Cast!(ct_ty)[usize] != Cast!(i32_ty)[usize] => cmp_tag = llvm::BuildExtractValue(@cg.*.builder, cmp_tag, 0, empty_name)
+                }
+                c_eq = llvm::BuildICmp(@cg.*.builder, 32, cmp_tag, w_val, empty_name)
+                llvm::BuildCondBr(@cg.*.builder, c_eq, then_bb, next_bb)
+                llvm::PositionBuilderAtEnd(@cg.*.builder, then_bb)
+                heap::VecPush(@cg.*.scope_marks.&mut, @cg.*.vars.len).Must()
+                if {
+                    mc.binding.len > 0 => {
+                        if {
+                            And(is_tagged_union, IsVoidLike(arm_bind_ty).Not()) => {
+                                pay_ptr = llvm::BuildStructGEP2(@cg.*.builder, t_llvm, t_alloca, 1, empty_name)
+                                heap::VecPush(@cg.*.vars.&mut,.{ name mc.binding, alloca pay_ptr, ty arm_bind_ty }).Must()
+                            }
+                            else => heap::VecPush(@cg.*.vars.&mut,.{ name mc.binding, alloca t_alloca, ty arm_bind_ty }).Must()
+                        }
+                    }
+                }
+                bval = EmitExpr(arm.body).Must()
+                mark = heap::MutVecAsSlice(@cg.*.scope_marks)[@cg.*.scope_marks.len - 1]
+                @cg.*.scope_marks.len -= 1
+                @cg.*.vars.len = mark
+                if {
+                    IsTerminated().Not() => {
+                        if {
+                            And(has_val, Cast!(bval)[usize] != 0) => {
+                                raw_bty = heap::MutVecAsSlice(@cg.*.expr_types)[arm.body].SubstCgType()
+                                bty = ResolveType(@cg.*.sema, raw_bty).Must()
+                                cbval = CastVal(bval, bty, ety).Must()
+                                llvm::BuildStore(@cg.*.builder, cbval, res_alloca)
+                            }
+                        }
+                        llvm::BuildBr(@cg.*.builder, merge_bb)
+                    }
+                }
+                llvm::PositionBuilderAtEnd(@cg.*.builder, next_bb)
+            }
+        }
+    }
+    if {
+        IsTerminated().Not() => llvm::BuildBr(@cg.*.builder, merge_bb)
+    }
+    llvm::PositionBuilderAtEnd(@cg.*.builder, merge_bb)
+    if {
+        has_val => {
+            r_llvm = ToLLVMType(ety).Must()
+            return llvm::BuildLoad2(@cg.*.builder, r_llvm, res_alloca, empty_name)
+        }
+        else => return @cg.*.null_ptr
+    }
+}
+
+fun EmitExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, eid ExprId) Result[opaque.&mut, String] {
+    if {
+        IsTerminated() => return @cg.*.null_ptr
+    }
+    node = heap::MutVecAsSlice(@cg.*.arena.*.exprs)[eid].node
+    raw_ety = heap::MutVecAsSlice(@cg.*.expr_types)[eid]
+    ety = ResolveType(@cg.*.sema, SubstCgType(raw_ety)).Must()
+    empty_name = "\0".ptr
+
+    match node using m {
+        (:int_expr, s64) => {
+            lty = ToLLVMType(ety).Must()
+            return llvm::ConstInt(lty, Cast!(m.1)[u64], 1)
+        }
+        (:str_expr, String) => return MakeStringVal(m.1)
+        (:sym_expr, String) => {
+            match heap::MutVecAsSlice(@cg.*.arena.*.types)[ety] {
+                (:sym_ty, String) => {
+                    empty_ty = llvm::StructTypeInContext(@cg.*.llvm_ctx, Cast!(0)[opaque.&mut.&mut], 0, 0)
+                    return llvm::ConstNull(empty_ty)
+                }
+                else => {
+                    i32_ty = llvm::Int32TypeInContext(@cg.*.llvm_ctx)
+                    if {
+                        text::Eq(m.1, "true") => return llvm::ConstInt(i32_ty, 1, 0)
+                        else => return llvm::ConstInt(i32_ty, 0, 0)
+                    }
+                }
+            }
+        }
+        (:ident_expr, String) => {
+            vopt = LookupCgVar(m.1)
+            match vopt using v {
+                CodegenVar => {
+                    lty = ToLLVMType(v.ty).Must()
+                    return llvm::BuildLoad2(@cg.*.builder, lty, v.alloca, empty_name)
+                }
+                :none => {
+                    match LookupScoped(@cg.*.const_map, @cg.*.sema.*.current_mod, heap::MutVecAsSlice(@cg.*.sema.*.current_uses), m.1) using g {
+                        opaque.&mut => {
+                            lty = ToLLVMType(ety).Must()
+                            return llvm::BuildLoad2(@cg.*.builder, lty, g, empty_name)
+                        }
+                        :none => {
+                            match LookupScoped(@cg.*.fn_map, @cg.*.sema.*.current_mod, heap::MutVecAsSlice(@cg.*.sema.*.current_uses), m.1) using fp {
+                                opaque.&mut => {
+                                    match LookupScoped(@cg.*.nonpoly_defs, @cg.*.sema.*.current_mod, heap::MutVecAsSlice(@cg.*.sema.*.current_uses), m.1) using np_df {
+                                        Definition => {
+                                            npm = match LookupScoped(@cg.*.nonpoly_mods, @cg.*.sema.*.current_mod, heap::MutVecAsSlice(@cg.*.sema.*.current_uses), m.1) using m_s {
+                                                String => m_s
+                                                :none => @cg.*.sema.*.current_mod
+                                            }
+                                            np_q = QualifyName(npm, np_df.name)
+                                            match hash::MapGet(@cg.*.emitted_fns, np_q) {
+                                                :none => {
+                                                    hash::MapInsert(@cg.*.emitted_fns.&mut, np_q, :true).Must()
+                                                    heap::VecPush(@cg.*.emit_queue.&mut, np_q).Must()
+                                                }
+                                                else => :none
+                                            }
+                                        }
+                                        :none => :none
+                                    }
+                                    return fp
+                                }
+                                :none => {
+                                    tty = ToLLVMType(ety).Must()
+                                    return llvm::ConstNull(tty)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        (:yield_expr, ExprId) => return EmitExpr(m.1)
+        (:return_expr, ExprId) => {
+            rval = EmitExpr(m.1).Must()
+            if {
+                IsTerminated() => return @cg.*.null_ptr
+            }
+            EmitDefers(0)
+            if {
+                IsTerminated() => return @cg.*.null_ptr
+            }
+            if {
+                IsVoidLike(@cg.*.current_ret_ty) => llvm::BuildRetVoid(@cg.*.builder)
+                else => {
+                    raw_rty = heap::MutVecAsSlice(@cg.*.expr_types)[m.1].SubstCgType()
+                    rty = ResolveType(@cg.*.sema, raw_rty).Must()
+                    casted = CastVal(rval, rty, @cg.*.current_ret_ty).Must()
+                    if {
+                        Cast!(casted)[usize] == 0 => {
+                            r_llvm = ToLLVMType(@cg.*.current_ret_ty).Must()
+                            llvm::BuildRet(@cg.*.builder, llvm::ConstNull(r_llvm))
+                        }
+                        else => llvm::BuildRet(@cg.*.builder, casted)
+                    }
+                }
+            }
+            return @cg.*.null_ptr
+        }
+        (:defer_expr, ExprId) => {
+            heap::VecPush(@cg.*.defer_exprs.&mut, m.1).Must()
+            return @cg.*.null_ptr
+        }
+        :break_expr => {
+            if {
+                IsTerminated().Not().And(Cast!(@cg.*.loop_break_bb)[usize] != 0) => llvm::BuildBr(@cg.*.builder, @cg.*.loop_break_bb)
+            }
+            return @cg.*.null_ptr
+        }
+        :continue_expr => {
+            if {
+                IsTerminated().Not().And(Cast!(@cg.*.loop_cont_bb)[usize] != 0) => llvm::BuildBr(@cg.*.builder, @cg.*.loop_cont_bb)
+            }
+            return @cg.*.null_ptr
+        }
+        (:block_expr, heap::MutVec[ExprId]) => {
+            heap::VecPush(@cg.*.scope_marks.&mut, @cg.*.vars.len).Must()
+            heap::VecPush(@cg.*.defer_marks.&mut, @cg.*.defer_exprs.len).Must()
+            mut last_val = @cg.*.null_ptr
+            for heap::MutVecAsSlice(m.1) using be {
+                if {
+                    IsTerminated() => break
+                }
+                last_val = EmitExpr(be).Must()
+            }
+            dmark = heap::MutVecAsSlice(@cg.*.defer_marks)[@cg.*.defer_marks.len - 1]
+            @cg.*.defer_marks.len -= 1
+            EmitDefers(dmark)
+            @cg.*.defer_exprs.len = dmark
+            mark = heap::MutVecAsSlice(@cg.*.scope_marks)[@cg.*.scope_marks.len - 1]
+            @cg.*.scope_marks.len -= 1
+            @cg.*.vars.len = mark
+            return last_val
+        }
+        (:var_expr, VarExpr) => {
+            vr = m.1
+            raw_vty = heap::MutVecAsSlice(@cg.*.expr_types)[vr.val].SubstCgType()
+            vty = ResolveType(@cg.*.sema, raw_vty).Must()
+            lty = ToLLVMType(vty).Must()
+            mut cname = cstr::ToCStr(vr.name).Must()
+            defer text::MutFree(cname.&mut)
+            alloca = EntryAlloca(lty, text::MutAsString(cname).ptr)
+            if {
+                vr.has_val => {
+                    val_llvm = EmitExpr(vr.val).Must()
+                    if {
+                        Cast!(val_llvm)[usize] != 0 => llvm::BuildStore(@cg.*.builder, val_llvm, alloca)
+                    }
+                }
+            }
+            heap::VecPush(@cg.*.vars.&mut,.{ name vr.name, alloca alloca, ty vty }).Must()
+            return @cg.*.null_ptr
+        }
+        (:assign_expr, AssignExpr) => {
+            asg = m.1
+            val_llvm = EmitExpr(asg.val).Must()
+            raw_vty = heap::MutVecAsSlice(@cg.*.expr_types)[asg.val].SubstCgType()
+            vty = ResolveType(@cg.*.sema, raw_vty).Must()
+            match heap::MutVecAsSlice(@cg.*.arena.*.exprs)[asg.target].node using tm {
+                (:ident_expr, String) => {
+                    iname = tm.1
+                    vopt = LookupCgVar(iname)
+                    match vopt using v {
+                        CodegenVar => {
+                            if {
+                                Cast!(val_llvm)[usize] != 0 => {
+                                    cv_val = CastVal(val_llvm, vty, v.ty).Must()
+                                    llvm::BuildStore(@cg.*.builder, cv_val, v.alloca)
+                                }
+                            }
+                        }
+                        :none => {
+                            lty = ToLLVMType(vty).Must()
+                            mut cname = cstr::ToCStr(iname).Must()
+                            defer text::MutFree(cname.&mut)
+                            alloca = EntryAlloca(lty, text::MutAsString(cname).ptr)
+                            if {
+                                Cast!(val_llvm)[usize] != 0 => llvm::BuildStore(@cg.*.builder, val_llvm, alloca)
+                            }
+                            heap::VecPush(@cg.*.vars.&mut,.{ name iname, alloca alloca, ty vty }).Must()
+                        }
+                    }
+                }
+                else => {
+                    lptr = EmitLValue(asg.target).Must()
+                    if {
+                        (Cast!(lptr)[usize] != 0).And(Cast!(val_llvm)[usize] != 0) => {
+                            raw_tty = heap::MutVecAsSlice(@cg.*.expr_types)[asg.target].SubstCgType()
+                            tty = ResolveType(@cg.*.sema, raw_tty).Must()
+                            cv_val = CastVal(val_llvm, vty, tty).Must()
+                            llvm::BuildStore(@cg.*.builder, cv_val, lptr)
+                        }
+                    }
+                }
+            }
+            return @cg.*.null_ptr
+        }
+        (:addr_expr, AddrExpr) => return EmitLValue(m.1.expr)
+        (:deref_expr, ExprId) => {
+            ptr_val = EmitExpr(m.1).Must()
+            lty = ToLLVMType(ety).Must()
+            return llvm::BuildLoad2(@cg.*.builder, lty, ptr_val, empty_name)
+        }
+        (:member_expr, MemberExpr) => {
+            lptr = EmitLValue(eid).Must()
+            lty = ToLLVMType(ety).Must()
+            if {
+                Cast!(lptr)[usize] == 0 => return llvm::ConstNull(lty)
+            }
+            return llvm::BuildLoad2(@cg.*.builder, lty, lptr, empty_name)
+        }
+        (:index_expr, IndexExpr) => {
+            lptr = EmitLValue(eid).Must()
+            lty = ToLLVMType(ety).Must()
+            if {
+                Cast!(lptr)[usize] == 0 => return llvm::ConstNull(lty)
+            }
+            return llvm::BuildLoad2(@cg.*.builder, lty, lptr, empty_name)
+        }
+        (:struct_expr, heap::MutVec[StructFieldInit]) => return heap::MutVecAsSlice(m.1).EmitStructExpr(ety)
+        (:tuple_expr, heap::MutVec[ExprId]) => {
+            els = heap::MutVecAsSlice(m.1)
+            mut tp_ty = ety
+            mut is_tp = Cast!(:false)[Bool]
+            match heap::MutVecAsSlice(@cg.*.arena.*.types)[tp_ty] {
+                (:tuple_ty, heap::MutVec[TypeId]) => is_tp = :true
+                else => :none
+            }
+            if {
+                Not(is_tp) => {
+                    mut telems = heap::EmptyMutVec()[TypeId]
+                    for els using el {
+                        heap::VecPush(telems.&mut, heap::MutVecAsSlice(@cg.*.expr_types)[el]).Must()
+                    }
+                    tp_ty = AllocType(@cg.*.arena,.(:tuple_ty, telems))
+                }
+            }
+            t_llvm = ToLLVMType(tp_ty).Must()
+            alloca = EntryAlloca(t_llvm, empty_name)
+            repeat els.len using i {
+                fv_raw = EmitExpr(els[i]).Must()
+                raw_fty = heap::MutVecAsSlice(@cg.*.expr_types)[els[i]].SubstCgType()
+                fty = ResolveType(@cg.*.sema, raw_fty).Must()
+                mut dst_fty = fty
+                match heap::MutVecAsSlice(@cg.*.arena.*.types)[tp_ty] using tm {
+                    (:tuple_ty, heap::MutVec[TypeId]) => {
+                        tps = heap::MutVecAsSlice(tm.1)
+                        if { i < tps.len => dst_fty = ResolveType(@cg.*.sema, SubstCgType(tps[i])).Must() }
+                    }
+                    else => :none
+                }
+                fv = CastVal(fv_raw, fty, dst_fty).Must()
+                if {
+                    Cast!(fv)[usize] != 0 => {
+                        fp = llvm::BuildStructGEP2(@cg.*.builder, t_llvm, alloca, Cast!(i)[u32], empty_name)
+                        llvm::BuildStore(@cg.*.builder, fv, fp)
+                    }
+                }
+            }
+            tval = llvm::BuildLoad2(@cg.*.builder, t_llvm, alloca, empty_name)
+            if {
+                tp_ty != ety => return WrapInUnion(tval, tp_ty, ety)
+                else => return tval
+            }
+        }
+        (:array_expr, heap::MutVec[ExprId]) => {
+            lty = ToLLVMType(ety).Must()
+            alloca = EntryAlloca(lty, empty_name)
+            els = heap::MutVecAsSlice(m.1)
+            repeat els.len using i {
+                fv = EmitExpr(els[i]).Must()
+                if {
+                    Cast!(fv)[usize] != 0 => {
+                        mut idxs = heap::EmptyMutVec()[opaque.&mut]
+                        i64_ty = llvm::Int64TypeInContext(@cg.*.llvm_ctx)
+                        z0 = llvm::ConstInt(i64_ty, 0, 0)
+                        ci = llvm::ConstInt(i64_ty, Cast!(i)[u64], 0)
+                        heap::VecPush(idxs.&mut, z0).Must()
+                        heap::VecPush(idxs.&mut, ci).Must()
+                        ep = llvm::BuildGEP2(@cg.*.builder, lty, alloca, heap::VecAsMutSlice(idxs).ptr, 2, empty_name)
+                        llvm::BuildStore(@cg.*.builder, fv, ep)
+                    }
+                }
+            }
+            return llvm::BuildLoad2(@cg.*.builder, lty, alloca, empty_name)
+        }
+        (:cast_call_expr, CastCallExpr) => {
+            cc = m.1
+            src_val = EmitExpr(cc.expr).Must()
+            src_ty = heap::MutVecAsSlice(@cg.*.expr_types)[cc.expr]
+            return CastVal(src_val, src_ty, ety)
+        }
+        (:layout_of_expr, TypeId) => {
+            t_llvm = ToLLVMType(m.1).Must()
+            sz = llvm::ABISizeOfType(@cg.*.target_data, t_llvm)
+            al_u32 = llvm::ABIAlignmentOfType(@cg.*.target_data, t_llvm)
+            al = Cast!(al_u32)[u64]
+            lty = ToLLVMType(ety).Must()
+            alloca = EntryAlloca(lty, empty_name)
+            i64_ty = llvm::Int64TypeInContext(@cg.*.llvm_ctx)
+            fp0 = llvm::BuildStructGEP2(@cg.*.builder, lty, alloca, 0, empty_name)
+            llvm::BuildStore(@cg.*.builder, llvm::ConstInt(i64_ty, sz, 0), fp0)
+            fp1 = llvm::BuildStructGEP2(@cg.*.builder, lty, alloca, 1, empty_name)
+            llvm::BuildStore(@cg.*.builder, llvm::ConstInt(i64_ty, al, 0), fp1)
+            return llvm::BuildLoad2(@cg.*.builder, lty, alloca, empty_name)
+        }
+        (:layout_of_val_expr, ExprId) => {
+            raw_vty = heap::MutVecAsSlice(@cg.*.expr_types)[m.1].SubstCgType()
+            t_llvm = ToLLVMType(raw_vty).Must()
+            sz = llvm::ABISizeOfType(@cg.*.target_data, t_llvm)
+            al_u32 = llvm::ABIAlignmentOfType(@cg.*.target_data, t_llvm)
+            al = Cast!(al_u32)[u64]
+            lty = ToLLVMType(ety).Must()
+            alloca = EntryAlloca(lty, empty_name)
+            i64_ty = llvm::Int64TypeInContext(@cg.*.llvm_ctx)
+            fp0 = llvm::BuildStructGEP2(@cg.*.builder, lty, alloca, 0, empty_name)
+            llvm::BuildStore(@cg.*.builder, llvm::ConstInt(i64_ty, sz, 0), fp0)
+            fp1 = llvm::BuildStructGEP2(@cg.*.builder, lty, alloca, 1, empty_name)
+            llvm::BuildStore(@cg.*.builder, llvm::ConstInt(i64_ty, al, 0), fp1)
+            return llvm::BuildLoad2(@cg.*.builder, lty, alloca, empty_name)
+        }
+        (:type_info_expr, TypeId) => return EmitTypeInfo(m.1, ety)
+        (:type_info_val_expr, ExprId) => {
+            raw_vty = heap::MutVecAsSlice(@cg.*.expr_types)[m.1]
+            return EmitTypeInfo(raw_vty, ety)
+        }
+        (:src_expr, SrcExpr) => {
+            lty = ToLLVMType(ety).Must()
+            alloca = EntryAlloca(lty, empty_name)
+            i64_ty = llvm::Int64TypeInContext(@cg.*.llvm_ctx)
+            line_val = llvm::ConstInt(i64_ty, m.1.line, 0)
+            fp0 = llvm::BuildStructGEP2(@cg.*.builder, lty, alloca, 0, empty_name)
+            llvm::BuildStore(@cg.*.builder, line_val, fp0)
+            sv = MakeStringVal(m.1.file).Must()
+            fp1 = llvm::BuildStructGEP2(@cg.*.builder, lty, alloca, 1, empty_name)
+            llvm::BuildStore(@cg.*.builder, sv, fp1)
+            return llvm::BuildLoad2(@cg.*.builder, lty, alloca, empty_name)
+        }
+        (:bin_expr, BinExpr) => {
+            bn = m.1
+            raw_lhs = EmitExpr(bn.left).Must()
+            raw_rhs = EmitExpr(bn.right).Must()
+            if {
+                (Cast!(raw_lhs)[usize] == 0).Or(Cast!(raw_rhs)[usize] == 0) => {
+                    tty = ToLLVMType(ety).Must()
+                    return llvm::ConstNull(tty)
+                }
+            }
+            l_ty = heap::MutVecAsSlice(@cg.*.expr_types)[bn.left]
+            r_ty = heap::MutVecAsSlice(@cg.*.expr_types)[bn.right]
+            lhs = CastVal(raw_lhs, l_ty, ety).Must()
+            rhs = CastVal(raw_rhs, r_ty, ety).Must()
+            match bn.op {
+                :add => return llvm::BuildAdd(@cg.*.builder, lhs, rhs, empty_name)
+                :sub => return llvm::BuildSub(@cg.*.builder, lhs, rhs, empty_name)
+                :mul => return llvm::BuildMul(@cg.*.builder, lhs, rhs, empty_name)
+                :div => {
+                    is_signed = heap::MutVecAsSlice(@cg.*.arena.*.types)[ety].IsSignedInt()
+                    if {
+                        is_signed => return llvm::BuildSDiv(@cg.*.builder, lhs, rhs, empty_name)
+                        else => return llvm::BuildUDiv(@cg.*.builder, lhs, rhs, empty_name)
+                    }
+                }
+                :mod => {
+                    is_signed = heap::MutVecAsSlice(@cg.*.arena.*.types)[ety].IsSignedInt()
+                    if {
+                        is_signed => return llvm::BuildSRem(@cg.*.builder, lhs, rhs, empty_name)
+                        else => return llvm::BuildURem(@cg.*.builder, lhs, rhs, empty_name)
+                    }
+                }
+            }
+        }
+        (:cmp_expr, CmpExpr) => {
+            cm = m.1
+            lhs = EmitExpr(cm.left).Must()
+            raw_rhs = EmitExpr(cm.right).Must()
+            if {
+                (Cast!(lhs)[usize] == 0).Or(Cast!(raw_rhs)[usize] == 0) => {
+                    i32_ty = llvm::Int32TypeInContext(@cg.*.llvm_ctx)
+                    return llvm::ConstInt(i32_ty, 0, 0)
+                }
+            }
+            raw_lty = heap::MutVecAsSlice(@cg.*.expr_types)[cm.left].SubstCgType()
+            lty = ResolveType(@cg.*.sema, raw_lty).Must()
+            raw_rty = heap::MutVecAsSlice(@cg.*.expr_types)[cm.right].SubstCgType()
+            rty = ResolveType(@cg.*.sema, raw_rty).Must()
+            mut cmp_lhs = lhs
+            mut cmp_rhs = CastVal(raw_rhs, rty, lty).Must()
+            match heap::MutVecAsSlice(@cg.*.arena.*.types)[lty] using ltm {
+                (:union_ty, heap::MutVec[TypeId]) => {
+                    if {
+                        heap::MutVecAsSlice(ltm.1).IsUnitUnion().Not() => {
+                            if {
+                                Cast!(lhs)[usize] != 0 => cmp_lhs = llvm::BuildExtractValue(@cg.*.builder, lhs, 0, empty_name)
+                            }
+                            if {
+                                Cast!(cmp_rhs)[usize] != 0 => cmp_rhs = llvm::BuildExtractValue(@cg.*.builder, cmp_rhs, 0, empty_name)
+                            }
+                        }
+                    }
+                }
+                else => :none
+            }
+            is_signed = heap::MutVecAsSlice(@cg.*.arena.*.types)[lty].IsSignedInt()
+            mut pred = 32
+            match cm.op {
+                :eq => pred = 32
+                :ne => pred = 33
+                :lt => {
+                    if { is_signed => pred = 40 else => pred = 36 }
+                }
+                :le => {
+                    if { is_signed => pred = 41 else => pred = 37 }
+                }
+                :gt => {
+                    if { is_signed => pred = 38 else => pred = 34 }
+                }
+                :ge => {
+                    if { is_signed => pred = 39 else => pred = 35 }
+                }
+            }
+            cmp_i1 = llvm::BuildICmp(@cg.*.builder, pred, cmp_lhs, cmp_rhs, empty_name)
+            i32_ty = llvm::Int32TypeInContext(@cg.*.llvm_ctx)
+            return llvm::BuildZExt(@cg.*.builder, cmp_i1, i32_ty, empty_name)
+        }
+        (:call_expr, CallExpr) => return EmitCallExpr(m.1, ety)
+        (:if_expr, heap::MutVec[IfArm]) => return heap::MutVecAsSlice(m.1).EmitIfExpr(ety)
+        (:until_expr, LoopExpr) => {
+            un = m.1
+            cond_bb = llvm::AppendBasicBlockInContext(@cg.*.llvm_ctx, @cg.*.current_fn, "un.cond\0".ptr)
+            body_bb = llvm::AppendBasicBlockInContext(@cg.*.llvm_ctx, @cg.*.current_fn, "un.body\0".ptr)
+            end_bb = llvm::AppendBasicBlockInContext(@cg.*.llvm_ctx, @cg.*.current_fn, "un.end\0".ptr)
+            prev_brk = @cg.*.loop_break_bb
+            prev_cont = @cg.*.loop_cont_bb
+            @cg.*.loop_break_bb = end_bb
+            @cg.*.loop_cont_bb = cond_bb
+            llvm::BuildBr(@cg.*.builder, cond_bb)
+            llvm::PositionBuilderAtEnd(@cg.*.builder, cond_bb)
+            raw_cv = EmitExpr(un.cond_or_iter).Must()
+            i32_ty = llvm::Int32TypeInContext(@cg.*.llvm_ctx)
+            zero = llvm::ConstInt(i32_ty, 0, 0)
+            mut cv = if {
+                Cast!(raw_cv)[usize] == 0 => zero
+                else => raw_cv
+            }
+            match heap::MutVecAsSlice(@cg.*.arena.*.exprs)[un.cond_or_iter].node using cn {
+                (:ident_expr, String) => :none
+                (:str_expr, String) => :none
+                (:sym_expr, String) => cv = if { text::Eq(cn.1, "true") => llvm::ConstInt(i32_ty, 1, 0) else => zero }
+                else => :none
+            }
+            c_bool = llvm::BuildICmp(@cg.*.builder, 32, cv, zero, empty_name)
+            llvm::BuildCondBr(@cg.*.builder, c_bool, body_bb, end_bb)
+            llvm::PositionBuilderAtEnd(@cg.*.builder, body_bb)
+            EmitExpr(un.body).Must()
+            if {
+                IsTerminated().Not() => llvm::BuildBr(@cg.*.builder, cond_bb)
+            }
+            llvm::PositionBuilderAtEnd(@cg.*.builder, end_bb)
+            @cg.*.loop_break_bb = prev_brk
+            @cg.*.loop_cont_bb = prev_cont
+            return @cg.*.null_ptr
+        }
+        (:for_expr, LoopExpr) => return EmitForExpr(m.1)
+        (:match_expr, MatchExpr) => return EmitMatchExpr(m.1, ety)
+        (:while_expr, LoopExpr) => {
+            wh = m.1
+            cond_bb = llvm::AppendBasicBlockInContext(@cg.*.llvm_ctx, @cg.*.current_fn, "wh.cond\0".ptr)
+            body_bb = llvm::AppendBasicBlockInContext(@cg.*.llvm_ctx, @cg.*.current_fn, "wh.body\0".ptr)
+            end_bb = llvm::AppendBasicBlockInContext(@cg.*.llvm_ctx, @cg.*.current_fn, "wh.end\0".ptr)
+            prev_brk = @cg.*.loop_break_bb
+            prev_cont = @cg.*.loop_cont_bb
+            @cg.*.loop_break_bb = end_bb
+            @cg.*.loop_cont_bb = cond_bb
+            llvm::BuildBr(@cg.*.builder, cond_bb)
+            llvm::PositionBuilderAtEnd(@cg.*.builder, cond_bb)
+            raw_cv = EmitExpr(wh.cond_or_iter).Must()
+            i32_ty = llvm::Int32TypeInContext(@cg.*.llvm_ctx)
+            zero = llvm::ConstInt(i32_ty, 0, 0)
+            mut cv = if {
+                Cast!(raw_cv)[usize] == 0 => zero
+                else => raw_cv
+            }
+            match heap::MutVecAsSlice(@cg.*.arena.*.exprs)[wh.cond_or_iter].node using cn {
+                (:ident_expr, String) => :none
+                (:str_expr, String) => :none
+                (:sym_expr, String) => cv = if { text::Eq(cn.1, "true") => llvm::ConstInt(i32_ty, 1, 0) else => zero }
+                else => :none
+            }
+            c_bool = llvm::BuildICmp(@cg.*.builder, 33, cv, zero, empty_name)
+            llvm::BuildCondBr(@cg.*.builder, c_bool, body_bb, end_bb)
+            llvm::PositionBuilderAtEnd(@cg.*.builder, body_bb)
+            EmitExpr(wh.body).Must()
+            if {
+                IsTerminated().Not() => llvm::BuildBr(@cg.*.builder, cond_bb)
+            }
+            llvm::PositionBuilderAtEnd(@cg.*.builder, end_bb)
+            @cg.*.loop_break_bb = prev_brk
+            @cg.*.loop_cont_bb = prev_cont
+            return @cg.*.null_ptr
+        }
+        (:repeat_expr, LoopExpr) => {
+            rp = m.1
+            cnt_val = EmitExpr(rp.cond_or_iter).Must()
+            i64_ty = llvm::Int64TypeInContext(@cg.*.llvm_ctx)
+            idx_alloca = EntryAlloca(i64_ty, "rp.idx\0".ptr)
+            llvm::BuildStore(@cg.*.builder, llvm::ConstInt(i64_ty, 0, 0), idx_alloca)
+            cond_bb = llvm::AppendBasicBlockInContext(@cg.*.llvm_ctx, @cg.*.current_fn, "rp.cond\0".ptr)
+            body_bb = llvm::AppendBasicBlockInContext(@cg.*.llvm_ctx, @cg.*.current_fn, "rp.body\0".ptr)
+            step_bb = llvm::AppendBasicBlockInContext(@cg.*.llvm_ctx, @cg.*.current_fn, "rp.step\0".ptr)
+            end_bb = llvm::AppendBasicBlockInContext(@cg.*.llvm_ctx, @cg.*.current_fn, "rp.end\0".ptr)
+            prev_brk = @cg.*.loop_break_bb
+            prev_cont = @cg.*.loop_cont_bb
+            @cg.*.loop_break_bb = end_bb
+            @cg.*.loop_cont_bb = step_bb
+            llvm::BuildBr(@cg.*.builder, cond_bb)
+            llvm::PositionBuilderAtEnd(@cg.*.builder, cond_bb)
+            cur_idx = llvm::BuildLoad2(@cg.*.builder, i64_ty, idx_alloca, empty_name)
+            c_bool = llvm::BuildICmp(@cg.*.builder, 36, cur_idx, cnt_val, empty_name)
+            llvm::BuildCondBr(@cg.*.builder, c_bool, body_bb, end_bb)
+            llvm::PositionBuilderAtEnd(@cg.*.builder, body_bb)
+            heap::VecPush(@cg.*.scope_marks.&mut, @cg.*.vars.len).Must()
+            if {
+                rp.has_binder => heap::VecPush(@cg.*.vars.&mut,.{ name rp.binder, alloca idx_alloca, ty @cg.*.sema.*.usize_ty }).Must()
+            }
+            EmitExpr(rp.body).Must()
+            mark = heap::MutVecAsSlice(@cg.*.scope_marks)[@cg.*.scope_marks.len - 1]
+            @cg.*.scope_marks.len -= 1
+            @cg.*.vars.len = mark
+            if {
+                IsTerminated().Not() => llvm::BuildBr(@cg.*.builder, step_bb)
+            }
+            llvm::PositionBuilderAtEnd(@cg.*.builder, step_bb)
+            nxt_idx = llvm::BuildAdd(@cg.*.builder, llvm::BuildLoad2(@cg.*.builder, i64_ty, idx_alloca, empty_name), llvm::ConstInt(i64_ty, 1, 0), empty_name)
+            llvm::BuildStore(@cg.*.builder, nxt_idx, idx_alloca)
+            llvm::BuildBr(@cg.*.builder, cond_bb)
+            llvm::PositionBuilderAtEnd(@cg.*.builder, end_bb)
+            @cg.*.loop_break_bb = prev_brk
+            @cg.*.loop_cont_bb = prev_cont
+            return @cg.*.null_ptr
+        }
+        else => {
+            if {
+                IsVoidLike(ety) => return @cg.*.null_ptr
+                else => {
+                    tty = ToLLVMType(ety).Must()
+                    return llvm::ConstNull(tty)
+                }
+            }
+        }
+    }
+}
+
+fun MangleLlvmName (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, mod_name String, name String) String {
+    mut buf = text::EmptyMutDynamicString()
+    text::Push(buf.&mut, mod_name).Must()
+    text::Push(buf.&mut, "__").Must()
+    text::Push(buf.&mut, name).Must()
+    return text::MutAsString(buf)
+}
+
+fun MakeConstStruct (@cg CodegenState.&mut, vals heap::MutVec[opaque.&mut]) opaque.&mut {
+    mut v = vals
+    mut ptr = Cast!(0)[opaque.&mut.&mut]
+    if {
+        v.len > 0 => ptr = heap::VecAsMutSlice(v).ptr
+    }
+    return llvm::ConstStructInContext(@cg.*.llvm_ctx, ptr, Cast!(v.len)[u32], 0)
+}
+
+fun MakeLlvmStructType (@cg CodegenState.&mut, tys heap::MutVec[opaque.&mut]) opaque.&mut {
+    mut t = tys
+    mut ptr = Cast!(0)[opaque.&mut.&mut]
+    if {
+        t.len > 0 => ptr = heap::VecAsMutSlice(t).ptr
+    }
+    return llvm::StructTypeInContext(@cg.*.llvm_ctx, ptr, Cast!(t.len)[u32], 0)
+}
+
+fun MakeConstStrVal (@cg CodegenState.&mut, @heap heap::Heap.&, @logger Logger, @fs fs::Fs.&, @src SourceLocation, s String) opaque.&mut {
+    i8_ty = llvm::Int8TypeInContext(@cg.*.llvm_ctx)
+    i64_ty = llvm::Int64TypeInContext(@cg.*.llvm_ctx)
+    ptr_ty = llvm::PointerTypeInContext(@cg.*.llvm_ctx, 0)
+    mut sptr = llvm::ConstNull(ptr_ty)
+    if {
+        s.len > 0 => {
+            mut byte_vals = heap::EmptyMutVec()[opaque.&mut]
+            repeat s.len using i {
+                b = (Cast!(s.ptr)[usize] + i).Cast!()[u8.&].*.Cast!()[u64]
+                heap::VecPush(byte_vals.&mut, llvm::ConstInt(i8_ty, b, 0)).Must()
+            }
+            arr_ty = llvm::ArrayType2(i8_ty, Cast!(s.len)[u64])
+            arr_val = llvm::ConstArray2(i8_ty, heap::VecAsMutSlice(byte_vals).ptr, Cast!(s.len)[u64])
+            gv = llvm::AddGlobal(@cg.*.llvm_mod, arr_ty, ".ti.str\0".ptr)
+            llvm::SetInitializer(gv, arr_val)
+            llvm::SetGlobalConstant(gv, 1)
+            llvm::SetLinkage(gv, 8)
+            sptr = gv
+        }
+    }
+    mut fields = heap::EmptyMutVec()[opaque.&mut]
+    heap::VecPush(fields.&mut, sptr).Must()
+    heap::VecPush(fields.&mut, llvm::ConstInt(i64_ty, Cast!(s.len)[u64], 0)).Must()
+    return MakeConstStruct(fields)
+}
+
+fun MakeConstLayout (@cg CodegenState.&mut, @heap heap::Heap.&, @logger Logger, @fs fs::Fs.&, @src SourceLocation, rty TypeId) opaque.&mut {
+    i64_ty = llvm::Int64TypeInContext(@cg.*.llvm_ctx)
+    mut sz = Cast!(0)[u64]
+    mut al = Cast!(1)[u64]
+    if {
+        IsVoidLike(rty).Not() => {
+            lty = ToLLVMType(rty).Must()
+            sz = llvm::ABISizeOfType(@cg.*.target_data, lty)
+            al = llvm::ABIAlignmentOfType(@cg.*.target_data, lty)
+        }
+    }
+    mut fields = heap::EmptyMutVec()[opaque.&mut]
+    heap::VecPush(fields.&mut, llvm::ConstInt(i64_ty, sz, 0)).Must()
+    heap::VecPush(fields.&mut, llvm::ConstInt(i64_ty, al, 0)).Must()
+    return MakeConstStruct(fields)
+}
+
+fun MakeConstSlice (@cg CodegenState.&mut, @heap heap::Heap.&, @logger Logger, @fs fs::Fs.&, @src SourceLocation, elem_ty opaque.&mut, elems heap::MutVec[opaque.&mut]) opaque.&mut {
+    mut e = elems
+    i64_ty = llvm::Int64TypeInContext(@cg.*.llvm_ctx)
+    ptr_ty = llvm::PointerTypeInContext(@cg.*.llvm_ctx, 0)
+    mut dptr = llvm::ConstNull(ptr_ty)
+    if {
+        e.len > 0 => {
+            arr_ty = llvm::ArrayType2(elem_ty, Cast!(e.len)[u64])
+            arr_val = llvm::ConstArray2(elem_ty, heap::VecAsMutSlice(e).ptr, Cast!(e.len)[u64])
+            gv = llvm::AddGlobal(@cg.*.llvm_mod, arr_ty, ".ti.arr\0".ptr)
+            llvm::SetInitializer(gv, arr_val)
+            llvm::SetGlobalConstant(gv, 1)
+            llvm::SetLinkage(gv, 8)
+            dptr = gv
+        }
+    }
+    mut fields = heap::EmptyMutVec()[opaque.&mut]
+    heap::VecPush(fields.&mut, dptr).Must()
+    heap::VecPush(fields.&mut, llvm::ConstInt(i64_ty, Cast!(e.len)[u64], 0)).Must()
+    return MakeConstStruct(fields)
+}
+
+fun MakeConstFieldInfo (@cg CodegenState.&mut, @heap heap::Heap.&, @logger Logger, @fs fs::Fs.&, @src SourceLocation, name String, offset u64, info_ptr opaque.&mut) opaque.&mut {
+    i64_ty = llvm::Int64TypeInContext(@cg.*.llvm_ctx)
+    mut fields = heap::EmptyMutVec()[opaque.&mut]
+    heap::VecPush(fields.&mut, MakeConstStrVal(name)).Must()
+    heap::VecPush(fields.&mut, llvm::ConstInt(i64_ty, offset, 0)).Must()
+    heap::VecPush(fields.&mut, info_ptr).Must()
+    return MakeConstStruct(fields)
+}
+
+fun FieldInfoLlvmType (@cg CodegenState.&mut, @heap heap::Heap.&, @logger Logger, @fs fs::Fs.&, @src SourceLocation) opaque.&mut {
+    i64_ty = llvm::Int64TypeInContext(@cg.*.llvm_ctx)
+    ptr_ty = llvm::PointerTypeInContext(@cg.*.llvm_ctx, 0)
+    mut f = heap::EmptyMutVec()[opaque.&mut]
+    heap::VecPush(f.&mut, @cg.*.str_ty_llvm).Must()
+    heap::VecPush(f.&mut, i64_ty).Must()
+    heap::VecPush(f.&mut, ptr_ty).Must()
+    return MakeLlvmStructType(f)
+}
+
+fun LayoutLlvmType (@cg CodegenState.&mut, @heap heap::Heap.&, @logger Logger, @fs fs::Fs.&, @src SourceLocation) opaque.&mut {
+    i64_ty = llvm::Int64TypeInContext(@cg.*.llvm_ctx)
+    mut f = heap::EmptyMutVec()[opaque.&mut]
+    heap::VecPush(f.&mut, i64_ty).Must()
+    heap::VecPush(f.&mut, i64_ty).Must()
+    return MakeLlvmStructType(f)
+}
+
+fun TypeInfoPayloadType (@cg CodegenState.&mut, @heap heap::Heap.&, @logger Logger, @fs fs::Fs.&, @src SourceLocation, tag u64) opaque.&mut {
+    i32_ty = llvm::Int32TypeInContext(@cg.*.llvm_ctx)
+    i64_ty = llvm::Int64TypeInContext(@cg.*.llvm_ctx)
+    ptr_ty = llvm::PointerTypeInContext(@cg.*.llvm_ctx, 0)
+    layout_ty = LayoutLlvmType()
+    str_ty = @cg.*.str_ty_llvm
+    slice_ty = @cg.*.str_ty_llvm
+    mut f = heap::EmptyMutVec()[opaque.&mut]
+    if {
+        tag == 0 => {
+            heap::VecPush(f.&mut, layout_ty).Must()
+            heap::VecPush(f.&mut, i32_ty).Must()
+        }
+        tag == 1 => {
+            heap::VecPush(f.&mut, str_ty).Must()
+            heap::VecPush(f.&mut, layout_ty).Must()
+        }
+        tag == 4 => {
+            heap::VecPush(f.&mut, layout_ty).Must()
+            heap::VecPush(f.&mut, i32_ty).Must()
+            heap::VecPush(f.&mut, ptr_ty).Must()
+        }
+        tag == 5 => {
+            heap::VecPush(f.&mut, layout_ty).Must()
+            heap::VecPush(f.&mut, i64_ty).Must()
+            heap::VecPush(f.&mut, ptr_ty).Must()
+        }
+        tag == 6 => {
+            heap::VecPush(f.&mut, str_ty).Must()
+            heap::VecPush(f.&mut, layout_ty).Must()
+            heap::VecPush(f.&mut, slice_ty).Must()
+        }
+        tag == 7 => {
+            heap::VecPush(f.&mut, layout_ty).Must()
+            heap::VecPush(f.&mut, slice_ty).Must()
+        }
+        tag == 8 => {
+            heap::VecPush(f.&mut, str_ty).Must()
+            heap::VecPush(f.&mut, layout_ty).Must()
+            heap::VecPush(f.&mut, slice_ty).Must()
+        }
+        tag == 11 => {
+            heap::VecPush(f.&mut, layout_ty).Must()
+            heap::VecPush(f.&mut, slice_ty).Must()
+            heap::VecPush(f.&mut, slice_ty).Must()
+            heap::VecPush(f.&mut, ptr_ty).Must()
+            heap::VecPush(f.&mut, i32_ty).Must()
+        }
+        else => {
+            heap::VecPush(f.&mut, layout_ty).Must()
+        }
+    }
+    return MakeLlvmStructType(f)
+}
+
+fun ClassifyTypeInfoTag (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, rty TypeId) u64 {
+    if {
+        TypesEqual(@cg.*.arena, rty, @cg.*.sema.*.str_ty) => return 2
+    }
+    match heap::MutVecAsSlice(@cg.*.arena.*.types)[rty] using tm {
+        :s8_ty or :s16_ty or :s32_ty or :s64_ty or :u8_ty or :u16_ty or :u32_ty or :u64_ty or :usize_ty or :ssize_ty => return 0
+        (:sym_ty, String) => return 1
+        (:ptr_ty, PtrType) => return 4
+        (:arr_ty, ArrType) => return 5
+        (:struct_ty, heap::MutVec[StructFieldType]) => return 6
+        (:tuple_ty, heap::MutVec[TypeId]) => return 7
+        (:union_ty, heap::MutVec[TypeId]) => {
+            vars = heap::MutVecAsSlice(tm.1)
+            if {
+                vars.len == 2 => {
+                    v0 = ResolveType(@cg.*.sema, vars[0]).Must()
+                    v1 = ResolveType(@cg.*.sema, vars[1]).Must()
+                    match heap::MutVecAsSlice(@cg.*.arena.*.types)[v0] using m0 {
+                        (:sym_ty, String) => {
+                            match heap::MutVecAsSlice(@cg.*.arena.*.types)[v1] using m1 {
+                                (:sym_ty, String) => {
+                                    is_tf = text::Eq(m0.1, "true").And(text::Eq(m1.1, "false"))
+                                    is_ft = text::Eq(m0.1, "false").And(text::Eq(m1.1, "true"))
+                                    if {
+                                        Or(is_tf, is_ft) => return 3
+                                    }
+                                }
+                                else => :none
+                            }
+                        }
+                        else => :none
+                    }
+                }
+            }
+            return 8
+        }
+        :opaque_ty => return 9
+        :never_ty => return 10
+        (:fn_ty, FnType) => return 11
+        else => return 9
+    }
+}
+
+fun EmitTypeInfoGlobal (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, target_ty TypeId, ti_ty TypeId) Result[opaque.&mut, String] {
+    sty = SubstCgType(target_ty)
+    rty = ResolveType(@cg.*.sema, sty).Must()
+    match hash::MapGet(@cg.*.ti_cache, rty) using cached_gv {
+        opaque.&mut => return cached_gv
+        :none => :none
+    }
+    i32_ty = llvm::Int32TypeInContext(@cg.*.llvm_ctx)
+    i64_ty = llvm::Int64TypeInContext(@cg.*.llvm_ctx)
+    ptr_ty = llvm::PointerTypeInContext(@cg.*.llvm_ctx, 0)
+    tag = ClassifyTypeInfoTag(rty)
+    pay_ty = TypeInfoPayloadType(tag)
+    mut gv_fields = heap::EmptyMutVec()[opaque.&mut]
+    heap::VecPush(gv_fields.&mut, i32_ty).Must()
+    heap::VecPush(gv_fields.&mut, pay_ty).Must()
+    concrete_ty = MakeLlvmStructType(gv_fields)
+
+    mut gname = text::EmptyMutDynamicString()
+    text::Push(gname.&mut, ".ti.").Must()
+    text::PushU64(gname.&mut, Cast!(rty)[u64]).Must()
+    gname_s = text::MutAsString(gname)
+    mut cgname = cstr::ToCStr(gname_s).Must()
+    cgname_s = text::MutAsString(cgname)
+    gv = llvm::AddGlobal(@cg.*.llvm_mod, concrete_ty, cgname_s.ptr)
+    text::MutFree(cgname.&mut)
+    text::MutFree(gname.&mut)
+    llvm::SetGlobalConstant(gv, 1)
+    llvm::SetLinkage(gv, 8)
+    hash::MapInsert(@cg.*.ti_cache.&mut, rty, gv).Must()
+
+    if {
+        @cg.*.ti_depth >= 12 => {
+            llvm::SetInitializer(gv, llvm::ConstNull(concrete_ty))
+            return gv
+        }
+    }
+    @cg.*.ti_depth += 1
+
+    layout_val = MakeConstLayout(rty)
+    mut pay_vals = heap::EmptyMutVec()[opaque.&mut]
+    node = heap::MutVecAsSlice(@cg.*.arena.*.types)[rty]
+    if {
+        tag == 0 => {
+            signed_val = if { IsSignedInt(node) => Cast!(1)[u64] else => Cast!(0)[u64] }
+            heap::VecPush(pay_vals.&mut, layout_val).Must()
+            heap::VecPush(pay_vals.&mut, llvm::ConstInt(i32_ty, signed_val, 0)).Must()
+        }
+        tag == 1 => {
+            mut sname = ""
+            match node using sm {
+                (:sym_ty, String) => sname = sm.1
+                else => :none
+            }
+            heap::VecPush(pay_vals.&mut, MakeConstStrVal(sname)).Must()
+            heap::VecPush(pay_vals.&mut, layout_val).Must()
+        }
+        tag == 4 => {
+            mut is_mut_u = Cast!(0)[u64]
+            mut elem_gv = llvm::ConstNull(ptr_ty)
+            match node using pm {
+                (:ptr_ty, PtrType) => {
+                    is_mut_u = if { pm.1.is_mut => Cast!(1)[u64] else => Cast!(0)[u64] }
+                    elem_gv = EmitTypeInfoGlobal(pm.1.elem, ti_ty).Must()
+                }
+                else => :none
+            }
+            heap::VecPush(pay_vals.&mut, layout_val).Must()
+            heap::VecPush(pay_vals.&mut, llvm::ConstInt(i32_ty, is_mut_u, 0)).Must()
+            heap::VecPush(pay_vals.&mut, elem_gv).Must()
+        }
+        tag == 5 => {
+            mut alen = Cast!(0)[u64]
+            mut elem_gv = llvm::ConstNull(ptr_ty)
+            match node using am {
+                (:arr_ty, ArrType) => {
+                    alen = Cast!(am.1.size)[u64]
+                    elem_gv = EmitTypeInfoGlobal(am.1.elem, ti_ty).Must()
+                }
+                else => :none
+            }
+            heap::VecPush(pay_vals.&mut, layout_val).Must()
+            heap::VecPush(pay_vals.&mut, llvm::ConstInt(i64_ty, alen, 0)).Must()
+            heap::VecPush(pay_vals.&mut, elem_gv).Must()
+        }
+        tag == 6 => {
+            s_llvm = ToLLVMType(rty).Must()
+            fi_ty = FieldInfoLlvmType()
+            mut fi_vals = heap::EmptyMutVec()[opaque.&mut]
+            match node using sm {
+                (:struct_ty, heap::MutVec[StructFieldType]) => {
+                    sfs = heap::MutVecAsSlice(sm.1)
+                    repeat sfs.len using i {
+                        off = llvm::OffsetOfElement(@cg.*.target_data, s_llvm, Cast!(i)[u32])
+                        f_ti = EmitTypeInfoGlobal(sfs[i].ty, ti_ty).Must()
+                        heap::VecPush(fi_vals.&mut, MakeConstFieldInfo(sfs[i].name, off, f_ti)).Must()
+                    }
+                }
+                else => :none
+            }
+            heap::VecPush(pay_vals.&mut, MakeConstStrVal("struct")).Must()
+            heap::VecPush(pay_vals.&mut, layout_val).Must()
+            heap::VecPush(pay_vals.&mut, MakeConstSlice(fi_ty, fi_vals)).Must()
+        }
+        tag == 7 => {
+            t_llvm = ToLLVMType(rty).Must()
+            fi_ty = FieldInfoLlvmType()
+            mut fi_vals = heap::EmptyMutVec()[opaque.&mut]
+            match node using tm {
+                (:tuple_ty, heap::MutVec[TypeId]) => {
+                    els = heap::MutVecAsSlice(tm.1)
+                    repeat els.len using i {
+                        off = llvm::OffsetOfElement(@cg.*.target_data, t_llvm, Cast!(i)[u32])
+                        mut idx_s = text::EmptyMutDynamicString()
+                        text::PushU64(idx_s.&mut, Cast!(i)[u64]).Discard()
+                        f_ti = EmitTypeInfoGlobal(els[i], ti_ty).Must()
+                        idx_str = text::MutAsString(idx_s)
+                        heap::VecPush(fi_vals.&mut, MakeConstFieldInfo(idx_str, off, f_ti)).Must()
+                        text::MutFree(idx_s.&mut)
+                    }
+                }
+                else => :none
+            }
+            heap::VecPush(pay_vals.&mut, layout_val).Must()
+            heap::VecPush(pay_vals.&mut, MakeConstSlice(fi_ty, fi_vals)).Must()
+        }
+        tag == 8 => {
+            mut v_ptrs = heap::EmptyMutVec()[opaque.&mut]
+            match node using um {
+                (:union_ty, heap::MutVec[TypeId]) => {
+                    vars = heap::MutVecAsSlice(um.1)
+                    repeat vars.len using i {
+                        v_ti = EmitTypeInfoGlobal(vars[i], ti_ty).Must()
+                        heap::VecPush(v_ptrs.&mut, v_ti).Must()
+                    }
+                }
+                else => :none
+            }
+            heap::VecPush(pay_vals.&mut, MakeConstStrVal("union")).Must()
+            heap::VecPush(pay_vals.&mut, layout_val).Must()
+            heap::VecPush(pay_vals.&mut, MakeConstSlice(ptr_ty, v_ptrs)).Must()
+        }
+        tag == 11 => {
+            fi_ty = FieldInfoLlvmType()
+            mut cap_vals = heap::EmptyMutVec()[opaque.&mut]
+            mut par_ptrs = heap::EmptyMutVec()[opaque.&mut]
+            mut ret_ptr = llvm::ConstNull(ptr_ty)
+            mut is_var = Cast!(0)[u64]
+            match node using fm {
+                (:fn_ty, FnType) => {
+                    caps = heap::MutVecAsSlice(fm.1.captured)
+                    repeat caps.len using i {
+                        c_ti = EmitTypeInfoGlobal(caps[i].ty, ti_ty).Must()
+                        heap::VecPush(cap_vals.&mut, MakeConstFieldInfo(caps[i].name, 0, c_ti)).Must()
+                    }
+                    pars = heap::MutVecAsSlice(fm.1.params)
+                    repeat pars.len using i {
+                        p_ti = EmitTypeInfoGlobal(pars[i], ti_ty).Must()
+                        heap::VecPush(par_ptrs.&mut, p_ti).Must()
+                    }
+                    ret_ptr = EmitTypeInfoGlobal(fm.1.ret, ti_ty).Must()
+                    is_var = if { fm.1.is_variadic => Cast!(1)[u64] else => Cast!(0)[u64] }
+                }
+                else => :none
+            }
+            heap::VecPush(pay_vals.&mut, layout_val).Must()
+            heap::VecPush(pay_vals.&mut, MakeConstSlice(fi_ty, cap_vals)).Must()
+            heap::VecPush(pay_vals.&mut, MakeConstSlice(ptr_ty, par_ptrs)).Must()
+            heap::VecPush(pay_vals.&mut, ret_ptr).Must()
+            heap::VecPush(pay_vals.&mut, llvm::ConstInt(i32_ty, is_var, 0)).Must()
+        }
+        else => {
+            heap::VecPush(pay_vals.&mut, layout_val).Must()
+        }
+    }
+    @cg.*.ti_depth -= 1
+
+    mut init_fields = heap::EmptyMutVec()[opaque.&mut]
+    heap::VecPush(init_fields.&mut, llvm::ConstInt(i32_ty, tag, 0)).Must()
+    heap::VecPush(init_fields.&mut, MakeConstStruct(pay_vals)).Must()
+    llvm::SetInitializer(gv, MakeConstStruct(init_fields))
+    return gv
+}
+
+fun EmitTypeInfo (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, target_ty TypeId, ti_ty TypeId) Result[opaque.&mut, String] {
+    gv = EmitTypeInfoGlobal(target_ty, ti_ty).Must()
+    lty = ToLLVMType(ti_ty).Must()
+    sty = SubstCgType(target_ty)
+    rty = ResolveType(@cg.*.sema, sty).Must()
+    tag = ClassifyTypeInfoTag(rty)
+    pay_ty = TypeInfoPayloadType(tag)
+    i32_ty = llvm::Int32TypeInContext(@cg.*.llvm_ctx)
+    mut gv_fields = heap::EmptyMutVec()[opaque.&mut]
+    heap::VecPush(gv_fields.&mut, i32_ty).Must()
+    heap::VecPush(gv_fields.&mut, pay_ty).Must()
+    concrete_ty = MakeLlvmStructType(gv_fields)
+
+    alloca = EntryAlloca(lty, "ti\0".ptr)
+    llvm::BuildStore(@cg.*.builder, llvm::ConstNull(lty), alloca)
+    cval = llvm::BuildLoad2(@cg.*.builder, concrete_ty, gv, "\0".ptr)
+    llvm::BuildStore(@cg.*.builder, cval, alloca)
+    return llvm::BuildLoad2(@cg.*.builder, lty, alloca, "\0".ptr)
+}
+
+fun CompileFilesToObject (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, sema SemaContext.&mut, files heap::MutVec[ParsedFile], triple String, opt_level OptLevel, out_obj_path String) Result[:none, String] {
+    InitTargets()
+
+    mut ctriple = cstr::ToCStr(triple).Must()
+    defer text::MutFree(ctriple.&mut)
+    mut target_ref = Cast!(0)[opaque.&mut]
+    mut terr = Cast!(0)[u8.&mut]
+    trc = llvm::GetTargetFromTriple(text::MutAsString(ctriple).ptr, target_ref.&mut, terr.&mut)
+    if {
+        Cast!(terr)[usize] != 0 => llvm::DisposeMessage(terr)
+    }
+    if {
+        trc != 0 => return.(:error, "failed to get LLVM target from triple")
+    }
+    mut opt_c = 0
+    match opt_level {
+        :none => opt_c = 0
+        :less => opt_c = 1
+        :default => opt_c = 2
+        :aggressive => opt_c = 3
+    }
+    tm = llvm::CreateTargetMachine(target_ref, text::MutAsString(ctriple).ptr, "generic\0".ptr, "\0".ptr, opt_c, 2, 0)
+    defer llvm::DisposeTargetMachine(tm)
+    td = llvm::CreateTargetDataLayout(tm)
+    defer llvm::DisposeTargetData(td)
+
+    llvm_ctx = llvm::ContextCreate()
+    defer llvm::ContextDispose(llvm_ctx)
+    llvm_mod = llvm::ModuleCreateWithNameInContext("hart_mod\0".ptr, llvm_ctx)
+    defer llvm::DisposeModule(llvm_mod)
+    builder = llvm::CreateBuilderInContext(llvm_ctx)
+    defer llvm::DisposeBuilder(builder)
+
+    llvm::SetTarget(llvm_mod, text::MutAsString(ctriple).ptr)
+    dl_str = llvm::CopyStringRepOfTargetData(td)
+    llvm::SetDataLayout(llvm_mod, dl_str)
+    llvm::DisposeMessage(dl_str)
+
+    mut str_fields = heap::EmptyMutVec()[opaque.&mut]
+    heap::VecPush(str_fields.&mut, llvm::PointerTypeInContext(llvm_ctx, 0)).Must()
+    heap::VecPush(str_fields.&mut, llvm::Int64TypeInContext(llvm_ctx)).Must()
+    str_ty_llvm = llvm::StructTypeInContext(llvm_ctx, heap::VecAsMutSlice(str_fields).ptr, 2, 0)
+
+    mut cg_s =.{
+        llvm_ctx llvm_ctx,
+        llvm_mod llvm_mod,
+        builder builder,
+        target_data td,
+        sema sema,
+        arena sema.*.arena,
+        expr_types sema.*.expr_types,
+        fn_map hash::EmptyMap()[String, opaque.&mut],
+        fn_ty_map hash::EmptyMap()[String, opaque.&mut],
+        fn_sigs hash::EmptyMap()[String, Signature],
+        poly_defs hash::EmptyMap()[String, Definition],
+        poly_mods hash::EmptyMap()[String, String],
+        nonpoly_defs hash::EmptyMap()[String, Definition],
+        nonpoly_mods hash::EmptyMap()[String, String],
+        emit_queue heap::EmptyMutVec()[String],
+        emitted_fns hash::EmptyMap()[String, Bool],
+        mod_uses_map hash::EmptyMap()[String, heap::MutVec[UseDirective]],
+        mono_queue heap::EmptyMutVec()[MonoItem],
+        mono_tparams heap::EmptyMutVec()[String],
+        mono_targs heap::EmptyMutVec()[TypeId],
+        const_map hash::EmptyMap()[String, opaque.&mut],
+        const_defs heap::EmptyMutVec()[ConstInit],
+        vars heap::EmptyMutVec()[CodegenVar],
+        scope_marks heap::EmptyMutVec()[usize],
+        defer_exprs heap::EmptyMutVec()[ExprId],
+        defer_marks heap::EmptyMutVec()[usize],
+        current_fn Cast!(0)[opaque.&mut],
+        current_ret_ty Cast!(0)[usize],
+        loop_break_bb Cast!(0)[opaque.&mut],
+        loop_cont_bb Cast!(0)[opaque.&mut],
+        null_ptr Cast!(0)[opaque.&mut],
+        str_ty_llvm str_ty_llvm,
+        llvm_ty_cache hash::EmptyMap()[usize, opaque.&mut],
+        type_depth Cast!(0)[usize],
+        ti_cache hash::EmptyMap()[usize, opaque.&mut],
+        ti_depth Cast!(0)[usize],
+    }
+    @cg = cg_s.&mut
+
+    files_sl = heap::MutVecAsSlice(files)
+    mut mod_uses = hash::EmptyMap()[String, heap::MutVec[UseDirective]]
+    for files_sl using f {
+        mname = if {
+            f.has_module_name => f.module_name
+            else => "main"
+        }
+        mut uvec = heap::EmptyMutVec()[UseDirective]
+        match hash::MapGet(mod_uses, mname) using uv {
+            heap::MutVec[UseDirective] => uvec = uv
+            :none => :none
+        }
+        for heap::MutVecAsSlice(f.uses) using u {
+            heap::VecPush(uvec.&mut, u).Must()
+        }
+        hash::MapInsert(mod_uses.&mut, mname, uvec).Must()
+    }
+    cg_s.mod_uses_map = mod_uses
+
+    # 1. Declare extern functions and non-polymorphic functions & constants
+    for files_sl using f {
+        mname = if {
+            f.has_module_name => f.module_name
+            else => "main"
+        }
+        if {
+            text::Eq(cg_s.sema.*.current_mod, mname).Not() => cg_s.sema.*.resolve_cache = hash::EmptyMap()[usize, usize]
+        }
+        cg_s.sema.*.current_mod = mname
+        cg_s.sema.*.current_uses = match hash::MapGet(mod_uses, mname) using uv {
+            heap::MutVec[UseDirective] => uv
+            :none => heap::EmptyMutVec()[UseDirective]
+        }
+        for heap::MutVecAsSlice(f.extern_fns) using ef {
+            ft = MakeFnType(ef.sig).Must()
+            mut cname = cstr::ToCStr(ef.link_name).Must()
+            mut fv = llvm::GetNamedFunction(llvm_mod, text::MutAsString(cname).ptr)
+            if {
+                Cast!(fv)[usize] == 0 => fv = llvm::AddFunction(llvm_mod, text::MutAsString(cname).ptr, ft)
+            }
+            text::MutFree(cname.&mut)
+            qef = QualifyName(mname, ef.name)
+            hash::MapInsert(cg_s.fn_map.&mut, qef, fv).Must()
+            hash::MapInsert(cg_s.fn_ty_map.&mut, qef, ft).Must()
+            hash::MapInsert(cg_s.fn_sigs.&mut, qef, ef.sig).Must()
+        }
+        for heap::MutVecAsSlice(f.definitions) using df {
+            if {
+                df.has_sig.And(df.type_params.len == 0) => {
+                    ft = MakeFnType(df.sig).Must()
+                    llvm_name = MangleLlvmName(mname, df.name)
+                    mut cname = cstr::ToCStr(llvm_name).Must()
+                    mut fv = llvm::GetNamedFunction(llvm_mod, text::MutAsString(cname).ptr)
+                    if {
+                        Cast!(fv)[usize] == 0 => fv = llvm::AddFunction(llvm_mod, text::MutAsString(cname).ptr, ft)
+                    }
+                    text::MutFree(cname.&mut)
+                    qdf = QualifyName(mname, df.name)
+                    hash::MapInsert(cg_s.fn_map.&mut, qdf, fv).Must()
+                    hash::MapInsert(cg_s.fn_ty_map.&mut, qdf, ft).Must()
+                    hash::MapInsert(cg_s.fn_sigs.&mut, qdf, df.sig).Must()
+                    hash::MapInsert(cg_s.nonpoly_defs.&mut, qdf, df).Must()
+                    hash::MapInsert(cg_s.nonpoly_mods.&mut, qdf, mname).Must()
+                    if {
+                        text::Eq(df.name, "Main") => {
+                            hash::MapInsert(cg_s.emitted_fns.&mut, qdf, :true).Must()
+                            heap::VecPush(cg_s.emit_queue.&mut, qdf).Must()
+                        }
+                    }
+                }
+                df.has_sig.And(df.type_params.len > 0) => {
+                    qdf = QualifyName(mname, df.name)
+                    hash::MapInsert(cg_s.poly_defs.&mut, qdf, df).Must()
+                    hash::MapInsert(cg_s.poly_mods.&mut, qdf, mname).Must()
+                }
+                df.has_sig.Not() => {
+                    cty = heap::MutVecAsSlice(sema.*.expr_types)[df.value]
+                    cllvm = ToLLVMType(cty).Must()
+                    llvm_name = MangleLlvmName(mname, df.name)
+                    mut cname = cstr::ToCStr(llvm_name).Must()
+                    gv = llvm::AddGlobal(llvm_mod, cllvm, text::MutAsString(cname).ptr)
+                    text::MutFree(cname.&mut)
+                    llvm::SetInitializer(gv, llvm::ConstNull(cllvm))
+                    hash::MapInsert(cg_s.const_map.&mut, QualifyName(mname, df.name), gv).Must()
+                    heap::VecPush(cg_s.const_defs.&mut,.{ gv gv, val df.value, mname mname }).Must()
+                }
+            }
+        }
+    }
+
+    # 1b. Propagate non-glob use re-exports for functions
+    for files_sl using f {
+        mname = if {
+            f.has_module_name => f.module_name
+            else => "main"
+        }
+        for heap::MutVecAsSlice(f.uses) using u {
+            psl = heap::MutVecAsSlice(u.path)
+            if {
+                u.is_glob.Not().And(psl.len >= 2) => {
+                    mut full_p = text::EmptyMutDynamicString()
+                    repeat psl.len using i {
+                        if { i > 0 => text::Push(full_p.&mut, "::").Must() }
+                        text::Push(full_p.&mut, psl[i]).Must()
+                    }
+                    full_ps = text::MutAsString(full_p)
+                    alias_q = QualifyName(mname, psl[psl.len - 1])
+                    match hash::MapGet(cg_s.fn_map, full_ps) using v {
+                        opaque.&mut => hash::MapInsert(cg_s.fn_map.&mut, alias_q, v).Must()
+                        :none => :none
+                    }
+                    match hash::MapGet(cg_s.fn_ty_map, full_ps) using v {
+                        opaque.&mut => hash::MapInsert(cg_s.fn_ty_map.&mut, alias_q, v).Must()
+                        :none => :none
+                    }
+                    match hash::MapGet(cg_s.fn_sigs, full_ps) using v {
+                        Signature => hash::MapInsert(cg_s.fn_sigs.&mut, alias_q, v).Must()
+                        :none => :none
+                    }
+                    match hash::MapGet(cg_s.nonpoly_defs, full_ps) using v {
+                        Definition => hash::MapInsert(cg_s.nonpoly_defs.&mut, alias_q, v).Must()
+                        :none => :none
+                    }
+                    match hash::MapGet(cg_s.nonpoly_mods, full_ps) using v {
+                        String => hash::MapInsert(cg_s.nonpoly_mods.&mut, alias_q, v).Must()
+                        :none => :none
+                    }
+                    match hash::MapGet(cg_s.poly_defs, full_ps) using v {
+                        Definition => hash::MapInsert(cg_s.poly_defs.&mut, alias_q, v).Must()
+                        :none => :none
+                    }
+                    match hash::MapGet(cg_s.poly_mods, full_ps) using v {
+                        String => hash::MapInsert(cg_s.poly_mods.&mut, alias_q, v).Must()
+                        :none => :none
+                    }
+                    text::MutFree(full_p.&mut)
+                }
+            }
+        }
+    }
+
+    # 2. Emit reachable non-polymorphic and monomorphized polymorphic function bodies
+    mut ei = Cast!(0)[usize]
+    mut qi = Cast!(0)[usize]
+    while (ei < cg_s.emit_queue.len).Or(qi < cg_s.mono_queue.len) {
+        if {
+            ei < cg_s.emit_queue.len => {
+                qdf = heap::MutVecAsSlice(cg_s.emit_queue)[ei]
+                ei += 1
+                cg_s.mono_tparams = heap::EmptyMutVec()[String]
+                cg_s.mono_targs = heap::EmptyMutVec()[TypeId]
+                match hash::MapGet(cg_s.nonpoly_defs, qdf) using df {
+                    Definition => {
+                        mname = match hash::MapGet(cg_s.nonpoly_mods, qdf) using ms {
+                            String => ms
+                            :none => "main"
+                        }
+                        if {
+                            text::Eq(cg_s.sema.*.current_mod, mname).Not() => cg_s.sema.*.resolve_cache = hash::EmptyMap()[usize, usize]
+                        }
+                        cg_s.sema.*.current_mod = mname
+                        cg_s.sema.*.current_uses = match hash::MapGet(mod_uses, mname) using uv {
+                            heap::MutVec[UseDirective] => uv
+                            :none => heap::EmptyMutVec()[UseDirective]
+                        }
+                        match hash::MapGet(cg_s.fn_map, qdf) using fv_opt {
+                            opaque.&mut => {
+                                cg_s.current_fn = fv_opt
+                                cg_s.current_ret_ty = df.sig.return_type
+                                cg_s.vars.len = 0
+                                cg_s.scope_marks.len = 0
+                                cg_s.defer_exprs.len = 0
+                                cg_s.defer_marks.len = 0
+                                entry = llvm::AppendBasicBlockInContext(llvm_ctx, fv_opt, "entry\0".ptr)
+                                llvm::PositionBuilderAtEnd(builder, entry)
+                                mut pidx = Cast!(0)[u32]
+                                for heap::MutVecAsSlice(df.sig.captured) using cap {
+                                    pt = ToLLVMType(cap.ty).Must()
+                                    mut cname = text::EmptyMutDynamicString()
+                                    text::Push(cname.&mut, "@").Must()
+                                    text::Push(cname.&mut, cap.name).Must()
+                                    cname_s = text::MutAsString(cname)
+                                    mut c_cname = cstr::ToCStr(cname_s).Must()
+                                    alloca = llvm::BuildAlloca(builder, pt, text::MutAsString(c_cname).ptr)
+                                    text::MutFree(c_cname.&mut)
+                                    llvm::BuildStore(builder, llvm::GetParam(fv_opt, pidx), alloca)
+                                    heap::VecPush(cg_s.vars.&mut,.{ name cname_s, alloca alloca, ty cap.ty }).Must()
+                                    pidx += 1
+                                }
+                                for heap::MutVecAsSlice(df.sig.parameters) using par {
+                                    pt = ToLLVMType(par.ty).Must()
+                                    mut c_pname = cstr::ToCStr(par.name).Must()
+                                    alloca = llvm::BuildAlloca(builder, pt, text::MutAsString(c_pname).ptr)
+                                    text::MutFree(c_pname.&mut)
+                                    llvm::BuildStore(builder, llvm::GetParam(fv_opt, pidx), alloca)
+                                    heap::VecPush(cg_s.vars.&mut,.{ name par.name, alloca alloca, ty par.ty }).Must()
+                                    pidx += 1
+                                }
+                                mut body_val = cg_s.null_ptr
+                                mut body_eid = Cast!(0)[ExprId]
+                                mut has_body_eid = Cast!(:false)[Bool]
+                                match heap::MutVecAsSlice(sema.*.arena.*.exprs)[df.value].node using fm {
+                                    (:fn_expr, FnExpr) => {
+                                        body_eid = fm.1.body
+                                        has_body_eid = :true
+                                        body_val = EmitExpr(fm.1.body).Must()
+                                    }
+                                    else => :none
+                                }
+                                if {
+                                    IsTerminated().Not() => {
+                                        if {
+                                            IsVoidLike(df.sig.return_type) => llvm::BuildRetVoid(builder)
+                                            And(has_body_eid, Cast!(body_val)[usize] != 0) => {
+                                                raw_bty = heap::MutVecAsSlice(cg_s.expr_types)[body_eid].SubstCgType()
+                                                bty = ResolveType(cg_s.sema, raw_bty).Must()
+                                                casted = CastVal(body_val, bty, df.sig.return_type).Must()
+                                                llvm::BuildRet(builder, casted)
+                                            }
+                                            else => llvm::BuildUnreachable(builder)
+                                        }
+                                    }
+                                }
+                                if {
+                                    text::Eq(df.name, "Main") => {
+                                        i32_ty = llvm::Int32TypeInContext(llvm_ctx)
+                                        i64_ty = llvm::Int64TypeInContext(llvm_ctx)
+                                        ptr_ty = llvm::PointerTypeInContext(llvm_ctx, 0)
+                                        mut mp = heap::EmptyMutVec()[opaque.&mut]
+                                        heap::VecPush(mp.&mut, i32_ty).Must()
+                                        heap::VecPush(mp.&mut, ptr_ty).Must()
+                                        c_main_ty = llvm::FunctionType(i32_ty, heap::VecAsMutSlice(mp).ptr, 2, 0)
+                                        c_main_fn = llvm::AddFunction(llvm_mod, "main\0".ptr, c_main_ty)
+                                        cg_s.current_fn = c_main_fn
+                                        c_entry = llvm::AppendBasicBlockInContext(llvm_ctx, c_main_fn, "entry\0".ptr)
+                                        llvm::PositionBuilderAtEnd(builder, c_entry)
+
+                                        # Initialize global constants
+                                        for heap::MutVecAsSlice(cg_s.const_defs) using cd {
+                                            cg_s.sema.*.current_mod = cd.mname
+                                            cg_s.sema.*.current_uses = match hash::MapGet(mod_uses, cd.mname) using uv {
+                                                heap::MutVec[UseDirective] => uv
+                                                :none => heap::EmptyMutVec()[UseDirective]
+                                            }
+                                            c_val = EmitExpr(cd.val).Must()
+                                            if {
+                                                Cast!(c_val)[usize] != 0 => llvm::BuildStore(builder, c_val, cd.gv)
+                                            }
+                                        }
+
+                                        ft_main = MakeFnType(df.sig).Must()
+                                        mut main_args = heap::EmptyMutVec()[opaque.&mut]
+                                        for heap::MutVecAsSlice(df.sig.captured) using cap {
+                                            ct = ToLLVMType(cap.ty).Must()
+                                            if {
+                                                text::Eq(cap.name, "logger") => {
+                                                    match hash::MapGet(cg_s.const_map, "core::default_logger") using lg {
+                                                        opaque.&mut => {
+                                                            lv = llvm::BuildLoad2(builder, ct, lg, "\0".ptr)
+                                                            heap::VecPush(main_args.&mut, lv).Must()
+                                                        }
+                                                        :none => {
+                                                            cnull = llvm::ConstNull(ct)
+                                                            heap::VecPush(main_args.&mut, cnull).Must()
+                                                        }
+                                                    }
+                                                }
+                                                text::Eq(cap.name, "fs") => {
+                                                    match hash::MapGet(cg_s.const_map, "core::fs::default_fs") using fg {
+                                                        opaque.&mut => heap::VecPush(main_args.&mut, fg).Must()
+                                                        :none => {
+                                                            cnull = llvm::ConstNull(ct)
+                                                            heap::VecPush(main_args.&mut, cnull).Must()
+                                                        }
+                                                    }
+                                                }
+                                                text::Eq(cap.name, "heap") => {
+                                                    match hash::MapGet(cg_s.const_map, "core::heap::default_heap") using hg {
+                                                        opaque.&mut => heap::VecPush(main_args.&mut, hg).Must()
+                                                        :none => {
+                                                            cnull = llvm::ConstNull(ct)
+                                                            heap::VecPush(main_args.&mut, cnull).Must()
+                                                        }
+                                                    }
+                                                }
+                                                text::Eq(cap.name, "src") => {
+                                                    sa = llvm::BuildAlloca(builder, ct, "\0".ptr)
+                                                    l1 = llvm::ConstInt(i64_ty, 1, 0)
+                                                    sp0 = llvm::BuildStructGEP2(builder, ct, sa, 0, "\0".ptr)
+                                                    llvm::BuildStore(builder, l1, sp0)
+                                                    sv = MakeStringVal("main.hart").Must()
+                                                    sp1 = llvm::BuildStructGEP2(builder, ct, sa, 1, "\0".ptr)
+                                                    llvm::BuildStore(builder, sv, sp1)
+                                                    sval = llvm::BuildLoad2(builder, ct, sa, "\0".ptr)
+                                                    heap::VecPush(main_args.&mut, sval).Must()
+                                                }
+                                                else => {
+                                                    cnull = llvm::ConstNull(ct)
+                                                    heap::VecPush(main_args.&mut, cnull).Must()
+                                                }
+                                            }
+                                        }
+                                        if {
+                                            df.sig.parameters.len == 1 => {
+                                                argc_v = llvm::GetParam(c_main_fn, 0)
+                                                argv_v = llvm::GetParam(c_main_fn, 1)
+                                                argc_64 = llvm::BuildSExt(builder, argc_v, i64_ty, "\0".ptr)
+                                                mut sl_pars_m = heap::EmptyMutVec()[opaque.&mut]
+                                                heap::VecPush(sl_pars_m.&mut, i64_ty).Must()
+                                                malloc_ty = llvm::FunctionType(ptr_ty, heap::VecAsMutSlice(sl_pars_m).ptr, 1, 0)
+                                                mut malloc_fn = llvm::GetNamedFunction(llvm_mod, "malloc\0".ptr)
+                                                if {
+                                                    Cast!(malloc_fn)[usize] == 0 => malloc_fn = llvm::AddFunction(llvm_mod, "malloc\0".ptr, malloc_ty)
+                                                }
+                                                mut st_pars = heap::EmptyMutVec()[opaque.&mut]
+                                                heap::VecPush(st_pars.&mut, ptr_ty).Must()
+                                                strlen_ty = llvm::FunctionType(i64_ty, heap::VecAsMutSlice(st_pars).ptr, 1, 0)
+                                                mut strlen_fn = llvm::GetNamedFunction(llvm_mod, "strlen\0".ptr)
+                                                if {
+                                                    Cast!(strlen_fn)[usize] == 0 => strlen_fn = llvm::AddFunction(llvm_mod, "strlen\0".ptr, strlen_ty)
+                                                }
+                                                sz16 = llvm::ConstInt(i64_ty, 16, 0)
+                                                tot_bytes = llvm::BuildMul(builder, argc_64, sz16, "\0".ptr)
+                                                mut ma = heap::EmptyMutVec()[opaque.&mut]
+                                                heap::VecPush(ma.&mut, tot_bytes).Must()
+                                                buf_ptr = llvm::BuildCall2(builder, malloc_ty, malloc_fn, heap::VecAsMutSlice(ma).ptr, 1, "\0".ptr)
+                                                idx_a = llvm::BuildAlloca(builder, i64_ty, "\0".ptr)
+                                                z0 = llvm::ConstInt(i64_ty, 0, 0)
+                                                llvm::BuildStore(builder, z0, idx_a)
+                                                l_cond = llvm::AppendBasicBlockInContext(llvm_ctx, c_main_fn, "argc.cond\0".ptr)
+                                                l_body = llvm::AppendBasicBlockInContext(llvm_ctx, c_main_fn, "argc.body\0".ptr)
+                                                l_end = llvm::AppendBasicBlockInContext(llvm_ctx, c_main_fn, "argc.end\0".ptr)
+                                                llvm::BuildBr(builder, l_cond)
+                                                llvm::PositionBuilderAtEnd(builder, l_cond)
+                                                ci = llvm::BuildLoad2(builder, i64_ty, idx_a, "\0".ptr)
+                                                cc = llvm::BuildICmp(builder, 40, ci, argc_64, "\0".ptr)
+                                                llvm::BuildCondBr(builder, cc, l_body, l_end)
+                                                llvm::PositionBuilderAtEnd(builder, l_body)
+                                                mut g1 = heap::EmptyMutVec()[opaque.&mut]
+                                                heap::VecPush(g1.&mut, ci).Must()
+                                                arg_pp = llvm::BuildGEP2(builder, ptr_ty, argv_v, heap::VecAsMutSlice(g1).ptr, 1, "\0".ptr)
+                                                arg_p = llvm::BuildLoad2(builder, ptr_ty, arg_pp, "\0".ptr)
+                                                mut sa_args = heap::EmptyMutVec()[opaque.&mut]
+                                                heap::VecPush(sa_args.&mut, arg_p).Must()
+                                                slen = llvm::BuildCall2(builder, strlen_ty, strlen_fn, heap::VecAsMutSlice(sa_args).ptr, 1, "\0".ptr)
+                                                slot_p = llvm::BuildGEP2(builder, str_ty_llvm, buf_ptr, heap::VecAsMutSlice(g1).ptr, 1, "\0".ptr)
+                                                sf0 = llvm::BuildStructGEP2(builder, str_ty_llvm, slot_p, 0, "\0".ptr)
+                                                llvm::BuildStore(builder, arg_p, sf0)
+                                                sf1 = llvm::BuildStructGEP2(builder, str_ty_llvm, slot_p, 1, "\0".ptr)
+                                                llvm::BuildStore(builder, slen, sf1)
+                                                c1 = llvm::ConstInt(i64_ty, 1, 0)
+                                                ni = llvm::BuildAdd(builder, ci, c1, "\0".ptr)
+                                                llvm::BuildStore(builder, ni, idx_a)
+                                                llvm::BuildBr(builder, l_cond)
+                                                llvm::PositionBuilderAtEnd(builder, l_end)
+                                                sl_a = llvm::BuildAlloca(builder, str_ty_llvm, "\0".ptr)
+                                                sp_0 = llvm::BuildStructGEP2(builder, str_ty_llvm, sl_a, 0, "\0".ptr)
+                                                llvm::BuildStore(builder, buf_ptr, sp_0)
+                                                sp_1 = llvm::BuildStructGEP2(builder, str_ty_llvm, sl_a, 1, "\0".ptr)
+                                                llvm::BuildStore(builder, argc_64, sp_1)
+                                                sl_val = llvm::BuildLoad2(builder, str_ty_llvm, sl_a, "\0".ptr)
+                                                heap::VecPush(main_args.&mut, sl_val).Must()
+                                            }
+                                        }
+                                        mut aptr = Cast!(0)[opaque.&mut.&mut]
+                                        if {
+                                            main_args.len > 0 => aptr = heap::VecAsMutSlice(main_args).ptr
+                                        }
+                                        res_main = llvm::BuildCall2(builder, ft_main, fv_opt, aptr, Cast!(main_args.len)[u32], "\0".ptr)
+                                        if {
+                                            IsVoidLike(df.sig.return_type) => {
+                                                c_zero = llvm::ConstInt(i32_ty, 0, 0)
+                                                llvm::BuildRet(builder, c_zero)
+                                            }
+                                            else => llvm::BuildRet(builder, res_main)
+                                        }
+                                    }
+                                }
+                            }
+                            :none => :none
+                        }
+                    }
+                    :none => :none
+                }
+            }
+            else => {
+                item = heap::MutVecAsSlice(cg_s.mono_queue)[qi]
+                qi += 1
+                if {
+                    text::Eq(cg_s.sema.*.current_mod, item.mname).Not() => cg_s.sema.*.resolve_cache = hash::EmptyMap()[usize, usize]
+                }
+                cg_s.sema.*.current_mod = item.mname
+                cg_s.sema.*.current_uses = match hash::MapGet(mod_uses, item.mname) using uv {
+                    heap::MutVec[UseDirective] => uv
+                    :none => heap::EmptyMutVec()[UseDirective]
+                }
+                cg_s.mono_tparams = item.df.type_params
+                cg_s.mono_targs = item.targs
+                match hash::MapGet(cg_s.fn_map, item.key) using fv_opt {
+                    opaque.&mut => {
+                        cg_s.current_fn = fv_opt
+                        cg_s.current_ret_ty = item.sig.return_type
+                        cg_s.vars.len = 0
+                        cg_s.scope_marks.len = 0
+                        cg_s.defer_exprs.len = 0
+                        cg_s.defer_marks.len = 0
+                        entry = llvm::AppendBasicBlockInContext(llvm_ctx, fv_opt, "entry\0".ptr)
+                        llvm::PositionBuilderAtEnd(builder, entry)
+                        mut pidx = Cast!(0)[u32]
+                        for heap::MutVecAsSlice(item.sig.captured) using cap {
+                            pt = ToLLVMType(cap.ty).Must()
+                            mut cname = text::EmptyMutDynamicString()
+                            text::Push(cname.&mut, "@").Must()
+                            text::Push(cname.&mut, cap.name).Must()
+                            cname_s = text::MutAsString(cname)
+                            mut c_cname = cstr::ToCStr(cname_s).Must()
+                            alloca = llvm::BuildAlloca(builder, pt, text::MutAsString(c_cname).ptr)
+                            text::MutFree(c_cname.&mut)
+                            llvm::BuildStore(builder, llvm::GetParam(fv_opt, pidx), alloca)
+                            heap::VecPush(cg_s.vars.&mut,.{ name cname_s, alloca alloca, ty cap.ty }).Must()
+                            pidx += 1
+                        }
+                        for heap::MutVecAsSlice(item.sig.parameters) using par {
+                            pt = ToLLVMType(par.ty).Must()
+                            mut c_pname = cstr::ToCStr(par.name).Must()
+                            alloca = llvm::BuildAlloca(builder, pt, text::MutAsString(c_pname).ptr)
+                            text::MutFree(c_pname.&mut)
+                            llvm::BuildStore(builder, llvm::GetParam(fv_opt, pidx), alloca)
+                            heap::VecPush(cg_s.vars.&mut,.{ name par.name, alloca alloca, ty par.ty }).Must()
+                            pidx += 1
+                        }
+                        mut body_val = cg_s.null_ptr
+                        mut body_eid = Cast!(0)[ExprId]
+                        mut has_body_eid = Cast!(:false)[Bool]
+                        match heap::MutVecAsSlice(sema.*.arena.*.exprs)[item.df.value].node using fm {
+                            (:fn_expr, FnExpr) => {
+                                body_eid = fm.1.body
+                                has_body_eid = :true
+                                body_val = EmitExpr(fm.1.body).Must()
+                            }
+                            else => :none
+                        }
+                        if {
+                            IsTerminated().Not() => {
+                                if {
+                                    IsVoidLike(item.sig.return_type) => llvm::BuildRetVoid(builder)
+                                    And(has_body_eid, Cast!(body_val)[usize] != 0) => {
+                                        raw_bty = heap::MutVecAsSlice(cg_s.expr_types)[body_eid].SubstCgType()
+                                        bty = ResolveType(cg_s.sema, raw_bty).Must()
+                                        casted = CastVal(body_val, bty, item.sig.return_type).Must()
+                                        llvm::BuildRet(builder, casted)
+                                    }
+                                    else => llvm::BuildUnreachable(builder)
+                                }
+                            }
+                        }
+                    }
+                    :none => :none
+                }
+            }
+        }
+    }
+    cg_s.mono_tparams = heap::EmptyMutVec()[String]
+    cg_s.mono_targs = heap::EmptyMutVec()[TypeId]
+
+    # 3. Verify module & emit object file
+    mut err_msg = Cast!(0)[u8.&mut]
+    vrc = llvm::VerifyModule(llvm_mod, 1, err_msg.&mut)
+    if {
+        Cast!(err_msg)[usize] != 0 => llvm::DisposeMessage(err_msg)
+    }
+    if {
+        vrc != 0 => return.(:error, "LLVM module verification failed")
+    }
+
+    mut cobj = cstr::ToCStr(out_obj_path).Must()
+    defer text::MutFree(cobj.&mut)
+    mut eerr = Cast!(0)[u8.&mut]
+    erc = llvm::TargetMachineEmitToFile(tm, llvm_mod, text::MutAsString(cobj).ptr, 1, eerr.&mut)
+    if {
+        Cast!(eerr)[usize] != 0 => llvm::DisposeMessage(eerr)
+    }
+    if {
+        erc != 0 => return.(:error, "failed to emit object file")
+    }
+    return :none
+}

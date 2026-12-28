@@ -1,0 +1,540 @@
+mod compiler
+
+type Span {
+    file String
+    line usize
+    col usize
+}
+
+type TokenKind {
+    tag TokenTag
+    text String
+    int_val s64
+}
+
+type TokenTag
+:ident or :integer or :string or :symbol
+or :lparen or :rparen or :lbracket or :rbracket or :lbrace or :rbrace
+or :comma or :dot or :colon or :colon_colon
+or :plus_equal or :minus_equal or :star_equal or :slash_equal
+or :equal or :equal_equal or :not_equal
+or :less or :less_equal or :greater or :greater_equal
+or :plus or :minus or :star or :slash or :percent
+or :ampersand or :pipe or :at or :dot_dot_dot or :fat_arrow
+or :pub or :fun or :type_kw or :const or :from
+or :if or :else or :match or :using or :defer
+or :return or :yield or :break or :continue or :or
+or :repeat or :while or :until or :for or :mut or :mod or :use
+or :type_opaque or :never
+or :type_s8 or :type_s16 or :type_s32 or :type_s64
+or :type_u8 or :type_u16 or :type_u32 or :type_u64
+or :type_usize or :type_ssize
+or :newline or :eof
+
+type Token {
+    kind TokenKind
+    span Span
+}
+
+fun KeywordTag (s String) TokenTag {
+    if {
+        text::Eq(s, "pub") => return :pub
+        text::Eq(s, "const") => return :const
+        text::Eq(s, "type") => return :type_kw
+        text::Eq(s, "fun") => return :fun
+        text::Eq(s, "use") => return :use
+        text::Eq(s, "from") => return :from
+        text::Eq(s, "if") => return :if
+        text::Eq(s, "else") => return :else
+        text::Eq(s, "match") => return :match
+        text::Eq(s, "using") => return :using
+        text::Eq(s, "defer") => return :defer
+        text::Eq(s, "return") => return :return
+        text::Eq(s, "yield") => return :yield
+        text::Eq(s, "break") => return :break
+        text::Eq(s, "continue") => return :continue
+        text::Eq(s, "or") => return :or
+        text::Eq(s, "s8") => return :type_s8
+        text::Eq(s, "s16") => return :type_s16
+        text::Eq(s, "s32") => return :type_s32
+        text::Eq(s, "s64") => return :type_s64
+        text::Eq(s, "u8") => return :type_u8
+        text::Eq(s, "u16") => return :type_u16
+        text::Eq(s, "u32") => return :type_u32
+        text::Eq(s, "u64") => return :type_u64
+        text::Eq(s, "usize") => return :type_usize
+        text::Eq(s, "ssize") => return :type_ssize
+        text::Eq(s, "repeat") => return :repeat
+        text::Eq(s, "while") => return :while
+        text::Eq(s, "until") => return :until
+        text::Eq(s, "for") => return :for
+        text::Eq(s, "mut") => return :mut
+        text::Eq(s, "mod") => return :mod
+        text::Eq(s, "opaque") => return :type_opaque
+        text::Eq(s, "never") => return :never
+        else => return :ident
+    }
+}
+
+fun CanPrecedeUnaryMinus (tag TokenTag) Bool {
+    match tag {
+        :ident or :integer or :string or :symbol
+        or :rparen or :rbracket or :rbrace or :star => return :false
+        else => return :true
+    }
+}
+
+fun MakeSimpleToken (tag TokenTag, span Span) Token {
+    return.{
+        kind.{ tag tag, text "", int_val 0 },
+        span span,
+    }
+}
+
+fun Lex (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, source String, file_path String) Result[heap::MutVec[Token], String] {
+    mut tokens = heap::EmptyMutVec()[Token]
+    mut pos = Cast!(0)[usize]
+    mut line = Cast!(1)[usize]
+    mut col = Cast!(1)[usize]
+
+    while pos < source.len {
+        b = source[pos]
+        cur_span =.{ file file_path, line line, col col }
+
+        if {
+            (b == 32).Or((b == 9).Or(b == 13)) => {
+                pos += 1
+                col += 1
+            }
+            b == 10 => {
+                pos += 1
+                line += 1
+                col = 1
+                heap::VecPush(tokens.&mut, MakeSimpleToken(:newline, cur_span)).Must()
+            }
+            b == 35 => {
+                # Comment until newline or hash
+                pos += 1
+                col += 1
+                while pos < source.len {
+                    cb = source[pos]
+                    if {
+                        cb == 10 => {
+                            pos += 1
+                            line += 1
+                            col = 1
+                            heap::VecPush(tokens.&mut, MakeSimpleToken(:newline, cur_span)).Must()
+                            break
+                        }
+                        cb == 35 => {
+                            pos += 1
+                            col += 1
+                            break
+                        }
+                        else => {
+                            pos += 1
+                            col += 1
+                        }
+                    }
+                }
+            }
+            b == 64 => {
+                pos += 1
+                col += 1
+                heap::VecPush(tokens.&mut, MakeSimpleToken(:at, cur_span)).Must()
+            }
+            b == 123 => {
+                pos += 1
+                col += 1
+                heap::VecPush(tokens.&mut, MakeSimpleToken(:lbrace, cur_span)).Must()
+            }
+            b == 125 => {
+                pos += 1
+                col += 1
+                heap::VecPush(tokens.&mut, MakeSimpleToken(:rbrace, cur_span)).Must()
+            }
+            b == 40 => {
+                pos += 1
+                col += 1
+                heap::VecPush(tokens.&mut, MakeSimpleToken(:lparen, cur_span)).Must()
+            }
+            b == 41 => {
+                pos += 1
+                col += 1
+                heap::VecPush(tokens.&mut, MakeSimpleToken(:rparen, cur_span)).Must()
+            }
+            b == 91 => {
+                pos += 1
+                col += 1
+                heap::VecPush(tokens.&mut, MakeSimpleToken(:lbracket, cur_span)).Must()
+            }
+            b == 93 => {
+                pos += 1
+                col += 1
+                heap::VecPush(tokens.&mut, MakeSimpleToken(:rbracket, cur_span)).Must()
+            }
+            b == 44 => {
+                pos += 1
+                col += 1
+                heap::VecPush(tokens.&mut, MakeSimpleToken(:comma, cur_span)).Must()
+            }
+            b == 37 => {
+                pos += 1
+                col += 1
+                heap::VecPush(tokens.&mut, MakeSimpleToken(:percent, cur_span)).Must()
+            }
+            b == 38 => {
+                pos += 1
+                col += 1
+                heap::VecPush(tokens.&mut, MakeSimpleToken(:ampersand, cur_span)).Must()
+            }
+            b == 124 => {
+                pos += 1
+                col += 1
+                heap::VecPush(tokens.&mut, MakeSimpleToken(:pipe, cur_span)).Must()
+            }
+            b == 43 => {
+                if {
+                    ascii::ByteAt(source, pos + 1) == 61 => {
+                        pos += 2
+                        col += 2
+                        heap::VecPush(tokens.&mut, MakeSimpleToken(:plus_equal, cur_span)).Must()
+                    }
+                    else => {
+                        pos += 1
+                        col += 1
+                        heap::VecPush(tokens.&mut, MakeSimpleToken(:plus, cur_span)).Must()
+                    }
+                }
+            }
+            b == 42 => {
+                if {
+                    ascii::ByteAt(source, pos + 1) == 61 => {
+                        pos += 2
+                        col += 2
+                        heap::VecPush(tokens.&mut, MakeSimpleToken(:star_equal, cur_span)).Must()
+                    }
+                    else => {
+                        pos += 1
+                        col += 1
+                        heap::VecPush(tokens.&mut, MakeSimpleToken(:star, cur_span)).Must()
+                    }
+                }
+            }
+            b == 47 => {
+                if {
+                    ascii::ByteAt(source, pos + 1) == 61 => {
+                        pos += 2
+                        col += 2
+                        heap::VecPush(tokens.&mut, MakeSimpleToken(:slash_equal, cur_span)).Must()
+                    }
+                    else => {
+                        pos += 1
+                        col += 1
+                        heap::VecPush(tokens.&mut, MakeSimpleToken(:slash, cur_span)).Must()
+                    }
+                }
+            }
+            b == 46 => {
+                if {
+                    (ascii::ByteAt(source, pos + 1) == 46).And(ascii::ByteAt(source, pos + 2) == 46) => {
+                        pos += 3
+                        col += 3
+                        heap::VecPush(tokens.&mut, MakeSimpleToken(:dot_dot_dot, cur_span)).Must()
+                    }
+                    else => {
+                        pos += 1
+                        col += 1
+                        heap::VecPush(tokens.&mut, MakeSimpleToken(:dot, cur_span)).Must()
+                    }
+                }
+            }
+            b == 61 => {
+                if {
+                    ascii::ByteAt(source, pos + 1) == 62 => {
+                        pos += 2
+                        col += 2
+                        heap::VecPush(tokens.&mut, MakeSimpleToken(:fat_arrow, cur_span)).Must()
+                    }
+                    ascii::ByteAt(source, pos + 1) == 61 => {
+                        pos += 2
+                        col += 2
+                        heap::VecPush(tokens.&mut, MakeSimpleToken(:equal_equal, cur_span)).Must()
+                    }
+                    else => {
+                        pos += 1
+                        col += 1
+                        heap::VecPush(tokens.&mut, MakeSimpleToken(:equal, cur_span)).Must()
+                    }
+                }
+            }
+            b == 33 => {
+                if {
+                    ascii::ByteAt(source, pos + 1) == 61 => {
+                        pos += 2
+                        col += 2
+                        heap::VecPush(tokens.&mut, MakeSimpleToken(:not_equal, cur_span)).Must()
+                    }
+                    else => return.(:error, "unexpected '!'")
+                }
+            }
+            b == 60 => {
+                if {
+                    ascii::ByteAt(source, pos + 1) == 61 => {
+                        pos += 2
+                        col += 2
+                        heap::VecPush(tokens.&mut, MakeSimpleToken(:less_equal, cur_span)).Must()
+                    }
+                    else => {
+                        pos += 1
+                        col += 1
+                        heap::VecPush(tokens.&mut, MakeSimpleToken(:less, cur_span)).Must()
+                    }
+                }
+            }
+            b == 62 => {
+                if {
+                    ascii::ByteAt(source, pos + 1) == 61 => {
+                        pos += 2
+                        col += 2
+                        heap::VecPush(tokens.&mut, MakeSimpleToken(:greater_equal, cur_span)).Must()
+                    }
+                    else => {
+                        pos += 1
+                        col += 1
+                        heap::VecPush(tokens.&mut, MakeSimpleToken(:greater, cur_span)).Must()
+                    }
+                }
+            }
+            b == 58 => {
+                next_b = ascii::ByteAt(source, pos + 1)
+                if {
+                    next_b == 58 => {
+                        pos += 2
+                        col += 2
+                        heap::VecPush(tokens.&mut, MakeSimpleToken(:colon_colon, cur_span)).Must()
+                    }
+                    ascii::IsAlpha(next_b) => {
+                        pos += 1
+                        col += 1
+                        start = pos
+                        while pos < source.len {
+                            if {
+                                ascii::IsAlnum(source[pos]).Not() => break
+                            }
+                            pos += 1
+                            col += 1
+                        }
+                        atom_name = path::SliceStr(source, start, pos)
+                        if {
+                            ascii::IsSnakeCase(atom_name).Not() => return.(:error, "atom name must be snake_case")
+                        }
+                        heap::VecPush(tokens.&mut,.{
+                            kind.{ tag :symbol, text atom_name, int_val 0 },
+                            span cur_span,
+                        }).Must()
+                    }
+                    else => {
+                        pos += 1
+                        col += 1
+                        heap::VecPush(tokens.&mut, MakeSimpleToken(:colon, cur_span)).Must()
+                    }
+                }
+            }
+            b == 34 => {
+                # String literal
+                pos += 1
+                col += 1
+                mut buf = text::EmptyMutDynamicString()
+                mut closed = Cast!(:false)[Bool]
+                while pos < source.len {
+                    sb = source[pos]
+                    if {
+                        sb == 34 => {
+                            pos += 1
+                            col += 1
+                            closed = :true
+                            break
+                        }
+                        sb == 92 => {
+                            pos += 1
+                            col += 1
+                            if {
+                                pos >= source.len => return.(:error, "unterminated escape in string")
+                            }
+                            esc = source[pos]
+                            pos += 1
+                            col += 1
+                            if {
+                                esc == 110 => text::PushByte(buf.&mut, 10).Must()
+                                esc == 114 => text::PushByte(buf.&mut, 13).Must()
+                                esc == 116 => text::PushByte(buf.&mut, 9).Must()
+                                esc == 92 => text::PushByte(buf.&mut, 92).Must()
+                                esc == 34 => text::PushByte(buf.&mut, 34).Must()
+                                esc == 48 => text::PushByte(buf.&mut, 0).Must()
+                                esc == 120 => {
+                                    if {
+                                        (pos + 1) >= source.len => return.(:error, "invalid hex escape")
+                                    }
+                                    h1 = ascii::HexVal(source[pos])
+                                    h2 = ascii::HexVal(source[pos + 1])
+                                    if {
+                                        (h1 < 0).Or(h2 < 0) => return.(:error, "invalid hex escape")
+                                    }
+                                    text::PushByte(buf.&mut, ((h1 * 16) + h2).Cast!()[u8]).Must()
+                                    pos += 2
+                                    col += 2
+                                }
+                                esc == 117 => {
+                                    if {
+                                        (pos >= source.len).Or(source[pos] != 123) => return.(:error, "invalid unicode escape")
+                                    }
+                                    pos += 1
+                                    col += 1
+                                    mut code = Cast!(0)[u64]
+                                    mut digits = Cast!(0)[usize]
+                                    while pos < source.len {
+                                        if {
+                                            source[pos] == 125 => break
+                                        }
+                                        hv = ascii::HexVal(source[pos])
+                                        if {
+                                            hv < 0 => return.(:error, "invalid unicode escape")
+                                        }
+                                        code = (code * 16) + Cast!(hv)[u64]
+                                        digits += 1
+                                        pos += 1
+                                        col += 1
+                                    }
+                                    if {
+                                        (pos >= source.len).Or(digits == 0) => return.(:error, "invalid unicode escape")
+                                    }
+                                    pos += 1
+                                    col += 1
+                                    if {
+                                        code <= 127 => text::PushByte(buf.&mut, Cast!(code)[u8]).Must()
+                                        code <= 2047 => {
+                                            text::PushByte(buf.&mut, (192 + (code / 64)).Cast!()[u8]).Must()
+                                            text::PushByte(buf.&mut, (128 + (code % 64)).Cast!()[u8]).Must()
+                                        }
+                                        code <= 65535 => {
+                                            text::PushByte(buf.&mut, (224 + (code / 4096)).Cast!()[u8]).Must()
+                                            text::PushByte(buf.&mut, (128 + ((code / 64) % 64)).Cast!()[u8]).Must()
+                                            text::PushByte(buf.&mut, (128 + (code % 64)).Cast!()[u8]).Must()
+                                        }
+                                        else => {
+                                            text::PushByte(buf.&mut, (240 + (code / 262144)).Cast!()[u8]).Must()
+                                            text::PushByte(buf.&mut, (128 + ((code / 4096) % 64)).Cast!()[u8]).Must()
+                                            text::PushByte(buf.&mut, (128 + ((code / 64) % 64)).Cast!()[u8]).Must()
+                                            text::PushByte(buf.&mut, (128 + (code % 64)).Cast!()[u8]).Must()
+                                        }
+                                    }
+                                }
+                                else => return.(:error, "unknown escape sequence")
+                            }
+                        }
+                        sb == 10 => {
+                            text::PushByte(buf.&mut, 10).Must()
+                            pos += 1
+                            line += 1
+                            col = 1
+                        }
+                        else => {
+                            text::PushByte(buf.&mut, sb).Must()
+                            pos += 1
+                            col += 1
+                        }
+                    }
+                }
+                if {
+                    Not(closed) => return.(:error, "unterminated string literal")
+                }
+                heap::VecPush(tokens.&mut,.{
+                    kind.{ tag :string, text text::MutAsString(buf), int_val 0 },
+                    span cur_span,
+                }).Must()
+            }
+            b == 45 => {
+                next_b = ascii::ByteAt(source, pos + 1)
+                mut can_unary = Cast!(:true)[Bool]
+                if {
+                    tokens.len > 0 => {
+                        last_tag = heap::MutVecAsSlice(tokens)[tokens.len - 1].kind.tag
+                        can_unary = CanPrecedeUnaryMinus(last_tag)
+                    }
+                }
+                if {
+                    next_b == 61 => {
+                        pos += 2
+                        col += 2
+                        heap::VecPush(tokens.&mut, MakeSimpleToken(:minus_equal, cur_span)).Must()
+                    }
+                    ascii::IsDigit(next_b).And(can_unary) => {
+                        pos += 1
+                        col += 1
+                        mut acc = Cast!(0)[s64]
+                        while pos < source.len {
+                            if {
+                                ascii::IsDigit(source[pos]).Not() => break
+                            }
+                            acc = (acc * 10) - (source[pos] - 48).Cast!()[s64]
+                            pos += 1
+                            col += 1
+                        }
+                        heap::VecPush(tokens.&mut,.{
+                            kind.{ tag :integer, text "", int_val acc },
+                            span cur_span,
+                        }).Must()
+                    }
+                    else => {
+                        pos += 1
+                        col += 1
+                        heap::VecPush(tokens.&mut, MakeSimpleToken(:minus, cur_span)).Must()
+                    }
+                }
+            }
+            ascii::IsDigit(b) => {
+                mut acc = Cast!(0)[s64]
+                while pos < source.len {
+                    if {
+                        ascii::IsDigit(source[pos]).Not() => break
+                    }
+                    acc = (acc * 10) + (source[pos] - 48).Cast!()[s64]
+                    pos += 1
+                    col += 1
+                }
+                heap::VecPush(tokens.&mut,.{
+                    kind.{ tag :integer, text "", int_val acc },
+                    span cur_span,
+                }).Must()
+            }
+            ascii::IsAlpha(b) => {
+                start = pos
+                while pos < source.len {
+                    if {
+                        ascii::IsAlnum(source[pos]).Not() => break
+                    }
+                    pos += 1
+                    col += 1
+                }
+                if {
+                    ascii::IsUpper(source[start]).And((ascii::ByteAt(source, pos) == 33).And(ascii::ByteAt(source, pos + 1) != 61)) => {
+                        pos += 1
+                        col += 1
+                    }
+                }
+                word = path::SliceStr(source, start, pos)
+                tag = KeywordTag(word)
+                heap::VecPush(tokens.&mut,.{
+                    kind.{ tag tag, text word, int_val 0 },
+                    span cur_span,
+                }).Must()
+            }
+            else => return.(:error, "unexpected character")
+        }
+    }
+
+    eof_span =.{ file file_path, line line, col col }
+    heap::VecPush(tokens.&mut, MakeSimpleToken(:eof, eof_span)).Must()
+    return tokens
+}

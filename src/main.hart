@@ -1,0 +1,145 @@
+mod main
+
+use core::*
+use compiler
+
+fun Main (args Slice[String]) s32 {
+    @fs = fs::default_fs.&
+    @heap = heap::default_heap.&
+    @logger = default_logger
+    @src = Src!()
+
+    if {
+        args.len < 2 => {
+            Log(.(:usage, "hart <build|check|run|fmt|version> [args]"))
+            return 1
+        }
+    }
+
+    sub = args[1]
+
+    if {
+        text::Eq(sub, "version") => {
+            Log(.(:hart, "0.1.0"))
+            return 0
+        }
+        text::Eq(sub, "fmt") => {
+            mut check_only = Cast!(:false)[Bool]
+            mut any_diff = Cast!(:false)[Bool]
+            mut saw_target = Cast!(:false)[Bool]
+            mut idx = Cast!(2)[usize]
+            while idx < args.len {
+                a = args[idx]
+                if {
+                    text::Eq(a, "--check") => check_only = :true
+                    else => {
+                        saw_target = :true
+                        res = compiler::FormatHartPath(a, check_only)
+                        match res using m_val {
+                            Bool => {
+                                if {
+                                    m_val => any_diff = :true
+                                }
+                            }
+                            Error[String] => {
+                                match m_val using ew {
+                                    (:error, String) => Log(.(:error, ew.1))
+                                    :error => Log(.(:error, "fmt failed"))
+                                }
+                                return 1
+                            }
+                        }
+                    }
+                }
+                idx += 1
+            }
+            if {
+                Not(saw_target) => {
+                    res = compiler::FormatHartPath(".", check_only)
+                    match res using m_val {
+                        Bool => {
+                            if {
+                                m_val => any_diff = :true
+                            }
+                        }
+                        Error[String] => {
+                            match m_val using ew {
+                                (:error, String) => Log(.(:error, ew.1))
+                                :error => Log(.(:error, "fmt failed"))
+                            }
+                            return 1
+                        }
+                    }
+                }
+            }
+            if {
+                And(check_only, any_diff) => return 1
+            }
+            return 0
+        }
+    }
+
+    mut toml_path = "build.toml"
+    if {
+        args.len >= 3 => toml_path = args[2]
+    }
+
+    if {
+        text::Eq(sub, "check") => {
+            res = compiler::CompileProject(toml_path, :true)
+            match res using m_val {
+                String => {
+                    Log(.(:check_ok, toml_path))
+                    return 0
+                }
+                Error[String] => {
+                    match m_val using ew {
+                        (:error, String) => Log(.(:error, ew.1))
+                        :error => Log(.(:error, "check failed"))
+                    }
+                    return 1
+                }
+            }
+        }
+        text::Eq(sub, "build") => {
+            res = compiler::CompileProject(toml_path, :false)
+            match res using m_val {
+                String => {
+                    Log(.(:build_ok, m_val))
+                    return 0
+                }
+                Error[String] => {
+                    match m_val using ew {
+                        (:error, String) => Log(.(:error, ew.1))
+                        :error => Log(.(:error, "build failed"))
+                    }
+                    return 1
+                }
+            }
+        }
+        text::Eq(sub, "run") => {
+            res = compiler::CompileProject(toml_path, :false)
+            match res using m_val {
+                String => {
+                    empty_args = heap::EmptyVec()[String]
+                    st_res = process::Run(m_val, heap::VecAsSlice(empty_args))
+                    match st_res using st_val {
+                        process::ExitStatus => return st_val.code
+                        Error[process::ProcessError] => return 1
+                    }
+                }
+                Error[String] => {
+                    match m_val using ew {
+                        (:error, String) => Log(.(:error, ew.1))
+                        :error => Log(.(:error, "build failed"))
+                    }
+                    return 1
+                }
+            }
+        }
+        else => {
+            Log(.(:error,.{ unknown_command sub }))
+            return 1
+        }
+    }
+}

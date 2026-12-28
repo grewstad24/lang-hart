@@ -1,0 +1,338 @@
+mod compiler
+
+type TypeLayout {
+    size usize
+    align usize
+}
+
+fun AlignUp (val usize, align usize) usize {
+    if {
+        align <= 1 => return val
+    }
+    rem = val % align
+    if {
+        rem == 0 => return val
+        else => return val + (align - rem)
+    }
+}
+
+fun IsIntType (node TypeNode) Bool {
+    match node {
+        :s8_ty or :s16_ty or :s32_ty or :s64_ty
+        or :u8_ty or :u16_ty or :u32_ty or :u64_ty
+        or :usize_ty or :ssize_ty => return :true
+        else => return :false
+    }
+}
+
+fun IsSignedInt (node TypeNode) Bool {
+    match node {
+        :s8_ty or :s16_ty or :s32_ty or :s64_ty or :ssize_ty => return :true
+        else => return :false
+    }
+}
+
+fun IntBits (node TypeNode, ptr_bits usize) usize {
+    match node {
+        :s8_ty or :u8_ty => return 8
+        :s16_ty or :u16_ty => return 16
+        :s32_ty or :u32_ty => return 32
+        :s64_ty or :u64_ty => return 64
+        :usize_ty or :ssize_ty => return ptr_bits
+        else => return 0
+    }
+}
+
+fun TypesEqual (arena AstArena.&, a TypeId, b TypeId) Bool {
+    return TypesEqualDepth(arena, a, b, 0)
+}
+
+fun TypesEqualDepth (arena AstArena.&, a TypeId, b TypeId, depth usize) Bool {
+    if {
+        a == b => return :true
+        depth >= 10 => return :true
+    }
+    na = heap::MutVecAsSlice(arena.*.types)[a]
+    nb = heap::MutVecAsSlice(arena.*.types)[b]
+
+    match na using ma {
+        :opaque_ty => {
+            match nb { :opaque_ty => return :true else => return :false }
+        }
+        :never_ty => {
+            match nb { :never_ty => return :true else => return :false }
+        }
+        :s8_ty => {
+            match nb { :s8_ty => return :true else => return :false }
+        }
+        :s16_ty => {
+            match nb { :s16_ty => return :true else => return :false }
+        }
+        :s32_ty => {
+            match nb { :s32_ty => return :true else => return :false }
+        }
+        :s64_ty => {
+            match nb { :s64_ty => return :true else => return :false }
+        }
+        :u8_ty => {
+            match nb { :u8_ty => return :true else => return :false }
+        }
+        :u16_ty => {
+            match nb { :u16_ty => return :true else => return :false }
+        }
+        :u32_ty => {
+            match nb { :u32_ty => return :true else => return :false }
+        }
+        :u64_ty => {
+            match nb { :u64_ty => return :true else => return :false }
+        }
+        :usize_ty => {
+            match nb { :usize_ty => return :true else => return :false }
+        }
+        :ssize_ty => {
+            match nb { :ssize_ty => return :true else => return :false }
+        }
+        (:sym_ty, String) => {
+            match nb using mb {
+                (:sym_ty, String) => return text::Eq(ma.1, mb.1)
+                else => return :false
+            }
+        }
+        (:alias_ty, String) => {
+            match nb using mb {
+                (:alias_ty, String) => return text::Eq(ma.1, mb.1)
+                else => return :false
+            }
+        }
+        (:ptr_ty, PtrType) => {
+            pa = ma.1
+            match nb using mb {
+                (:ptr_ty, PtrType) => {
+                    pb = mb.1
+                    if {
+                        pa.is_mut != pb.is_mut => return :false
+                        else => return TypesEqualDepth(arena, pa.elem, pb.elem, depth + 1)
+                    }
+                }
+                else => return :false
+            }
+        }
+        (:arr_ty, ArrType) => {
+            aa = ma.1
+            match nb using mb {
+                (:arr_ty, ArrType) => {
+                    ab = mb.1
+                    if {
+                        aa.size != ab.size => return :false
+                        else => return TypesEqualDepth(arena, aa.elem, ab.elem, depth + 1)
+                    }
+                }
+                else => return :false
+            }
+        }
+        (:tuple_ty, heap::MutVec[TypeId]) => {
+            ta = heap::MutVecAsSlice(ma.1)
+            match nb using mb {
+                (:tuple_ty, heap::MutVec[TypeId]) => {
+                    tb = heap::MutVecAsSlice(mb.1)
+                    if {
+                        ta.len != tb.len => return :false
+                    }
+                    repeat ta.len using i {
+                        if {
+                            TypesEqualDepth(arena, ta[i], tb[i], depth + 1).Not() => return :false
+                        }
+                    }
+                    return :true
+                }
+                else => return :false
+            }
+        }
+        (:struct_ty, heap::MutVec[StructFieldType]) => {
+            sa = heap::MutVecAsSlice(ma.1)
+            match nb using mb {
+                (:struct_ty, heap::MutVec[StructFieldType]) => {
+                    sb = heap::MutVecAsSlice(mb.1)
+                    if {
+                        sa.len != sb.len => return :false
+                    }
+                    repeat sa.len using i {
+                        fa = sa[i]
+                        fb = sb[i]
+                        if {
+                            text::Eq(fa.name, fb.name).Not() => return :false
+                            TypesEqualDepth(arena, fa.ty, fb.ty, depth + 1).Not() => return :false
+                        }
+                    }
+                    return :true
+                }
+                else => return :false
+            }
+        }
+        (:union_ty, heap::MutVec[TypeId]) => {
+            ua = heap::MutVecAsSlice(ma.1)
+            match nb using mb {
+                (:union_ty, heap::MutVec[TypeId]) => {
+                    ub = heap::MutVecAsSlice(mb.1)
+                    if {
+                        ua.len != ub.len => return :false
+                    }
+                    repeat ua.len using i {
+                        if {
+                            TypesEqualDepth(arena, ua[i], ub[i], depth + 1).Not() => return :false
+                        }
+                    }
+                    return :true
+                }
+                else => return :false
+            }
+        }
+        (:generic_ty, GenericType) => {
+            ga = ma.1
+            match nb using mb {
+                (:generic_ty, GenericType) => {
+                    gb = mb.1
+                    mut ga_short = ga.name
+                    match text::LastIndexOf(ga.name, "::") using idx_opt {
+                        usize => ga_short = text::Drop(ga.name, idx_opt + 2)
+                        :none => :none
+                    }
+                    mut gb_short = gb.name
+                    match text::LastIndexOf(gb.name, "::") using idx_opt {
+                        usize => gb_short = text::Drop(gb.name, idx_opt + 2)
+                        :none => :none
+                    }
+                    if {
+                        text::Eq(ga_short, gb_short).Not() => return :false
+                    }
+                    aa = heap::MutVecAsSlice(ga.args)
+                    ab = heap::MutVecAsSlice(gb.args)
+                    if {
+                        aa.len != ab.len => return :false
+                    }
+                    repeat aa.len using i {
+                        if {
+                            TypesEqualDepth(arena, aa[i], ab[i], depth + 1).Not() => return :false
+                        }
+                    }
+                    return :true
+                }
+                else => return :false
+            }
+        }
+        else => return :false
+    }
+}
+
+fun ComputeLayout (arena AstArena.&, ty TypeId, ptr_bytes usize) TypeLayout {
+    z = Cast!(0)[usize]
+    u1 = Cast!(1)[usize]
+    u2 = Cast!(2)[usize]
+    u4 = Cast!(4)[usize]
+    u8_sz = Cast!(8)[usize]
+    node = heap::MutVecAsSlice(arena.*.types)[ty]
+    match node using m {
+        :opaque_ty or :never_ty => return.{ size z, align u1 }
+        :s8_ty or :u8_ty => return.{ size u1, align u1 }
+        :s16_ty or :u16_ty => return.{ size u2, align u2 }
+        :s32_ty or :u32_ty => return.{ size u4, align u4 }
+        :s64_ty or :u64_ty => return.{ size u8_sz, align u8_sz }
+        :usize_ty or :ssize_ty => return.{ size ptr_bytes, align ptr_bytes }
+        (:sym_ty, String) => return.{ size z, align u1 }
+        (:ptr_ty, PtrType) => return.{ size ptr_bytes, align ptr_bytes }
+        (:fn_ty, FnType) => return.{ size ptr_bytes, align ptr_bytes }
+        (:arr_ty, ArrType) => {
+            a = m.1
+            elem_l = ComputeLayout(arena, a.elem, ptr_bytes)
+            stride = AlignUp(elem_l.size, elem_l.align)
+            return.{ size stride * a.size, align elem_l.align }
+        }
+        (:tuple_ty, heap::MutVec[TypeId]) => {
+            elems = heap::MutVecAsSlice(m.1)
+            mut offset = z
+            mut max_align = u1
+            for elems using el_ty {
+                el = ComputeLayout(arena, el_ty, ptr_bytes)
+                if {
+                    el.align > max_align => max_align = el.align
+                }
+                offset = AlignUp(offset, el.align) + el.size
+            }
+            return.{ size AlignUp(offset, max_align), align max_align }
+        }
+        (:struct_ty, heap::MutVec[StructFieldType]) => {
+            fields = heap::MutVecAsSlice(m.1)
+            mut offset = z
+            mut max_align = u1
+            for fields using fld {
+                fl = ComputeLayout(arena, fld.ty, ptr_bytes)
+                if {
+                    fl.align > max_align => max_align = fl.align
+                }
+                offset = AlignUp(offset, fl.align) + fl.size
+            }
+            return.{ size AlignUp(offset, max_align), align max_align }
+        }
+        (:union_ty, heap::MutVec[TypeId]) => {
+            vars = heap::MutVecAsSlice(m.1)
+            mut max_size = z
+            mut max_align = u1
+            for vars using vr {
+                vl = ComputeLayout(arena, vr, ptr_bytes)
+                if {
+                    vl.size > max_size => max_size = vl.size
+                }
+                if {
+                    vl.align > max_align => max_align = vl.align
+                }
+            }
+            if {
+                u4 > max_align => max_align = u4
+            }
+            if {
+                max_size == 0 => return.{ size u4, align u4 }
+            }
+            payload_off = AlignUp(u4, max_align)
+            total_sz = (payload_off + max_size).AlignUp(max_align)
+            return.{ size total_sz, align max_align }
+        }
+        else => return.{ size z, align u1 }
+    }
+}
+
+fun IsAssignable (arena AstArena.&, expected TypeId, actual TypeId) Bool {
+    if {
+        TypesEqual(arena, expected, actual) => return :true
+    }
+    na = heap::MutVecAsSlice(arena.*.types)[actual]
+    match na {
+        :never_ty => return :true
+        else => :none
+    }
+    ne = heap::MutVecAsSlice(arena.*.types)[expected]
+    match ne using me {
+        (:ptr_ty, PtrType) => {
+            pe = me.1
+            match na using ma {
+                (:ptr_ty, PtrType) => {
+                    pa = ma.1
+                    if {
+                        Not(pe.is_mut) => return TypesEqual(arena, pe.elem, pa.elem)
+                        else => return :false
+                    }
+                }
+                else => :none
+            }
+        }
+        (:union_ty, heap::MutVec[TypeId]) => {
+            vars = heap::MutVecAsSlice(me.1)
+            for vars using vr {
+                if {
+                    IsAssignable(arena, vr, actual) => return :true
+                }
+            }
+        }
+        else => :none
+    }
+    return :false
+}

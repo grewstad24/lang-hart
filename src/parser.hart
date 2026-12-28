@@ -1,0 +1,1323 @@
+mod compiler
+
+type Parser {
+    tokens heap::MutVec[Token]
+    cursor usize
+    arena AstArena.&mut
+    file_path String
+    silent Bool
+}
+
+fun CurTok (p Parser.&) Token {
+    if {
+        p.*.cursor < p.*.tokens.len => return heap::MutVecAsSlice(p.*.tokens)[p.*.cursor]
+        else => return heap::MutVecAsSlice(p.*.tokens)[p.*.tokens.len - 1]
+    }
+}
+
+fun CurTag (p Parser.&) TokenTag {
+    return CurTok(p).kind.tag
+}
+
+fun TagEq (a TokenTag, b TokenTag) Bool {
+    return a == b
+}
+
+fun AtTag (p Parser.&, t TokenTag) Bool {
+    return CurTag(p) == t
+}
+
+fun AtOffsetTag (p Parser.&, offset usize, t TokenTag) Bool {
+    return TagAt(p, offset) == t
+}
+
+fun TagAt (p Parser.&, offset usize) TokenTag {
+    idx = p.*.cursor + offset
+    if {
+        idx < p.*.tokens.len => return heap::MutVecAsSlice(p.*.tokens)[idx].kind.tag
+        else => return :eof
+    }
+}
+
+fun NextTok (p Parser.&mut) Token {
+    tok = CurTok(p)
+    if {
+        (p.*.cursor + 1) < p.*.tokens.len => p.*.cursor += 1
+    }
+    return tok
+}
+
+fun SkipNewlines (p Parser.&mut) :none {
+    while AtTag(p, :newline) {
+        NextTok(p)
+    }
+    return :none
+}
+
+fun MatchTag (p Parser.&mut, tag TokenTag) Bool {
+    if {
+        CurTag(p) == tag => {
+            NextTok(p)
+            return :true
+        }
+        else => return :false
+    }
+}
+
+fun ExpectTag (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, p Parser.&mut, tag TokenTag) Result[Token, String] {
+    if {
+        CurTag(p) == tag => return NextTok(p)
+        else => {
+            tok = CurTok(p)
+            if {
+                p.*.silent.Not() => {
+                    Log(.{ error "unexpected token in ExpectTag", file p.*.file_path, line tok.span.line, col tok.span.col, found tok.kind.text })
+                }
+            }
+            return.(:error, "unexpected token in parser")
+        }
+    }
+}
+
+fun ExpectIdent (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, p Parser.&mut) Result[String, String] {
+    tok = CurTok(p)
+    if {
+        TagEq(tok.kind.tag, :ident) => {
+            NextTok(p)
+            return tok.kind.text
+        }
+        else => {
+            if {
+                p.*.silent.Not() => Log(.{ error "expected identifier", file p.*.file_path, line tok.span.line, col tok.span.col, found tok.kind.text })
+            }
+            return.(:error, "expected identifier")
+        }
+    }
+}
+
+fun ParseTypeList (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, p Parser.&mut) Result[heap::MutVec[TypeId], String] {
+    mut args = heap::EmptyMutVec()[TypeId]
+    match ExpectTag(p, :lbracket) using r {
+        Token => :none
+        Error[String] => return r
+    }
+    SkipNewlines(p)
+    while AtTag(p, :rbracket).Not() {
+        t = match ParseType(p) using r {
+            TypeId => r
+            Error[String] => return r
+        }
+        heap::VecPush(args.&mut, t).Must()
+        MatchTag(p, :comma)
+        SkipNewlines(p)
+    }
+    match ExpectTag(p, :rbracket) using r {
+        Token => :none
+        Error[String] => return r
+    }
+    return args
+}
+
+fun ParseTypeParams (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, p Parser.&mut) Result[heap::MutVec[String], String] {
+    mut params = heap::EmptyMutVec()[String]
+    if {
+        MatchTag(p, :lbracket) => {
+            SkipNewlines(p)
+            while AtTag(p, :rbracket).Not() {
+                name = ExpectIdent(p).Must()
+                heap::VecPush(params.&mut, name).Must()
+                MatchTag(p, :comma)
+                SkipNewlines(p)
+            }
+            ExpectTag(p, :rbracket).Must()
+        }
+    }
+    return params
+}
+
+fun ParseSingleType (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, p Parser.&mut) Result[TypeId, String] {
+    tag = CurTag(p)
+    mut base = Cast!(0)[TypeId]
+
+    if {
+        TagEq(tag, :type_opaque) => {
+            NextTok(p)
+            base = AllocType(p.*.arena, :opaque_ty)
+        }
+        TagEq(tag, :never) => {
+            NextTok(p)
+            base = AllocType(p.*.arena, :never_ty)
+        }
+        TagEq(tag, :type_s8) => {
+            NextTok(p)
+            base = AllocType(p.*.arena, :s8_ty)
+        }
+        TagEq(tag, :type_s16) => {
+            NextTok(p)
+            base = AllocType(p.*.arena, :s16_ty)
+        }
+        TagEq(tag, :type_s32) => {
+            NextTok(p)
+            base = AllocType(p.*.arena, :s32_ty)
+        }
+        TagEq(tag, :type_s64) => {
+            NextTok(p)
+            base = AllocType(p.*.arena, :s64_ty)
+        }
+        TagEq(tag, :type_u8) => {
+            NextTok(p)
+            base = AllocType(p.*.arena, :u8_ty)
+        }
+        TagEq(tag, :type_u16) => {
+            NextTok(p)
+            base = AllocType(p.*.arena, :u16_ty)
+        }
+        TagEq(tag, :type_u32) => {
+            NextTok(p)
+            base = AllocType(p.*.arena, :u32_ty)
+        }
+        TagEq(tag, :type_u64) => {
+            NextTok(p)
+            base = AllocType(p.*.arena, :u64_ty)
+        }
+        TagEq(tag, :type_usize) => {
+            NextTok(p)
+            base = AllocType(p.*.arena, :usize_ty)
+        }
+        TagEq(tag, :type_ssize) => {
+            NextTok(p)
+            base = AllocType(p.*.arena, :ssize_ty)
+        }
+        TagEq(tag, :symbol) => {
+            tok = NextTok(p)
+            base = AllocType(p.*.arena,.(:sym_ty, tok.kind.text))
+        }
+        TagEq(tag, :lbracket) => {
+            NextTok(p)
+            size_tok = match ExpectTag(p, :integer) using r {
+                Token => r
+                Error[String] => return r
+            }
+            match ExpectTag(p, :rbracket) using r {
+                Token => :none
+                Error[String] => return r
+            }
+            elem = match ParseSingleType(p) using r {
+                TypeId => r
+                Error[String] => return r
+            }
+            base = AllocType(p.*.arena,.(:arr_ty,.{ elem elem, size Cast!(size_tok.kind.int_val)[usize] }))
+        }
+        TagEq(tag, :lbrace) => {
+            NextTok(p)
+            mut fields = heap::EmptyMutVec()[StructFieldType]
+            SkipNewlines(p)
+            while AtTag(p, :rbrace).Not() {
+                fname = match ExpectIdent(p) using r {
+                    String => r
+                    Error[String] => return r
+                }
+                fty = match ParseType(p) using r {
+                    TypeId => r
+                    Error[String] => return r
+                }
+                heap::VecPush(fields.&mut,.{ name fname, ty fty }).Must()
+                if {
+                    MatchTag(p, :comma) => :none
+                }
+                SkipNewlines(p)
+            }
+            match ExpectTag(p, :rbrace) using r {
+                Token => :none
+                Error[String] => return r
+            }
+            base = AllocType(p.*.arena,.(:struct_ty, fields))
+        }
+        TagEq(tag, :lparen) => {
+            NextTok(p)
+            SkipNewlines(p)
+            mut elems = heap::EmptyMutVec()[TypeId]
+            mut has_comma = Cast!(:false)[Bool]
+            while AtTag(p, :rparen).Not() {
+                elem = match ParseType(p) using r {
+                    TypeId => r
+                    Error[String] => return r
+                }
+                heap::VecPush(elems.&mut, elem).Must()
+                if {
+                    MatchTag(p, :comma) => has_comma = :true
+                }
+                SkipNewlines(p)
+            }
+            match ExpectTag(p, :rparen) using r {
+                Token => :none
+                Error[String] => return r
+            }
+            if {
+                elems.len == 1 => {
+                    if {
+                        has_comma => base = AllocType(p.*.arena,.(:tuple_ty, elems))
+                        else => base = heap::MutVecAsSlice(elems)[0]
+                    }
+                }
+                else => base = AllocType(p.*.arena,.(:tuple_ty, elems))
+            }
+        }
+        TagEq(tag, :fun) => {
+            NextTok(p)
+            match ExpectTag(p, :lparen) using r {
+                Token => :none
+                Error[String] => return r
+            }
+            mut captured = heap::EmptyMutVec()[Parameter]
+            mut params = heap::EmptyMutVec()[TypeId]
+            mut is_var = Cast!(:false)[Bool]
+            SkipNewlines(p)
+            while AtTag(p, :rparen).Not() {
+                if {
+                    MatchTag(p, :dot_dot_dot) => {
+                        is_var = :true
+                        SkipNewlines(p)
+                        break
+                    }
+                    MatchTag(p, :at) => {
+                        cname = match ExpectIdent(p) using r {
+                            String => r
+                            Error[String] => return r
+                        }
+                        cty = match ParseType(p) using r {
+                            TypeId => r
+                            Error[String] => return r
+                        }
+                        heap::VecPush(captured.&mut,.{ name cname, ty cty }).Must()
+                    }
+                    else => {
+                        pty = match ParseType(p) using r {
+                            TypeId => r
+                            Error[String] => return r
+                        }
+                        heap::VecPush(params.&mut, pty).Must()
+                    }
+                }
+                MatchTag(p, :comma)
+                SkipNewlines(p)
+            }
+            match ExpectTag(p, :rparen) using r {
+                Token => :none
+                Error[String] => return r
+            }
+            ret_ty = match ParseType(p) using r {
+                TypeId => r
+                Error[String] => return r
+            }
+            base = AllocType(p.*.arena,.(:fn_ty,.{ captured captured, params params, ret ret_ty, is_variadic is_var }))
+        }
+        TagEq(tag, :ident) => {
+            tok = NextTok(p)
+            if {
+                text::Eq(tok.kind.text, "_") => base = AllocType(p.*.arena, :inferred_ty)
+                text::Eq(tok.kind.text, "Self") => base = AllocType(p.*.arena, :self_ty)
+                else => {
+                    mut full_name = text::EmptyMutDynamicString()
+                    text::Push(full_name.&mut, tok.kind.text).Must()
+                    while MatchTag(p, :colon_colon) {
+                        seg = match ExpectIdent(p) using r {
+                            String => r
+                            Error[String] => return r
+                        }
+                        text::Push(full_name.&mut, "::").Must()
+                        text::Push(full_name.&mut, seg).Must()
+                    }
+                    name_str = text::MutAsString(full_name)
+                    if {
+                        AtTag(p, :lbracket) => {
+                            targs = match ParseTypeList(p) using r {
+                                heap::MutVec[TypeId] => r
+                                Error[String] => return r
+                            }
+                            base = AllocType(p.*.arena,.(:generic_ty,.{ name name_str, args targs }))
+                        }
+                        else => base = AllocType(p.*.arena,.(:alias_ty, name_str))
+                    }
+                }
+            }
+        }
+        else => {
+            tok = CurTok(p)
+            if {
+                p.*.silent.Not() => Log(.{ error "expected type", file p.*.file_path, line tok.span.line, col tok.span.col, found tok.kind.text })
+            }
+            return.(:error, "expected type")
+        }
+    }
+
+    # Postfix pointer modifiers: .& and .&mut
+    while AtTag(p, :dot) {
+        if {
+            AtOffsetTag(p, 1, :ampersand) => {
+                NextTok(p)
+                NextTok(p)
+                is_mut = MatchTag(p, :mut)
+                base = AllocType(p.*.arena,.(:ptr_ty,.{ elem base, is_mut is_mut }))
+            }
+            else => break
+        }
+    }
+    return base
+}
+
+fun ParseType (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, p Parser.&mut) Result[TypeId, String] {
+    first = match ParseSingleType(p) using r {
+        TypeId => r
+        Error[String] => return r
+    }
+    mut variants = heap::EmptyMutVec()[TypeId]
+    heap::VecPush(variants.&mut, first).Must()
+    while :true {
+        saved = p.*.cursor
+        SkipNewlines(p)
+        if {
+            MatchTag(p, :or) => {
+                SkipNewlines(p)
+                nxt = match ParseSingleType(p) using r {
+                    TypeId => r
+                    Error[String] => return r
+                }
+                heap::VecPush(variants.&mut, nxt).Must()
+            }
+            else => {
+                p.*.cursor = saved
+                break
+            }
+        }
+    }
+    if {
+        variants.len == 1 => return first
+        else => return AllocType(p.*.arena,.(:union_ty, variants))
+    }
+}
+
+fun ParseSignature (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, p Parser.&mut) Result[Signature, String] {
+    ExpectTag(p, :lparen).Must()
+    mut captured = heap::EmptyMutVec()[Parameter]
+    mut params = heap::EmptyMutVec()[Parameter]
+    mut is_var = Cast!(:false)[Bool]
+    SkipNewlines(p)
+    while AtTag(p, :rparen).Not() {
+        if {
+            MatchTag(p, :dot_dot_dot) => {
+                is_var = :true
+                SkipNewlines(p)
+                break
+            }
+            MatchTag(p, :at) => {
+                cname = ExpectIdent(p).Must()
+                cty = ParseType(p).Must()
+                heap::VecPush(captured.&mut,.{ name cname, ty cty }).Must()
+            }
+            else => {
+                pname = ExpectIdent(p).Must()
+                pty = ParseType(p).Must()
+                heap::VecPush(params.&mut,.{ name pname, ty pty }).Must()
+            }
+        }
+        MatchTag(p, :comma)
+        SkipNewlines(p)
+    }
+    ExpectTag(p, :rparen).Must()
+    ret_ty = ParseType(p).Must()
+    return.{
+        captured captured,
+        parameters params,
+        return_type ret_ty,
+        is_variadic is_var,
+    }
+}
+
+fun ParseBlock (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, p Parser.&mut) Result[ExprId, String] {
+    start_span = CurTok(p).span
+    ExpectTag(p, :lbrace).Must()
+    mut exprs = heap::EmptyMutVec()[ExprId]
+    SkipNewlines(p)
+    while AtTag(p, :rbrace).Not() {
+        e = ParseStmtExpr(p).Must()
+        heap::VecPush(exprs.&mut, e).Must()
+        SkipNewlines(p)
+    }
+    ExpectTag(p, :rbrace).Must()
+    return AllocExpr(p.*.arena,.(:block_expr, exprs), start_span)
+}
+
+fun ParsePattern (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, p Parser.&mut) Result[MatchPattern, String] {
+    tag = CurTag(p)
+    if {
+        TagEq(tag, :else) => {
+            NextTok(p)
+            return :else_pat
+        }
+        TagEq(tag, :integer) => {
+            tok = NextTok(p)
+            return.(:int_pat, tok.kind.int_val)
+        }
+        TagEq(tag, :string) => {
+            tok = NextTok(p)
+            return.(:str_pat, tok.kind.text)
+        }
+        TagEq(tag, :symbol) => {
+            tok = NextTok(p)
+            return.(:sym_pat, tok.kind.text)
+        }
+        TagEq(tag, :lparen) => {
+            # Could be typed binding `(name Type)` or tuple pattern `(p1, p2)`
+            if {
+                AtOffsetTag(p, 1, :ident) => {
+                    saved = p.*.cursor
+                    NextTok(p)
+                    name = ExpectIdent(p).Must()
+                    if {
+                        AtTag(p, :comma).Not() => {
+                            if {
+                                AtTag(p, :rparen).Not() => {
+                                    ty = ParseType(p).Must()
+                                    if {
+                                        MatchTag(p, :rparen) => return.(:typed_bind,.{ name name, ty ty })
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    p.*.cursor = saved
+                }
+            }
+            NextTok(p)
+            mut pats = heap::EmptyMutVec()[MatchPattern]
+            SkipNewlines(p)
+            while AtTag(p, :rparen).Not() {
+                pat = ParsePattern(p).Must()
+                heap::VecPush(pats.&mut, pat).Must()
+                SkipNewlines(p)
+                if {
+                    MatchTag(p, :comma) => {
+                        SkipNewlines(p)
+                        continue
+                    }
+                    else => break
+                }
+            }
+            ExpectTag(p, :rparen).Must()
+            return.(:tuple_pat, pats)
+        }
+        else => {
+            ty = ParseType(p).Must()
+            return.(:type_pat, ty)
+        }
+    }
+}
+
+fun ParseCallArgs (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, p Parser.&mut) Result[{ args heap::MutVec[ExprId], overrides heap::MutVec[CallOverride] }, String] {
+    ExpectTag(p, :lparen).Must()
+    mut args = heap::EmptyMutVec()[ExprId]
+    mut overrides = heap::EmptyMutVec()[CallOverride]
+    SkipNewlines(p)
+    while AtTag(p, :rparen).Not() {
+        if {
+            AtTag(p, :at).And(AtOffsetTag(p, 2, :equal)) => {
+                NextTok(p)
+                oname = ExpectIdent(p).Must()
+                ExpectTag(p, :equal).Must()
+                oval = ParseExpr(p).Must()
+                heap::VecPush(overrides.&mut,.{ name oname, value oval }).Must()
+            }
+            else => {
+                arg = ParseExpr(p).Must()
+                heap::VecPush(args.&mut, arg).Must()
+            }
+        }
+        MatchTag(p, :comma)
+        SkipNewlines(p)
+    }
+    ExpectTag(p, :rparen).Must()
+    return.{ args args, overrides overrides }
+}
+
+fun ParsePrimary (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, p Parser.&mut) Result[ExprId, String] {
+    tok = CurTok(p)
+    tag = tok.kind.tag
+    span = tok.span
+
+    if {
+        TagEq(tag, :integer) => {
+            NextTok(p)
+            return AllocExpr(p.*.arena,.(:int_expr, tok.kind.int_val), span)
+        }
+        TagEq(tag, :string) => {
+            NextTok(p)
+            return AllocExpr(p.*.arena,.(:str_expr, tok.kind.text), span)
+        }
+        TagEq(tag, :symbol) => {
+            NextTok(p)
+            return AllocExpr(p.*.arena,.(:sym_expr, tok.kind.text), span)
+        }
+        TagEq(tag, :break) => {
+            NextTok(p)
+            return AllocExpr(p.*.arena, :break_expr, span)
+        }
+        TagEq(tag, :continue) => {
+            NextTok(p)
+            return AllocExpr(p.*.arena, :continue_expr, span)
+        }
+        TagEq(tag, :return) => {
+            NextTok(p)
+            val_expr = ParseExpr(p).Must()
+            return AllocExpr(p.*.arena,.(:return_expr, val_expr), span)
+        }
+        TagEq(tag, :yield) => {
+            NextTok(p)
+            val_expr = ParseExpr(p).Must()
+            return AllocExpr(p.*.arena,.(:yield_expr, val_expr), span)
+        }
+        TagEq(tag, :defer) => {
+            NextTok(p)
+            val_expr = ParseExpr(p).Must()
+            return AllocExpr(p.*.arena,.(:defer_expr, val_expr), span)
+        }
+        TagEq(tag, :lbrace) => return ParseBlock(p).Must()
+        TagEq(tag, :if) => {
+            NextTok(p)
+            ExpectTag(p, :lbrace).Must()
+            mut arms = heap::EmptyMutVec()[IfArm]
+            SkipNewlines(p)
+            while AtTag(p, :rbrace).Not() {
+                mut cond = Cast!(:else_cond)[IfCondition]
+                if {
+                    MatchTag(p, :else) => cond = :else_cond
+                    else => {
+                        ce = ParseExpr(p).Must()
+                        cond =.(:expr_cond, ce)
+                    }
+                }
+                ExpectTag(p, :fat_arrow).Must()
+                SkipNewlines(p)
+                body = ParseStmtExpr(p).Must()
+                heap::VecPush(arms.&mut,.{ cond cond, body body }).Must()
+                SkipNewlines(p)
+            }
+            ExpectTag(p, :rbrace).Must()
+            return AllocExpr(p.*.arena,.(:if_expr, arms), span)
+        }
+        TagEq(tag, :match) => {
+            NextTok(p)
+            target = ParseExpr(p).Must()
+            mut binding_name = ""
+            if {
+                MatchTag(p, :using) => binding_name = ExpectIdent(p).Must()
+                AtTag(p, :ident) => {
+                    if {
+                        text::Eq(CurTok(p).kind.text, "as") => {
+                            NextTok(p)
+                            binding_name = ExpectIdent(p).Must()
+                        }
+                    }
+                }
+            }
+            ExpectTag(p, :lbrace).Must()
+            mut arms = heap::EmptyMutVec()[MatchArm]
+            SkipNewlines(p)
+            while AtTag(p, :rbrace).Not() {
+                mut arm_pats = heap::EmptyMutVec()[MatchPattern]
+                while :true {
+                    pat = ParsePattern(p).Must()
+                    heap::VecPush(arm_pats.&mut, pat).Must()
+                    saved_pat = p.*.cursor
+                    SkipNewlines(p)
+                    if {
+                        MatchTag(p, :or) => {
+                            SkipNewlines(p)
+                            continue
+                        }
+                        else => {
+                            p.*.cursor = saved_pat
+                            break
+                        }
+                    }
+                }
+                ExpectTag(p, :fat_arrow).Must()
+                SkipNewlines(p)
+                body = ParseStmtExpr(p).Must()
+                for heap::MutVecAsSlice(arm_pats) using ap {
+                    heap::VecPush(arms.&mut,.{ pattern ap, body body }).Must()
+                }
+                SkipNewlines(p)
+            }
+            ExpectTag(p, :rbrace).Must()
+            return AllocExpr(p.*.arena,.(:match_expr,.{ target target, binding binding_name, arms arms }), span)
+        }
+        TagEq(tag, :while) => {
+            NextTok(p)
+            cond = ParseExpr(p).Must()
+            mut has_b = Cast!(:false)[Bool]
+            mut bname = ""
+            if {
+                MatchTag(p, :using) => {
+                    has_b = :true
+                    bname = ExpectIdent(p).Must()
+                }
+            }
+            body = ParseBlock(p).Must()
+            return AllocExpr(p.*.arena,.(:while_expr,.{ cond_or_iter cond, has_binder has_b, binder bname, body body }), span)
+        }
+        TagEq(tag, :until) => {
+            NextTok(p)
+            cond = ParseExpr(p).Must()
+            mut has_b = Cast!(:false)[Bool]
+            mut bname = ""
+            if {
+                MatchTag(p, :using) => {
+                    has_b = :true
+                    bname = ExpectIdent(p).Must()
+                }
+            }
+            body = ParseBlock(p).Must()
+            return AllocExpr(p.*.arena,.(:until_expr,.{ cond_or_iter cond, has_binder has_b, binder bname, body body }), span)
+        }
+        TagEq(tag, :repeat) => {
+            NextTok(p)
+            cnt = ParseExpr(p).Must()
+            mut has_b = Cast!(:false)[Bool]
+            mut bname = ""
+            if {
+                MatchTag(p, :using) => {
+                    has_b = :true
+                    bname = ExpectIdent(p).Must()
+                }
+            }
+            body = ParseBlock(p).Must()
+            return AllocExpr(p.*.arena,.(:repeat_expr,.{ cond_or_iter cnt, has_binder has_b, binder bname, body body }), span)
+        }
+        TagEq(tag, :for) => {
+            NextTok(p)
+            it = ParseExpr(p).Must()
+            mut has_b = Cast!(:false)[Bool]
+            mut bname = ""
+            if {
+                MatchTag(p, :using) => {
+                    has_b = :true
+                    bname = ExpectIdent(p).Must()
+                }
+            }
+            body = ParseBlock(p).Must()
+            return AllocExpr(p.*.arena,.(:for_expr,.{ cond_or_iter it, has_binder has_b, binder bname, body body }), span)
+        }
+        TagEq(tag, :fun) => {
+            NextTok(p)
+            sig = ParseSignature(p).Must()
+            body = ParseBlock(p).Must()
+            return AllocExpr(p.*.arena,.(:fn_expr,.{ sig sig, body body }), span)
+        }
+        TagEq(tag, :at) => {
+            NextTok(p)
+            name = ExpectIdent(p).Must()
+            mut buf = text::EmptyMutDynamicString()
+            text::Push(buf.&mut, "@").Must()
+            text::Push(buf.&mut, name).Must()
+            return AllocExpr(p.*.arena,.(:ident_expr, text::MutAsString(buf)), span)
+        }
+        TagEq(tag, :dot) => {
+            NextTok(p)
+            nt = CurTag(p)
+            if {
+                TagEq(nt, :lbracket) => {
+                    NextTok(p)
+                    mut elems = heap::EmptyMutVec()[ExprId]
+                    SkipNewlines(p)
+                    while AtTag(p, :rbracket).Not() {
+                        e = ParseExpr(p).Must()
+                        heap::VecPush(elems.&mut, e).Must()
+                        MatchTag(p, :comma)
+                        SkipNewlines(p)
+                    }
+                    ExpectTag(p, :rbracket).Must()
+                    return AllocExpr(p.*.arena,.(:array_expr, elems), span)
+                }
+                TagEq(nt, :lparen) => {
+                    NextTok(p)
+                    mut elems = heap::EmptyMutVec()[ExprId]
+                    SkipNewlines(p)
+                    while AtTag(p, :rparen).Not() {
+                        e = ParseExpr(p).Must()
+                        heap::VecPush(elems.&mut, e).Must()
+                        MatchTag(p, :comma)
+                        SkipNewlines(p)
+                    }
+                    ExpectTag(p, :rparen).Must()
+                    return AllocExpr(p.*.arena,.(:tuple_expr, elems), span)
+                }
+                TagEq(nt, :lbrace) => {
+                    NextTok(p)
+                    mut inits = heap::EmptyMutVec()[StructFieldInit]
+                    SkipNewlines(p)
+                    while AtTag(p, :rbrace).Not() {
+                        if {
+                            MatchTag(p, :dot_dot_dot) => {
+                                sv = ParseExpr(p).Must()
+                                heap::VecPush(inits.&mut,.{ has_name :false, name "", value sv }).Must()
+                            }
+                            else => {
+                                fname = ExpectIdent(p).Must()
+                                fval = ParseExpr(p).Must()
+                                heap::VecPush(inits.&mut,.{ has_name :true, name fname, value fval }).Must()
+                            }
+                        }
+                        MatchTag(p, :comma)
+                        SkipNewlines(p)
+                    }
+                    ExpectTag(p, :rbrace).Must()
+                    return AllocExpr(p.*.arena,.(:struct_expr, inits), span)
+                }
+                else => {
+                    dot_tok = CurTok(p)
+                    Log(.{ error "unexpected '.'", file p.*.file_path, line dot_tok.span.line, col dot_tok.span.col, found dot_tok.kind.text })
+                    return.(:error, "unexpected '.'")
+                }
+            }
+        }
+        TagEq(tag, :lparen) => {
+            NextTok(p)
+            SkipNewlines(p)
+            inner = ParseExpr(p).Must()
+            SkipNewlines(p)
+            ExpectTag(p, :rparen).Must()
+            return inner
+        }
+        TagEq(tag, :ident) => {
+            NextTok(p)
+            name = tok.kind.text
+            if {
+                text::Eq(name, "Cast!") => {
+                    ExpectTag(p, :lparen).Must()
+                    inner = ParseExpr(p).Must()
+                    ExpectTag(p, :rparen).Must()
+                    ExpectTag(p, :lbracket).Must()
+                    target_ty = ParseType(p).Must()
+                    ExpectTag(p, :rbracket).Must()
+                    return AllocExpr(p.*.arena,.(:cast_call_expr,.{ expr inner, target target_ty, has_source Cast!(:false)[Bool], source Cast!(0)[usize], is_ufcs Cast!(:false)[Bool] }), span)
+                }
+                text::Eq(name, "AsTypeOf!") => {
+                    ExpectTag(p, :lparen).Must()
+                    e1 = ParseExpr(p).Must()
+                    ExpectTag(p, :comma).Must()
+                    e2 = ParseExpr(p).Must()
+                    ExpectTag(p, :rparen).Must()
+                    return AllocExpr(p.*.arena,.(:as_type_of_expr,.{ expr e1, target e2 }), span)
+                }
+                text::Eq(name, "LayoutOf!") => {
+                    ExpectTag(p, :lparen).Must()
+                    if {
+                        MatchTag(p, :rparen) => {
+                            ExpectTag(p, :lbracket).Must()
+                            ty = ParseType(p).Must()
+                            ExpectTag(p, :rbracket).Must()
+                            return AllocExpr(p.*.arena,.(:layout_of_expr, ty), span)
+                        }
+                        else => {
+                            ve = ParseExpr(p).Must()
+                            ExpectTag(p, :rparen).Must()
+                            return AllocExpr(p.*.arena,.(:layout_of_val_expr, ve), span)
+                        }
+                    }
+                }
+                text::Eq(name, "TypeInfo!") => {
+                    ExpectTag(p, :lparen).Must()
+                    if {
+                        MatchTag(p, :rparen) => {
+                            ExpectTag(p, :lbracket).Must()
+                            ty = ParseType(p).Must()
+                            ExpectTag(p, :rbracket).Must()
+                            return AllocExpr(p.*.arena,.(:type_info_expr, ty), span)
+                        }
+                        else => {
+                            ve = ParseExpr(p).Must()
+                            ExpectTag(p, :rparen).Must()
+                            return AllocExpr(p.*.arena,.(:type_info_val_expr, ve), span)
+                        }
+                    }
+                }
+                text::Eq(name, "Src!") => {
+                    ExpectTag(p, :lparen).Must()
+                    ExpectTag(p, :rparen).Must()
+                    return AllocExpr(p.*.arena,.(:src_expr,.{ line Cast!(span.line)[u64], file span.file }), span)
+                }
+                else => {
+                    mut full = text::EmptyMutDynamicString()
+                    text::Push(full.&mut, name).Must()
+                    while MatchTag(p, :colon_colon) {
+                        seg = ExpectIdent(p).Must()
+                        text::Push(full.&mut, "::").Must()
+                        text::Push(full.&mut, seg).Must()
+                    }
+                    return AllocExpr(p.*.arena,.(:ident_expr, text::MutAsString(full)), span)
+                }
+            }
+        }
+        else => {
+            Log(.{ error "unexpected token in expression", file p.*.file_path, line tok.span.line, col tok.span.col, found tok.kind.text })
+            return.(:error, "unexpected token in expression")
+        }
+    }
+}
+
+fun ParsePostfix (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, p Parser.&mut) Result[ExprId, String] {
+    mut expr = ParsePrimary(p).Must()
+    while :true {
+        tag = CurTag(p)
+        span = CurTok(p).span
+        if {
+            TagEq(tag, :dot) => {
+                if {
+                    AtOffsetTag(p, 1, :ampersand) => {
+                        NextTok(p)
+                        NextTok(p)
+                        is_mut = MatchTag(p, :mut)
+                        expr = AllocExpr(p.*.arena,.(:addr_expr,.{ expr expr, is_mut is_mut }), span)
+                    }
+                    AtOffsetTag(p, 1, :star) => {
+                        NextTok(p)
+                        NextTok(p)
+                        expr = AllocExpr(p.*.arena,.(:deref_expr, expr), span)
+                    }
+                    AtOffsetTag(p, 1, :integer) => {
+                        NextTok(p)
+                        itok = NextTok(p)
+                        dyn_f = text::S64ToString(itok.kind.int_val).Must()
+                        field = text::AsString(dyn_f)
+                        expr = AllocExpr(p.*.arena,.(:member_expr,.{ expr expr, field field }), span)
+                    }
+                    else => {
+                        NextTok(p)
+                        field = ExpectIdent(p).Must()
+                        if {
+                            text::Eq(field, "Cast!") => {
+                                ExpectTag(p, :lparen).Must()
+                                ExpectTag(p, :rparen).Must()
+                                ExpectTag(p, :lbracket).Must()
+                                tty = ParseType(p).Must()
+                                ExpectTag(p, :rbracket).Must()
+                                expr = AllocExpr(p.*.arena,.(:cast_call_expr,.{ expr expr, target tty, has_source Cast!(:false)[Bool], source Cast!(0)[usize], is_ufcs Cast!(:true)[Bool] }), span)
+                            }
+                            AtTag(p, :lparen) => {
+                                call_info = ParseCallArgs(p).Must()
+                                mut all_args = heap::EmptyMutVec()[ExprId]
+                                heap::VecPush(all_args.&mut, expr).Must()
+                                for heap::MutVecAsSlice(call_info.args) using arg {
+                                    heap::VecPush(all_args.&mut, arg).Must()
+                                }
+                                callee = AllocExpr(p.*.arena,.(:ident_expr, field), span)
+                                expr = AllocExpr(p.*.arena,.(:call_expr,.{
+                                    target callee,
+                                    type_args heap::EmptyMutVec()[TypeId],
+                                    args all_args,
+                                    overrides call_info.overrides,
+                                }), span).Must()
+                            }
+                            else => expr = AllocExpr(p.*.arena,.(:member_expr,.{ expr expr, field field }), span)
+                        }
+                    }
+                }
+            }
+            TagEq(tag, :lbracket) => {
+                saved = p.*.cursor
+                prev_silent = p.*.silent
+                p.*.silent = :true
+                targs_res = ParseTypeList(p)
+                p.*.silent = prev_silent
+                match targs_res using tm {
+                    heap::MutVec[TypeId] => {
+                        targs = tm
+                        if {
+                            AtTag(p, :lparen) => {
+                                call_info = ParseCallArgs(p).Must()
+                                expr = AllocExpr(p.*.arena,.(:call_expr,.{
+                                    target expr,
+                                    type_args targs,
+                                    args call_info.args,
+                                    overrides call_info.overrides,
+                                }), span)
+                            }
+                            else => {
+                                mut is_type_app = Cast!(:false)[Bool]
+                                if {
+                                    targs.len > 1 => is_type_app = :true
+                                    else => {
+                                        inner_tok = heap::MutVecAsSlice(p.*.tokens)[saved + 1]
+                                        if {
+                                            TagEq(inner_tok.kind.tag, :ident) => {
+                                                itxt = inner_tok.kind.text
+                                                if {
+                                                    itxt.len > 0 => {
+                                                        b0 = itxt.ptr[0]
+                                                        if {
+                                                            (b0 >= 65).And(b0 <= 90) => is_type_app = :true
+                                                            text::Eq(itxt, "opaque").Or(text::Eq(itxt, "usize")).Or(text::Eq(itxt, "ssize")) => is_type_app = :true
+                                                            text::Eq(itxt, "s8").Or(text::Eq(itxt, "s16")).Or(text::Eq(itxt, "s32")).Or(text::Eq(itxt, "s64")) => is_type_app = :true
+                                                            text::Eq(itxt, "u8").Or(text::Eq(itxt, "u16")).Or(text::Eq(itxt, "u32")).Or(text::Eq(itxt, "u64")) => is_type_app = :true
+                                                            (saved + 2) < p.*.tokens.len => {
+                                                                if {
+                                                                    (heap::MutVecAsSlice(p.*.tokens)[saved + 2].kind.tag).TagEq(:colon_colon) => is_type_app = :true
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            else => is_type_app = :true
+                                        }
+                                    }
+                                }
+                                if {
+                                    is_type_app => {
+                                        mut merged = Cast!(:false)[Bool]
+                                        match heap::MutVecAsSlice(p.*.arena.*.exprs)[expr].node using em {
+                                            (:call_expr, CallExpr) => {
+                                                if {
+                                                    em.1.type_args.len == 0 => {
+                                                        esl = heap::VecAsMutSlice(p.*.arena.*.exprs)
+                                                        old_span = esl[expr].span
+                                                        esl[expr] =.{
+                                                            node.(:call_expr,.{
+                                                                target em.1.target,
+                                                                type_args targs,
+                                                                args em.1.args,
+                                                                overrides em.1.overrides,
+                                                            }),
+                                                            span old_span,
+                                                        }
+                                                        merged = :true
+                                                    }
+                                                }
+                                            }
+                                            else => :none
+                                        }
+                                        if {
+                                            Not(merged) => {
+                                                expr = AllocExpr(p.*.arena,.(:call_expr,.{
+                                                    target expr,
+                                                    type_args targs,
+                                                    args heap::EmptyMutVec()[ExprId],
+                                                    overrides heap::EmptyMutVec()[CallOverride],
+                                                }), span)
+                                            }
+                                        }
+                                    }
+                                    else => {
+                                        p.*.cursor = saved + 1
+                                        idx_expr = ParseExpr(p).Must()
+                                        ExpectTag(p, :rbracket).Must()
+                                        expr = AllocExpr(p.*.arena,.(:index_expr,.{ expr expr, idx idx_expr }), span)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    else => {
+                        p.*.cursor = saved + 1
+                        idx_expr = ParseExpr(p).Must()
+                        ExpectTag(p, :rbracket).Must()
+                        expr = AllocExpr(p.*.arena,.(:index_expr,.{ expr expr, idx idx_expr }), span)
+                    }
+                }
+            }
+            TagEq(tag, :lparen) => {
+                call_info = ParseCallArgs(p).Must()
+                expr = AllocExpr(p.*.arena,.(:call_expr,.{
+                    target expr,
+                    type_args heap::EmptyMutVec()[TypeId],
+                    args call_info.args,
+                    overrides call_info.overrides,
+                }), span).Must()
+            }
+            else => break
+        }
+    }
+    return expr
+}
+
+fun ParseMul (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, p Parser.&mut) Result[ExprId, String] {
+    mut left = ParsePostfix(p).Must()
+    while :true {
+        tag = CurTag(p)
+        span = CurTok(p).span
+        if {
+            TagEq(tag, :star) => {
+                NextTok(p)
+                right = ParsePostfix(p).Must()
+                left = AllocExpr(p.*.arena,.(:bin_expr,.{ left left, op Cast!(:mul)[BinOp], right right }), span)
+            }
+            TagEq(tag, :slash) => {
+                NextTok(p)
+                right = ParsePostfix(p).Must()
+                left = AllocExpr(p.*.arena,.(:bin_expr,.{ left left, op Cast!(:div)[BinOp], right right }), span)
+            }
+            TagEq(tag, :percent) => {
+                NextTok(p)
+                right = ParsePostfix(p).Must()
+                left = AllocExpr(p.*.arena,.(:bin_expr,.{ left left, op Cast!(:mod)[BinOp], right right }), span)
+            }
+            else => break
+        }
+    }
+    return left
+}
+
+fun ParseAdd (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, p Parser.&mut) Result[ExprId, String] {
+    mut left = ParseMul(p).Must()
+    while :true {
+        tag = CurTag(p)
+        span = CurTok(p).span
+        if {
+            TagEq(tag, :plus) => {
+                NextTok(p)
+                right = ParseMul(p).Must()
+                left = AllocExpr(p.*.arena,.(:bin_expr,.{ left left, op Cast!(:add)[BinOp], right right }), span)
+            }
+            TagEq(tag, :minus) => {
+                NextTok(p)
+                right = ParseMul(p).Must()
+                left = AllocExpr(p.*.arena,.(:bin_expr,.{ left left, op Cast!(:sub)[BinOp], right right }), span)
+            }
+            else => break
+        }
+    }
+    return left
+}
+
+fun ParseCmp (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, p Parser.&mut) Result[ExprId, String] {
+    mut left = ParseAdd(p).Must()
+    tag = CurTag(p)
+    span = CurTok(p).span
+    if {
+        TagEq(tag, :equal_equal) => {
+            NextTok(p)
+            right = ParseAdd(p).Must()
+            left = AllocExpr(p.*.arena,.(:cmp_expr,.{ left left, op Cast!(:eq)[CmpOp], right right }), span)
+        }
+        TagEq(tag, :not_equal) => {
+            NextTok(p)
+            right = ParseAdd(p).Must()
+            left = AllocExpr(p.*.arena,.(:cmp_expr,.{ left left, op Cast!(:ne)[CmpOp], right right }), span)
+        }
+        TagEq(tag, :less) => {
+            NextTok(p)
+            right = ParseAdd(p).Must()
+            left = AllocExpr(p.*.arena,.(:cmp_expr,.{ left left, op Cast!(:lt)[CmpOp], right right }), span)
+        }
+        TagEq(tag, :less_equal) => {
+            NextTok(p)
+            right = ParseAdd(p).Must()
+            left = AllocExpr(p.*.arena,.(:cmp_expr,.{ left left, op Cast!(:le)[CmpOp], right right }), span)
+        }
+        TagEq(tag, :greater) => {
+            NextTok(p)
+            right = ParseAdd(p).Must()
+            left = AllocExpr(p.*.arena,.(:cmp_expr,.{ left left, op Cast!(:gt)[CmpOp], right right }), span)
+        }
+        TagEq(tag, :greater_equal) => {
+            NextTok(p)
+            right = ParseAdd(p).Must()
+            left = AllocExpr(p.*.arena,.(:cmp_expr,.{ left left, op Cast!(:ge)[CmpOp], right right }), span)
+        }
+    }
+    return left
+}
+
+fun ParseExpr (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, p Parser.&mut) Result[ExprId, String] {
+    return ParseCmp(p).Must()
+}
+
+fun ParseStmtExpr (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, p Parser.&mut) Result[ExprId, String] {
+    span = CurTok(p).span
+    if {
+        MatchTag(p, :mut) => {
+            name = ExpectIdent(p).Must()
+            ExpectTag(p, :equal).Must()
+            val_expr = ParseExpr(p).Must()
+            return AllocExpr(p.*.arena,.(:var_expr,.{ name name, has_ty Cast!(:false)[Bool], ty Cast!(0)[usize], has_val Cast!(:true)[Bool], val val_expr }), span)
+        }
+    }
+    lhs = ParseExpr(p).Must()
+    tag = CurTag(p)
+    if {
+        TagEq(tag, :equal) => {
+            NextTok(p)
+            rhs = ParseExpr(p).Must()
+            return AllocExpr(p.*.arena,.(:assign_expr,.{ target lhs, val rhs }), span)
+        }
+        TagEq(tag, :plus_equal) => {
+            NextTok(p)
+            rhs = ParseExpr(p).Must()
+            sum = AllocExpr(p.*.arena,.(:bin_expr,.{ left lhs, op Cast!(:add)[BinOp], right rhs }), span)
+            return AllocExpr(p.*.arena,.(:assign_expr,.{ target lhs, val sum }), span)
+        }
+        TagEq(tag, :minus_equal) => {
+            NextTok(p)
+            rhs = ParseExpr(p).Must()
+            diff = AllocExpr(p.*.arena,.(:bin_expr,.{ left lhs, op Cast!(:sub)[BinOp], right rhs }), span)
+            return AllocExpr(p.*.arena,.(:assign_expr,.{ target lhs, val diff }), span)
+        }
+        TagEq(tag, :star_equal) => {
+            NextTok(p)
+            rhs = ParseExpr(p).Must()
+            prod = AllocExpr(p.*.arena,.(:bin_expr,.{ left lhs, op Cast!(:mul)[BinOp], right rhs }), span)
+            return AllocExpr(p.*.arena,.(:assign_expr,.{ target lhs, val prod }), span)
+        }
+        TagEq(tag, :slash_equal) => {
+            NextTok(p)
+            rhs = ParseExpr(p).Must()
+            quot = AllocExpr(p.*.arena,.(:bin_expr,.{ left lhs, op Cast!(:div)[BinOp], right rhs }), span)
+            return AllocExpr(p.*.arena,.(:assign_expr,.{ target lhs, val quot }), span)
+        }
+        else => return lhs
+    }
+}
+
+fun ParseTopLevelItem (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, p Parser.&mut, is_pub Bool, has_mod Bool.&mut, mod_name String.&mut, uses heap::MutVec[UseDirective].&mut, externs heap::MutVec[ExternalFunction].&mut, defs heap::MutVec[Definition].&mut, aliases heap::MutVec[TypeAlias].&mut) Result[:none, String] {
+    tag = CurTag(p)
+    span = CurTok(p).span
+    if {
+        TagEq(tag, :mod) => {
+            NextTok(p)
+            mut full_mod = text::EmptyMutDynamicString()
+            first_m = ExpectIdent(p).Must()
+            text::Push(full_mod.&mut, first_m).Must()
+            while MatchTag(p, :colon_colon) {
+                seg = ExpectIdent(p).Must()
+                text::Push(full_mod.&mut, "::").Must()
+                text::Push(full_mod.&mut, seg).Must()
+            }
+            mod_name.* = text::MutAsString(full_mod)
+            has_mod.* = :true
+        }
+        TagEq(tag, :use) => {
+            NextTok(p)
+            mut segs = heap::EmptyMutVec()[String]
+            mut is_glob = Cast!(:false)[Bool]
+            first_seg = ExpectIdent(p).Must()
+            heap::VecPush(segs.&mut, first_seg).Must()
+            while MatchTag(p, :colon_colon) {
+                if {
+                    MatchTag(p, :star) => {
+                        is_glob = :true
+                        break
+                    }
+                    else => {
+                        seg = ExpectIdent(p).Must()
+                        heap::VecPush(segs.&mut, seg).Must()
+                    }
+                }
+            }
+            heap::VecPush(uses,.{ path segs, is_glob is_glob, is_pub is_pub, span span }).Must()
+        }
+        TagEq(tag, :type_kw) => {
+            NextTok(p)
+            tname = ExpectIdent(p).Must()
+            tparams = ParseTypeParams(p).Must()
+            SkipNewlines(p)
+            target = ParseType(p).Must()
+            heap::VecPush(aliases,.{ name tname, type_params tparams, target target, span span, is_pub is_pub }).Must()
+        }
+        TagEq(tag, :const) => {
+            NextTok(p)
+            cname = ExpectIdent(p).Must()
+            cval = ParseExpr(p).Must()
+            heap::VecPush(defs,.{
+                name cname,
+                has_sig :false,
+                sig.{ captured heap::EmptyMutVec()[Parameter], parameters heap::EmptyMutVec()[Parameter], return_type Cast!(0)[usize], is_variadic :false },
+                has_const_ty :false,
+                const_ty Cast!(0)[usize],
+                value cval,
+                is_poly :false,
+                type_params heap::EmptyMutVec()[String],
+                is_pub is_pub,
+                span span,
+            }).Must()
+        }
+        TagEq(tag, :fun) => {
+            NextTok(p)
+            fname = ExpectIdent(p).Must()
+            tparams = ParseTypeParams(p).Must()
+            sig = ParseSignature(p).Must()
+            if {
+                MatchTag(p, :from) => {
+                    link_tok = ExpectTag(p, :string).Must()
+                    heap::VecPush(externs,.{ name fname, link_name link_tok.kind.text, sig sig, span span, is_pub is_pub }).Must()
+                }
+                else => {
+                    body = ParseBlock(p).Must()
+                    fn_expr = AllocExpr(p.*.arena,.(:fn_expr,.{ sig sig, body body }), span)
+                    heap::VecPush(defs,.{
+                        name fname,
+                        has_sig :true,
+                        sig sig,
+                        has_const_ty :false,
+                        const_ty Cast!(0)[usize],
+                        value fn_expr,
+                        is_poly tparams.len > 0,
+                        type_params tparams,
+                        is_pub is_pub,
+                        span span,
+                    }).Must()
+                }
+            }
+        }
+        else => {
+            tok = CurTok(p)
+            Log(.{ error "unexpected token at top level", file p.*.file_path, line tok.span.line, col tok.span.col, found tok.kind.text })
+            return.(:error, "unexpected token at top level")
+        }
+    }
+    return :none
+}
+
+fun ParseFile (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, arena AstArena.&mut, tokens heap::MutVec[Token], file_path String) Result[ParsedFile, String] {
+    mut p_val =.{ tokens tokens, cursor Cast!(0)[usize], arena arena, file_path file_path, silent Cast!(:false)[Bool] }
+    p = p_val.&mut
+    mut has_mod = Cast!(:false)[Bool]
+    mut mod_name = ""
+    mut uses = heap::EmptyMutVec()[UseDirective]
+    mut externs = heap::EmptyMutVec()[ExternalFunction]
+    mut defs = heap::EmptyMutVec()[Definition]
+    mut aliases = heap::EmptyMutVec()[TypeAlias]
+
+    SkipNewlines(p)
+    while AtTag(p, :eof).Not() {
+        is_pub = MatchTag(p, :pub)
+        if {
+            And(is_pub, MatchTag(p, :lbrace)) => {
+                SkipNewlines(p)
+                while AtTag(p, :rbrace).Not() {
+                    if {
+                        AtTag(p, :ident) => {
+                            ExpectIdent(p).Must()
+                            MatchTag(p, :comma)
+                        }
+                        else => ParseTopLevelItem(p, :true, has_mod.&mut, mod_name.&mut, uses.&mut, externs.&mut, defs.&mut, aliases.&mut).Must()
+                    }
+                    SkipNewlines(p)
+                }
+                ExpectTag(p, :rbrace).Must()
+            }
+            else => ParseTopLevelItem(p, is_pub, has_mod.&mut, mod_name.&mut, uses.&mut, externs.&mut, defs.&mut, aliases.&mut).Must()
+        }
+        SkipNewlines(p)
+    }
+
+    return.{
+        has_module_name has_mod,
+        module_name mod_name,
+        file_path file_path,
+        uses uses,
+        extern_fns externs,
+        definitions defs,
+        type_aliases aliases,
+    }
+}
