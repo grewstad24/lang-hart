@@ -1,0 +1,258 @@
+mod dir
+use core::*
+
+pub {
+    DirError
+    DirEntry
+    Exists
+    IsDir
+    Mkdir
+    MkdirAll
+    ListDir
+    Remove
+    Rename
+    CurrentDir
+    SetCurrentDir
+}
+
+type DirError :io_error or :not_found or :already_exists or :oom or :invalid_heap
+
+type DirEntry {
+    name text::DynamicString
+    is_dir Bool
+}
+
+fun MapHeapErr (err Error[heap::HeapError]) Error[DirError] {
+    return match err {
+        (:error, :oom) =>.(:error, :oom)
+        (:error, :invalid_heap) =>.(:error, :invalid_heap)
+        else =>.(:error, :oom)
+    }
+}
+
+fun CStrLen (ptr u8.&) usize {
+    mut len = Cast!(0)[usize]
+    while (Cast!(ptr)[usize] + len).Cast!()[u8.&].* != 0 {
+        len += 1
+    }
+    return len
+}
+
+fun Exists (@heap heap::Heap.&, path String) Result[Bool, DirError] {
+    c_path = match text::NulTerminate(path) using res {
+        Error[heap::HeapError] => return MapHeapErr(res)
+        else => res
+    }
+    rc = libc::Access(c_path.ptr, 0)
+    heap::Dealloc(c_path).Discard()
+    return if {
+        rc == 0 => :true
+        else => :false
+    }
+}
+
+fun IsDir (@heap heap::Heap.&, path String) Result[Bool, DirError] {
+    c_path = match text::NulTerminate(path) using res {
+        Error[heap::HeapError] => return MapHeapErr(res)
+        else => res
+    }
+    d = libc::Opendir(c_path.ptr)
+    heap::Dealloc(c_path).Discard()
+    if {
+        Cast!(d)[usize] == 0 => return :false
+    }
+    libc::Closedir(d)
+    return :true
+}
+
+fun Mkdir (@heap heap::Heap.&, path String) Result[:none, DirError] {
+    c_path = match text::NulTerminate(path) using res {
+        Error[heap::HeapError] => return MapHeapErr(res)
+        else => res
+    }
+    rc = libc::Mkdir(c_path.ptr, 493)
+    err = libc::ErrnoLocation().*
+    heap::Dealloc(c_path).Discard()
+    if {
+        rc == 0 => return :none
+        err == 17 => return.(:error, :already_exists)
+        err == 2 => return.(:error, :not_found)
+        else => return.(:error, :io_error)
+    }
+}
+
+fun MkdirAll (@heap heap::Heap.&, path String) Result[:none, DirError] {
+    if {
+        path.len == 0 => return :none
+    }
+    mut i = Cast!(0)[usize]
+    while i < path.len {
+        if {
+            i > 0 => if {
+                path[i] == 47 => {
+                    sub = text::SliceRange(path, 0, i)
+                    match Mkdir(sub) using res {
+                        Error[DirError] => match res using err {
+                            (:error, DirError) => match err.1 {
+                                :already_exists => :none
+                                else => return err
+                            }
+                            :error => return res
+                        }
+                        else => :none
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    return match Mkdir(path) using res {
+        Error[DirError] => match res using err {
+            (:error, DirError) => match err.1 {
+                :already_exists => :none
+                else => err
+            }
+            :error => res
+        }
+        else => :none
+    }
+}
+
+fun ListDir (@heap heap::Heap.&, path String) Result[heap::Vec[DirEntry], DirError] {
+    c_path = match text::NulTerminate(path) using res {
+        Error[heap::HeapError] => return MapHeapErr(res)
+        else => res
+    }
+    d = libc::Opendir(c_path.ptr)
+    heap::Dealloc(c_path).Discard()
+    if {
+        Cast!(d)[usize] == 0 => return.(:error, :not_found)
+    }
+    mut out = heap::EmptyMutVec()[DirEntry]
+    while :true {
+        ent = libc::Readdir(d)
+        if {
+            Cast!(ent)[usize] == 0 => break
+        }
+        # Cosmopolitan struct dirent: d_type at offset 18, d_name at offset 19
+        base_addr = Cast!(ent)[usize]
+        d_type = (base_addr + 18).Cast!()[u8.&].*
+        name_ptr = (base_addr + 19).Cast!()[u8.&]
+        name_len = CStrLen(name_ptr)
+        name_slice =.{ ptr name_ptr, len name_len }
+        if {
+            text::Eq(name_slice, ".") => continue
+            text::Eq(name_slice, "..") => continue
+        }
+        owned_name = match text::FromString(name_slice) using res {
+            Error[heap::HeapError] => {
+                libc::Closedir(d)
+                s = heap::MutVecAsSlice(out)
+                repeat s.len using i {
+                    mut dn = s[i].name
+                    text::Free(dn.&mut)
+                }
+                heap::MutVecFree(out.&mut)
+                return MapHeapErr(res)
+            }
+            else => res
+        }
+        is_dir = if {
+            d_type == 4 => :true
+            else => :false
+        }
+        match heap::VecPush(out.&mut,.{ name owned_name, is_dir is_dir }) using err {
+            Error[heap::HeapError] => {
+                mut dn = owned_name
+                text::Free(dn.&mut)
+                libc::Closedir(d)
+                s = heap::MutVecAsSlice(out)
+                repeat s.len using i {
+                    mut dn2 = s[i].name
+                    text::Free(dn2.&mut)
+                }
+                heap::MutVecFree(out.&mut)
+                return MapHeapErr(err)
+            }
+            else => :none
+        }
+    }
+    libc::Closedir(d)
+    return out
+}
+
+fun Remove (@heap heap::Heap.&, path String) Result[:none, DirError] {
+    c_path = match text::NulTerminate(path) using res {
+        Error[heap::HeapError] => return MapHeapErr(res)
+        else => res
+    }
+    mut rc = libc::Remove(c_path.ptr)
+    if {
+        rc != 0 => rc = libc::Rmdir(c_path.ptr)
+    }
+    heap::Dealloc(c_path).Discard()
+    return if {
+        rc == 0 => :none
+        else =>.(:error, :io_error)
+    }
+}
+
+fun Rename (@heap heap::Heap.&, old_path String, new_path String) Result[:none, DirError] {
+    c_old = match text::NulTerminate(old_path) using res {
+        Error[heap::HeapError] => return MapHeapErr(res)
+        else => res
+    }
+    c_new = match text::NulTerminate(new_path) using res {
+        Error[heap::HeapError] => {
+            heap::Dealloc(c_old).Discard()
+            return MapHeapErr(res)
+        }
+        else => res
+    }
+    rc = libc::Rename(c_old.ptr, c_new.ptr)
+    heap::Dealloc(c_old).Discard()
+    heap::Dealloc(c_new).Discard()
+    return if {
+        rc == 0 => :none
+        else =>.(:error, :io_error)
+    }
+}
+
+fun CurrentDir (@heap heap::Heap.&) Result[text::DynamicString, DirError] {
+    buf_size = Cast!(4096)[usize]
+    raw = match heap::Alloc(.{ size buf_size, align Cast!(1)[usize] }) using res {
+        Error[heap::HeapError] => return MapHeapErr(res)
+        else => res
+    }
+    buf = raw.ptr.Cast!()[usize].Cast!()[u8.&mut]
+    res = libc::Getcwd(buf, buf_size)
+    if {
+        Cast!(res)[usize] == 0 => {
+            heap::Dealloc(raw).Discard()
+            return.(:error, :io_error)
+        }
+    }
+    len = CStrLen(buf)
+    out = match text::FromString(.{ ptr Cast!(buf)[u8.&], len len }) using r {
+        Error[heap::HeapError] => {
+            heap::Dealloc(raw).Discard()
+            return MapHeapErr(r)
+        }
+        else => r
+    }
+    heap::Dealloc(raw).Discard()
+    return out
+}
+
+fun SetCurrentDir (@heap heap::Heap.&, path String) Result[:none, DirError] {
+    c_path = match text::NulTerminate(path) using res {
+        Error[heap::HeapError] => return MapHeapErr(res)
+        else => res
+    }
+    rc = libc::Chdir(c_path.ptr)
+    heap::Dealloc(c_path).Discard()
+    return if {
+        rc == 0 => :none
+        else =>.(:error, :io_error)
+    }
+}

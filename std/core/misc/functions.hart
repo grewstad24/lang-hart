@@ -1,46 +1,46 @@
-mod std
+mod core
 
 pub {
-      PtrAddBytes
-      PtrSubBytes
-      PtrDiffBytes
-      PtrAdd
-      PtrSub
-      NulTerminate
+    PtrAddBytes
+    PtrSubBytes
+    PtrDiffBytes
+    PtrAdd
+    PtrSub
+    use core::text::NulTerminate
+    FillSlice
+    Fill
 }
 
 fun PtrAddBytes (ptr opaque.&, bytes usize) opaque.& {
-      return ((ptr as usize) + bytes) as opaque.&
+    return (Cast!(ptr)[usize] + bytes).Cast!()[opaque.&]
 }
 
 fun PtrSubBytes (ptr opaque.&, bytes usize) opaque.& {
-      return ((ptr as usize) - bytes) as opaque.&
+    return (Cast!(ptr)[usize] - bytes).Cast!()[opaque.&]
 }
 
 fun PtrDiffBytes (a opaque.&, b opaque.&) usize {
-      return (a as usize) - (b as usize)
+    return Cast!(a)[usize] - Cast!(b)[usize]
 }
 
 fun PtrAdd (ptr opaque.&, count usize, element_size usize) opaque.& {
-      return ((ptr as usize) + (count * element_size)) as opaque.&
+    return (Cast!(ptr)[usize] + (count * element_size)).Cast!()[opaque.&]
 }
 
 fun PtrSub (ptr opaque.&, count usize, element_size usize) opaque.& {
-      return ((ptr as usize) - (count * element_size)) as opaque.&
+    return (Cast!(ptr)[usize] - (count * element_size)).Cast!()[opaque.&]
 }
 
-fun NulTerminate (@heap heap::Heap.&, s String) Result[u8.&, :none] {
-      raw = match heap::Alloc(s.len + 1) using res {
-            Error[:none] => return :error
-            else => res
-      }
-      buf = (raw as usize) as u8.&mut
-      repeat s.len using i {
-            dst = ((buf as usize) + i) as u8.&mut
-            src = ((s.ptr as usize) + i) as u8.&
-            dst.* = src.*
-      }
-      end_ptr = ((buf as usize) + s.len) as u8.&mut
-      end_ptr.* = 0
-      return buf as u8.&
+fun FillSlice[T] (slice MutSlice[T], val T) :none {
+    repeat slice.len using i {
+        slice[i] = val
+    }
+    return :none
+}
+
+fun Fill[T, E] (arr T.&mut, e E) :none {
+    repeat arr.*.len using i {
+        arr.*[i] = e
+    }
+    return :none
 }

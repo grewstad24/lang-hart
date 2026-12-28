@@ -1,0 +1,207 @@
+mod llvm
+
+pub {
+    ContextCreate
+    ContextDispose
+    ModuleCreateWithNameInContext
+    DisposeModule
+    SetTarget
+    SetDataLayout
+    VerifyModule
+    PrintModuleToString
+    DisposeMessage
+    WriteBitcodeToFile
+    CreateBuilderInContext
+    DisposeBuilder
+    PositionBuilderAtEnd
+    PositionBuilderBefore
+    GetInsertBlock
+    GetEntryBasicBlock
+    GetFirstInstruction
+    GetBasicBlockTerminator
+    GetUndef
+    GetBasicBlockParent
+    AppendBasicBlockInContext
+    VoidTypeInContext
+    Int1TypeInContext
+    Int8TypeInContext
+    Int16TypeInContext
+    Int32TypeInContext
+    Int64TypeInContext
+    PointerTypeInContext
+    ArrayType2
+    StructTypeInContext
+    StructCreateNamed
+    StructSetBody
+    FunctionType
+    TypeOf
+    ConstInt
+    ConstNull
+    ConstArray2
+    ConstStructInContext
+    ConstNamedStruct
+    AddGlobal
+    SetInitializer
+    SetGlobalConstant
+    SetLinkage
+    AddFunction
+    GetNamedFunction
+    GetParam
+    BuildRetVoid
+    BuildRet
+    BuildBr
+    BuildCondBr
+    BuildUnreachable
+    BuildAlloca
+    BuildLoad2
+    BuildGlobalStringPtr
+    BuildStore
+    BuildGEP2
+    BuildStructGEP2
+    BuildExtractValue
+    BuildInsertValue
+    BuildAdd
+    BuildSub
+    BuildMul
+    BuildSDiv
+    BuildUDiv
+    BuildSRem
+    BuildURem
+    BuildICmp
+    BuildTrunc
+    BuildZExt
+    BuildSExt
+    BuildPtrToInt
+    BuildIntToPtr
+    BuildBitCast
+    BuildCall2
+    InitializeX86TargetInfo
+    InitializeX86Target
+    InitializeX86TargetMC
+    InitializeX86AsmPrinter
+    InitializeAArch64TargetInfo
+    InitializeAArch64Target
+    InitializeAArch64TargetMC
+    InitializeAArch64AsmPrinter
+    GetTargetFromTriple
+    CreateTargetMachine
+    DisposeTargetMachine
+    CreateTargetDataLayout
+    DisposeTargetData
+    CopyStringRepOfTargetData
+    ABISizeOfType
+    ABIAlignmentOfType
+    OffsetOfElement
+    TargetMachineEmitToFile
+    CreatePassBuilderOptions
+    DisposePassBuilderOptions
+    RunPasses
+}
+
+fun ContextCreate () opaque.&mut from "LLVMContextCreate"
+fun ContextDispose (c opaque.&mut) :none from "LLVMContextDispose"
+fun ModuleCreateWithNameInContext (id u8.&, c opaque.&mut) opaque.&mut from "LLVMModuleCreateWithNameInContext"
+fun DisposeModule (m opaque.&mut) :none from "LLVMDisposeModule"
+fun SetTarget (m opaque.&mut, triple u8.&) :none from "LLVMSetTarget"
+fun SetDataLayout (m opaque.&mut, data_layout_str u8.&) :none from "LLVMSetDataLayout"
+fun VerifyModule (m opaque.&mut, action s32, out_msg u8.&mut.&mut) s32 from "LLVMVerifyModule"
+fun PrintModuleToString (m opaque.&mut) u8.&mut from "LLVMPrintModuleToString"
+fun DisposeMessage (msg u8.&mut) :none from "LLVMDisposeMessage"
+fun WriteBitcodeToFile (m opaque.&mut, path u8.&) s32 from "LLVMWriteBitcodeToFile"
+
+fun CreateBuilderInContext (c opaque.&mut) opaque.&mut from "LLVMCreateBuilderInContext"
+fun DisposeBuilder (b opaque.&mut) :none from "LLVMDisposeBuilder"
+fun PositionBuilderAtEnd (b opaque.&mut, bb opaque.&mut) :none from "LLVMPositionBuilderAtEnd"
+fun PositionBuilderBefore (b opaque.&mut, inst opaque.&mut) :none from "LLVMPositionBuilderBefore"
+fun GetInsertBlock (b opaque.&mut) opaque.&mut from "LLVMGetInsertBlock"
+fun GetEntryBasicBlock (fn_val opaque.&mut) opaque.&mut from "LLVMGetEntryBasicBlock"
+fun GetFirstInstruction (bb opaque.&mut) opaque.&mut from "LLVMGetFirstInstruction"
+fun GetBasicBlockTerminator (bb opaque.&mut) opaque.&mut from "LLVMGetBasicBlockTerminator"
+fun GetUndef (ty opaque.&mut) opaque.&mut from "LLVMGetUndef"
+fun GetBasicBlockParent (bb opaque.&mut) opaque.&mut from "LLVMGetBasicBlockParent"
+fun AppendBasicBlockInContext (c opaque.&mut, fn_val opaque.&mut, name u8.&) opaque.&mut from "LLVMAppendBasicBlockInContext"
+
+fun VoidTypeInContext (c opaque.&mut) opaque.&mut from "LLVMVoidTypeInContext"
+fun Int1TypeInContext (c opaque.&mut) opaque.&mut from "LLVMInt1TypeInContext"
+fun Int8TypeInContext (c opaque.&mut) opaque.&mut from "LLVMInt8TypeInContext"
+fun Int16TypeInContext (c opaque.&mut) opaque.&mut from "LLVMInt16TypeInContext"
+fun Int32TypeInContext (c opaque.&mut) opaque.&mut from "LLVMInt32TypeInContext"
+fun Int64TypeInContext (c opaque.&mut) opaque.&mut from "LLVMInt64TypeInContext"
+fun PointerTypeInContext (c opaque.&mut, address_space u32) opaque.&mut from "LLVMPointerTypeInContext"
+fun ArrayType2 (element_type opaque.&mut, element_count u64) opaque.&mut from "LLVMArrayType2"
+fun StructTypeInContext (c opaque.&mut, element_types opaque.&mut.&mut, element_count u32, packed s32) opaque.&mut from "LLVMStructTypeInContext"
+fun StructCreateNamed (c opaque.&mut, name u8.&) opaque.&mut from "LLVMStructCreateNamed"
+fun StructSetBody (struct_ty opaque.&mut, element_types opaque.&mut.&mut, element_count u32, packed s32) :none from "LLVMStructSetBody"
+fun FunctionType (return_type opaque.&mut, param_types opaque.&mut.&mut, param_count u32, is_var_arg s32) opaque.&mut from "LLVMFunctionType"
+fun TypeOf (val opaque.&mut) opaque.&mut from "LLVMTypeOf"
+
+fun ConstInt (int_ty opaque.&mut, n u64, sign_extend s32) opaque.&mut from "LLVMConstInt"
+fun ConstNull (ty opaque.&mut) opaque.&mut from "LLVMConstNull"
+fun ConstArray2 (element_ty opaque.&mut, constant_vals opaque.&mut.&mut, length u64) opaque.&mut from "LLVMConstArray2"
+fun ConstStructInContext (c opaque.&mut, constant_vals opaque.&mut.&mut, count u32, packed s32) opaque.&mut from "LLVMConstStructInContext"
+fun ConstNamedStruct (struct_ty opaque.&mut, constant_vals opaque.&mut.&mut, count u32) opaque.&mut from "LLVMConstNamedStruct"
+
+fun AddGlobal (m opaque.&mut, ty opaque.&mut, name u8.&) opaque.&mut from "LLVMAddGlobal"
+fun SetInitializer (global_var opaque.&mut, constant_val opaque.&mut) :none from "LLVMSetInitializer"
+fun SetGlobalConstant (global_var opaque.&mut, is_constant s32) :none from "LLVMSetGlobalConstant"
+fun SetLinkage (global opaque.&mut, linkage s32) :none from "LLVMSetLinkage"
+
+fun AddFunction (m opaque.&mut, name u8.&, function_ty opaque.&mut) opaque.&mut from "LLVMAddFunction"
+fun GetNamedFunction (m opaque.&mut, name u8.&) opaque.&mut from "LLVMGetNamedFunction"
+fun GetParam (fn_val opaque.&mut, index u32) opaque.&mut from "LLVMGetParam"
+
+fun BuildRetVoid (b opaque.&mut) opaque.&mut from "LLVMBuildRetVoid"
+fun BuildRet (b opaque.&mut, v opaque.&mut) opaque.&mut from "LLVMBuildRet"
+fun BuildBr (b opaque.&mut, dest opaque.&mut) opaque.&mut from "LLVMBuildBr"
+fun BuildCondBr (b opaque.&mut, cond opaque.&mut, then_bb opaque.&mut, else_bb opaque.&mut) opaque.&mut from "LLVMBuildCondBr"
+fun BuildUnreachable (b opaque.&mut) opaque.&mut from "LLVMBuildUnreachable"
+
+fun BuildAlloca (b opaque.&mut, ty opaque.&mut, name u8.&) opaque.&mut from "LLVMBuildAlloca"
+fun BuildLoad2 (b opaque.&mut, ty opaque.&mut, ptr opaque.&mut, name u8.&) opaque.&mut from "LLVMBuildLoad2"
+fun BuildGlobalStringPtr (b opaque.&mut, str_ptr u8.&, name u8.&) opaque.&mut from "LLVMBuildGlobalStringPtr"
+fun BuildStore (b opaque.&mut, val opaque.&mut, ptr opaque.&mut) opaque.&mut from "LLVMBuildStore"
+fun BuildGEP2 (b opaque.&mut, ty opaque.&mut, ptr opaque.&mut, indices opaque.&mut.&mut, num_indices u32, name u8.&) opaque.&mut from "LLVMBuildGEP2"
+fun BuildStructGEP2 (b opaque.&mut, ty opaque.&mut, ptr opaque.&mut, idx u32, name u8.&) opaque.&mut from "LLVMBuildStructGEP2"
+fun BuildExtractValue (b opaque.&mut, agg_val opaque.&mut, index u32, name u8.&) opaque.&mut from "LLVMBuildExtractValue"
+fun BuildInsertValue (b opaque.&mut, agg_val opaque.&mut, elt_val opaque.&mut, index u32, name u8.&) opaque.&mut from "LLVMBuildInsertValue"
+
+fun BuildAdd (b opaque.&mut, lhs opaque.&mut, rhs opaque.&mut, name u8.&) opaque.&mut from "LLVMBuildAdd"
+fun BuildSub (b opaque.&mut, lhs opaque.&mut, rhs opaque.&mut, name u8.&) opaque.&mut from "LLVMBuildSub"
+fun BuildMul (b opaque.&mut, lhs opaque.&mut, rhs opaque.&mut, name u8.&) opaque.&mut from "LLVMBuildMul"
+fun BuildSDiv (b opaque.&mut, lhs opaque.&mut, rhs opaque.&mut, name u8.&) opaque.&mut from "LLVMBuildSDiv"
+fun BuildUDiv (b opaque.&mut, lhs opaque.&mut, rhs opaque.&mut, name u8.&) opaque.&mut from "LLVMBuildUDiv"
+fun BuildSRem (b opaque.&mut, lhs opaque.&mut, rhs opaque.&mut, name u8.&) opaque.&mut from "LLVMBuildSRem"
+fun BuildURem (b opaque.&mut, lhs opaque.&mut, rhs opaque.&mut, name u8.&) opaque.&mut from "LLVMBuildURem"
+fun BuildICmp (b opaque.&mut, op s32, lhs opaque.&mut, rhs opaque.&mut, name u8.&) opaque.&mut from "LLVMBuildICmp"
+fun BuildTrunc (b opaque.&mut, val opaque.&mut, dest_ty opaque.&mut, name u8.&) opaque.&mut from "LLVMBuildTrunc"
+fun BuildZExt (b opaque.&mut, val opaque.&mut, dest_ty opaque.&mut, name u8.&) opaque.&mut from "LLVMBuildZExt"
+fun BuildSExt (b opaque.&mut, val opaque.&mut, dest_ty opaque.&mut, name u8.&) opaque.&mut from "LLVMBuildSExt"
+fun BuildPtrToInt (b opaque.&mut, val opaque.&mut, dest_ty opaque.&mut, name u8.&) opaque.&mut from "LLVMBuildPtrToInt"
+fun BuildIntToPtr (b opaque.&mut, val opaque.&mut, dest_ty opaque.&mut, name u8.&) opaque.&mut from "LLVMBuildIntToPtr"
+fun BuildBitCast (b opaque.&mut, val opaque.&mut, dest_ty opaque.&mut, name u8.&) opaque.&mut from "LLVMBuildBitCast"
+fun BuildCall2 (b opaque.&mut, ty opaque.&mut, fn_val opaque.&mut, args opaque.&mut.&mut, num_args u32, name u8.&) opaque.&mut from "LLVMBuildCall2"
+
+fun InitializeX86TargetInfo () :none from "LLVMInitializeX86TargetInfo"
+fun InitializeX86Target () :none from "LLVMInitializeX86Target"
+fun InitializeX86TargetMC () :none from "LLVMInitializeX86TargetMC"
+fun InitializeX86AsmPrinter () :none from "LLVMInitializeX86AsmPrinter"
+
+fun InitializeAArch64TargetInfo () :none from "LLVMInitializeAArch64TargetInfo"
+fun InitializeAArch64Target () :none from "LLVMInitializeAArch64Target"
+fun InitializeAArch64TargetMC () :none from "LLVMInitializeAArch64TargetMC"
+fun InitializeAArch64AsmPrinter () :none from "LLVMInitializeAArch64AsmPrinter"
+
+fun GetTargetFromTriple (triple u8.&, t opaque.&mut.&mut, err_msg u8.&mut.&mut) s32 from "LLVMGetTargetFromTriple"
+fun CreateTargetMachine (t opaque.&mut, triple u8.&, cpu u8.&, features u8.&, level s32, reloc s32, code_model s32) opaque.&mut from "LLVMCreateTargetMachine"
+fun DisposeTargetMachine (t opaque.&mut) :none from "LLVMDisposeTargetMachine"
+fun CreateTargetDataLayout (t opaque.&mut) opaque.&mut from "LLVMCreateTargetDataLayout"
+fun DisposeTargetData (td opaque.&mut) :none from "LLVMDisposeTargetData"
+fun CopyStringRepOfTargetData (td opaque.&mut) u8.&mut from "LLVMCopyStringRepOfTargetData"
+fun ABISizeOfType (td opaque.&mut, ty opaque.&mut) u64 from "LLVMABISizeOfType"
+fun ABIAlignmentOfType (td opaque.&mut, ty opaque.&mut) u32 from "LLVMABIAlignmentOfType"
+fun OffsetOfElement (td opaque.&mut, struct_ty opaque.&mut, element u32) u64 from "LLVMOffsetOfElement"
+fun TargetMachineEmitToFile (t opaque.&mut, m opaque.&mut, filename u8.&, codegen s32, err_msg u8.&mut.&mut) s32 from "LLVMTargetMachineEmitToFile"
+
+fun CreatePassBuilderOptions () opaque.&mut from "LLVMCreatePassBuilderOptions"
+fun DisposePassBuilderOptions (opts opaque.&mut) :none from "LLVMDisposePassBuilderOptions"
+fun RunPasses (m opaque.&mut, passes u8.&, tm opaque.&mut, opts opaque.&mut) opaque.&mut from "LLVMRunPasses"

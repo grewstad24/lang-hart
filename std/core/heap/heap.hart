@@ -1,204 +1,289 @@
-mod std::heap
-use std::*
+mod core::heap
+use core::*
 
 pub {
-      Vec
-      Heap
-      default_heap
-      Alloc
-      Dealloc
-      Realloc
-      New
-      EmptyVec
-      VecReserve
-      VecPush
-      VecPushSlice
-      VecPop
-      VecGet
-      VecAsSlice
-      VecClear
-      VecFree
+    HeapError
+    HeapPtr
+    MutHeapPtr
+    Vec
+    MutVec
+    Heap
+    default_heap
+    Alloc
+    Dealloc
+    Realloc
+    New
+    EmptyVec
+    EmptyMutVec
+    VecReserve
+    VecPush
+    VecPushSlice
+    VecPop
+    VecGet
+    MutVecGet
+    VecAsSlice
+    MutVecAsSlice
+    VecAsMutSlice
+    VecClear
+    VecFree
+    MutVecFree
 }
 
-fun StdAlloc (@heap Heap.&, size usize) Result[opaque.&mut, :none] {
-      raw = libc::Malloc(size)
-      return if {
-            (raw as usize) == (0 as usize) => :error
-            else => raw
-      }
+const std_heap_impl_id Cast!(1751474544)[u32]
+
+type HeapError :oom or :invalid_heap
+
+type HeapPtr[T] {
+    ptr T.&
+    impl_id u32
 }
 
-fun StdRealloc (@heap Heap.&, ptr opaque.&, new_size usize) Result[opaque.&mut, :none] {
-      raw = libc::Realloc(ptr, new_size)
-      return if {
-            (raw as usize) == (0 as usize) => :error
-            else => raw
-      }
+type MutHeapPtr[T] {
+    ptr T.&mut
+    impl_id u32
 }
 
-fun StdDealloc (@heap Heap.&, ptr opaque.&) :none {
-      libc::Free(ptr)
+fun StdAlloc (layout Layout) Result[MutHeapPtr[opaque], HeapError] {
+    align = if {
+        layout.align == 0 => Cast!(1)[usize]
+        else => layout.align
+    }
+    req_size = if {
+        layout.size == 0 => align
+        else => layout.size
+    }
+    rem = req_size % align
+    aligned_size = if {
+        rem == 0 => req_size
+        else => req_size + (align - rem)
+    }
+    raw = libc::AlignedAlloc(align, aligned_size)
+    return if {
+        Cast!(raw)[usize] == 0 =>.(:error, :oom)
+        else =>.{ ptr raw, impl_id std_heap_impl_id }
+    }
 }
 
-type Vec [T] {
-      data Option[T.&mut]
-      len usize
-      cap usize
+fun StdRealloc (ptr MutHeapPtr[opaque], layout Layout) Result[MutHeapPtr[opaque], HeapError] {
+    if {
+        ptr.impl_id != std_heap_impl_id => return.(:error, :invalid_heap)
+    }
+    raw_ptr = ptr.ptr.Cast!()[opaque.&]
+    raw = libc::Realloc(raw_ptr, layout.size)
+    return if {
+        Cast!(raw)[usize] == 0 =>.(:error, :oom)
+        else =>.{ ptr raw, impl_id std_heap_impl_id }
+    }
+}
+
+fun StdDealloc (ptr HeapPtr[opaque]) Result[:none, HeapError] {
+    if {
+        ptr.impl_id != std_heap_impl_id => return.(:error, :invalid_heap)
+    }
+    libc::Free(ptr.ptr)
+    return :none
+}
+
+type Vec[T] {
+    data Option[HeapPtr[T]]
+    len usize
+    cap usize
+}
+
+type MutVec[T] {
+    data Option[MutHeapPtr[T]]
+    len usize
+    cap usize
 }
 
 type Heap {
-      alloc   fun(@heap Heap.&, usize) Result[opaque.&mut, :none]
-      realloc fun(@heap Heap.&, opaque.&, usize) Result[opaque.&mut, :none]
-      dealloc fun(@heap Heap.&, opaque.&) :none
+    alloc fun (Layout) Result[MutHeapPtr[opaque], HeapError]
+    realloc fun (MutHeapPtr[opaque], Layout) Result[MutHeapPtr[opaque], HeapError]
+    dealloc fun (HeapPtr[opaque]) Result[:none, HeapError]
 }
 
-const default_heap Heap .{
-      alloc StdAlloc
-      realloc StdRealloc
-      dealloc StdDealloc
+const default_heap.{
+    alloc StdAlloc
+    realloc StdRealloc
+    dealloc StdDealloc
 }
 
-fun Alloc (@heap Heap.&, size usize) Result[opaque.&mut, :none] { @heap.*.alloc(size) }
+fun Alloc (@heap Heap.&, layout Layout) Result[MutHeapPtr[opaque], HeapError] { @heap.*.alloc(layout) }
 
-fun Dealloc (@heap Heap.&, ptr opaque.&) :none { @heap.*.dealloc(ptr) }
+fun Dealloc (@heap Heap.&, ptr HeapPtr[opaque]) Result[:none, HeapError] {
+    return @heap.*.dealloc(ptr)
+}
 
-fun Realloc (@heap Heap.&, ptr opaque.&, new_size usize) Result[opaque.&mut, :none] { @heap.*.realloc(ptr, new_size) }
+fun Realloc (@heap Heap.&, ptr MutHeapPtr[opaque], layout Layout) Result[MutHeapPtr[opaque], HeapError] {
+    return @heap.*.realloc(ptr, layout)
+}
 
-fun New [T] (@heap Heap.&, val T) Result[T.&mut, :none] {
-      match @heap.*.alloc(SizeOf!(val)) using raw {
-            Error[:none] => return :error
-            else => {
-                  typed = raw as T.&mut
-                  typed.* = val
-                  return typed
+fun New[T] (@heap Heap.&, val T) Result[MutHeapPtr[T], HeapError] {
+    layout = LayoutOf!()[T]
+    match @heap.*.alloc(layout) using raw {
+        Error[HeapError] => return raw
+        else => {
+            typed = raw.ptr.Cast!()[T.&mut]
+            typed.* = val
+            return.{ ptr typed, impl_id raw.impl_id }
+        }
+    }
+}
+
+fun EmptyVec[T] () Vec[T] {
+    return.{
+        data :none
+        len Cast!(0)[usize]
+        cap Cast!(0)[usize]
+    }
+}
+
+fun EmptyMutVec[T] () MutVec[T] {
+    return.{
+        data :none
+        len Cast!(0)[usize]
+        cap Cast!(0)[usize]
+    }
+}
+
+fun VecReserve[T] (@heap Heap.&, vec MutVec[T].&mut, min_cap usize) Result[:none, HeapError] {
+    if {
+        min_cap <= vec.*.cap => return :none
+    }
+    mut new_cap = if {
+        vec.*.cap == 0 => Cast!(16)[usize]
+        else => vec.*.cap
+    }
+    while new_cap < min_cap {
+        new_cap *= 2
+    }
+    elem_layout = LayoutOf!()[T]
+    bytes = new_cap * elem_layout.size
+    alloc_layout =.{ size bytes, align elem_layout.align }
+    raw = match vec.*.data using d {
+        :none => match @heap.*.alloc(alloc_layout) using r {
+            Error[HeapError] => return r
+            else => r
+        }
+        else => match @heap.*.realloc(d, alloc_layout) using r {
+            Error[HeapError] => return r
+            else => r
+        }
+    }
+    vec.*.data =.{ ptr raw.ptr.Cast!()[T.&mut], impl_id raw.impl_id }
+    vec.*.cap = new_cap
+    return :none
+}
+
+fun VecPush[T] (@heap Heap.&, vec MutVec[T].&mut, item T) Result[:none, HeapError] {
+    match heap::VecReserve(vec, vec.*.len + 1) using err {
+        Error[HeapError] => return err
+        else => :none
+    }
+    match vec.*.data using d {
+        :none => return.(:error, :invalid_heap)
+        else => {
+            slot = d.ptr.PtrAdd(vec.*.len, LayoutOf!(item).size).Cast!()[usize].Cast!()[T.&mut]
+            slot.* = item
+            vec.*.len += 1
+            return :none
+        }
+    }
+}
+
+fun VecPushSlice[T] (@heap Heap.&, vec MutVec[T].&mut, items Slice[T]) Result[:none, HeapError] {
+    if {
+        items.len == 0 => return :none
+    }
+    match heap::VecReserve(vec, vec.*.len + items.len) using err {
+        Error[HeapError] => return err
+        else => :none
+    }
+    match vec.*.data using d {
+        :none => return.(:error, :invalid_heap)
+        else => {
+            elem_sz = LayoutOf!()[T].size
+            repeat items.len using i {
+                slot = d.ptr.PtrAdd(vec.*.len + i, elem_sz).Cast!()[usize].Cast!()[T.&mut]
+                slot.* = items[i]
             }
-      }
+            vec.*.len += items.len
+            return :none
+        }
+    }
 }
 
-fun EmptyVec [T]() Vec[T] {
-      return .{
-            data :none
-            len 0 as usize
-            cap 0 as usize
-      }
+fun VecPop[T] (vec MutVec[T].&mut) Option[T] {
+    if {
+        vec.*.len == 0 => return :none
+    }
+    match vec.*.data using d {
+        :none => return :none
+        else => {
+            vec.*.len -= 1
+            slot = d.ptr.PtrAdd(vec.*.len, LayoutOf!()[T].size).Cast!()[T.&]
+            return slot.*
+        }
+    }
 }
 
-fun VecReserve [T] (@heap Heap.&, vec Vec[T].&mut, min_cap usize) Result[:none, :none] {
-      if {
-            min_cap <= vec.*.cap => return :none
-            else => :none
-      }
-      mut new_cap = if {
-            vec.*.cap == (0 as usize) => 16 as usize
-            else => vec.*.cap
-      }
-      while new_cap < min_cap {
-            new_cap *= 2 as usize
-      }
-      dummy = (0 as usize) as T.&mut
-      elem_sz = SizeOf!(dummy.*)
-      bytes = new_cap * elem_sz
-      raw = match vec.*.data using d {
-            :none => match @heap.*.alloc(bytes) using r {
-                  Error[:none] => return :error
-                  else => r
-            }
-            else => match @heap.*.realloc(d as opaque.&, bytes) using r {
-                  Error[:none] => return :error
-                  else => r
-            }
-      }
-      vec.*.data = raw as T.&mut
-      vec.*.cap = new_cap
-      return :none
+fun VecGet[T] (vec Vec[T], index usize) Option[T] {
+    if {
+        index >= vec.len => return :none
+    }
+    return match vec.data using d {
+        :none => :none
+        else => {
+            slot = d.ptr.PtrAdd(index, LayoutOf!()[T].size).Cast!()[T.&]
+            yield slot.*
+        }
+    }
 }
 
-fun VecPush [T] (@heap Heap.&, vec Vec[T].&mut, item T) Result[:none, :none] {
-      match heap::VecReserve(vec, vec.*.len + (1 as usize)) using err {
-            Error[:none] => return :error
-            else => :none
-      }
-      match vec.*.data using d {
-            :none => return :error
-            else => {
-                  slot = (PtrAdd(d as opaque.&, vec.*.len, SizeOf!(item)) as usize) as T.&mut
-                  slot.* = item
-                  vec.*.len += 1 as usize
-                  return :none
-            }
-      }
+fun MutVecGet[T] (vec MutVec[T], index usize) Option[T] {
+    return heap::VecGet(vec, index)
 }
 
-fun VecPushSlice [T] (@heap Heap.&, vec Vec[T].&mut, items Slice[T]) Result[:none, :none] {
-      if {
-            items.len == (0 as usize) => return :none
-            else => :none
-      }
-      match heap::VecReserve(vec, vec.*.len + items.len) using err {
-            Error[:none] => return :error
-            else => :none
-      }
-      match vec.*.data using d {
-            :none => return :error
-            else => {
-                  elem_sz = SizeOf!(d.*)
-                  repeat items.len using i {
-                        slot = (PtrAdd(d as opaque.&, vec.*.len + i, elem_sz) as usize) as T.&mut
-                        slot.* = items[i]
-                  }
-                  vec.*.len += items.len
-                  return :none
-            }
-      }
+fun VecAsSlice[T] (vec Vec[T]) Slice[T] {
+    ptr = match vec.data using d {
+        :none => Cast!(0)[usize].Cast!()[T.&]
+        else => d.ptr
+    }
+    return.{ ptr ptr, len vec.len }
 }
 
-fun VecPop [T] (vec Vec[T].&mut) Option[T] {
-      if {
-            vec.*.len == (0 as usize) => return :none
-            else => :none
-      }
-      match vec.*.data using d {
-            :none => return :none
-            else => {
-                  vec.*.len -= 1 as usize
-                  slot = PtrAdd(d as opaque.&, vec.*.len, SizeOf!(d.*)) as T.&
-                  return slot.*
-            }
-      }
+fun MutVecAsSlice[T] (vec MutVec[T]) Slice[T] {
+    return heap::VecAsSlice(vec)
 }
 
-fun VecGet [T] (vec Vec[T], index usize) Option[T] {
-      if {
-            index >= vec.len => return :none
-            else => :none
-      }
-      return match vec.data using d {
-            :none => :none
-            else => {
-                  slot = PtrAdd(d as opaque.&, index, SizeOf!(d.*)) as T.&
-                  yield slot.*
-            }
-      }
+fun VecAsMutSlice[T] (vec MutVec[T]) MutSlice[T] {
+    ptr = match vec.data using d {
+        :none => Cast!(0)[usize].Cast!()[T.&mut]
+        else => d.ptr
+    }
+    return.{ ptr ptr, len vec.len }
 }
 
-fun VecAsSlice [T] (vec Vec[T]) Slice[T] {
-      ptr = match vec.data using d {
-            :none => (0 as usize) as T.&
-            else => d as T.&
-      }
-      return .{ ptr ptr, len vec.len }
+fun VecClear[T] (vec MutVec[T].&mut) :none {
+    vec.*.len = 0
 }
 
-fun VecClear [T] (vec Vec[T].&mut) :none {
-      vec.*.len = 0 as usize
+fun VecFree[T] (@heap Heap.&, vec Vec[T].&mut) :none {
+    match vec.*.data using d {
+        :none => :none
+        else => @heap.*.dealloc(d).Discard()
+    }
+    vec.*.data = :none
+    vec.*.len = 0
+    vec.*.cap = 0
 }
 
-fun VecFree [T] (@heap Heap.&, vec Vec[T].&mut) :none {
-      match vec.*.data using d {
-            :none => :none
-            else => @heap.*.dealloc(d as opaque.&)
-      }
-      vec.*.data = :none
-      vec.*.len = 0 as usize
-      vec.*.cap = 0 as usize
+fun MutVecFree[T] (@heap Heap.&, vec MutVec[T].&mut) :none {
+    match vec.*.data using d {
+        :none => :none
+        else => @heap.*.dealloc(d).Discard()
+    }
+    vec.*.data = :none
+    vec.*.len = 0
+    vec.*.cap = 0
 }

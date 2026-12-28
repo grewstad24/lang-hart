@@ -1,0 +1,62 @@
+mod ascii
+
+use core::*
+
+pub {
+    ByteAt
+    IsAlpha
+    IsUpper
+    IsLower
+    IsDigit
+    IsAlnum
+    IsSnakeCase
+    HexVal
+}
+
+fun ByteAt (s String, idx usize) u8 {
+    if {
+        idx < s.len => return s[idx]
+        else => return 0
+    }
+}
+
+fun IsUpper (b u8) Bool {
+    return (b >= 65).And(b <= 90)
+}
+
+fun IsLower (b u8) Bool {
+    return (b >= 97).And(b <= 122)
+}
+
+fun IsAlpha (b u8) Bool {
+    return IsUpper(b).Or(IsLower(b).Or(b == 95))
+}
+
+fun IsDigit (b u8) Bool {
+    return (b >= 48).And(b <= 57)
+}
+
+fun IsAlnum (b u8) Bool {
+    return IsAlpha(b).Or(IsDigit(b))
+}
+
+fun IsSnakeCase (s String) Bool {
+    if {
+        s.len == 0 => return :false
+    }
+    for s using b {
+        if {
+            IsUpper(b) => return :false
+        }
+    }
+    return :true
+}
+
+fun HexVal (b u8) s64 {
+    if {
+        (b >= 48).And(b <= 57) => return (b - 48).Cast!()[s64]
+        (b >= 97).And(b <= 102) => return (b - 87).Cast!()[s64]
+        (b >= 65).And(b <= 70) => return (b - 55).Cast!()[s64]
+        else => return -1
+    }
+}

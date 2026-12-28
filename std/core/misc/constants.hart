@@ -1,13 +1,7 @@
-mod std
+mod core
 
 pub {
-      default_to_string_cfg
-      default_logger
+    default_logger
 }
 
-const default_to_string_cfg ToStringCfg .{
-      oneline :false
-      colored :true
-}
-
-const default_logger Logger StdLogger
+const default_logger StdLogger

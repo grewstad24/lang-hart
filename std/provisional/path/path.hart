@@ -1,0 +1,109 @@
+mod path
+
+use core::*
+
+pub {
+    ParentDir
+    JoinPath
+    FileName
+    HasExtension
+    SliceStr
+}
+
+fun SliceStr (s String, start usize, end usize) String {
+    if {
+        start >= end => return ""
+        end > s.len => {
+            p = (Cast!(s.ptr)[usize] + start).Cast!()[u8.&]
+            return.{ ptr p, len s.len - start }
+        }
+        else => {
+            p = (Cast!(s.ptr)[usize] + start).Cast!()[u8.&]
+            return.{ ptr p, len end - start }
+        }
+    }
+}
+
+fun ParentDir (path String) String {
+    mut last_slash = Cast!(-1)[s64]
+    repeat path.len using i {
+        if {
+            path[i] == 47 => last_slash = Cast!(i)[s64]
+        }
+    }
+    if {
+        last_slash < 0 => return "."
+        last_slash == 0 => return "/"
+        else => return.{ ptr path.ptr, len Cast!(last_slash)[usize] }
+    }
+}
+
+fun FileName (path String) String {
+    mut last_slash = Cast!(-1)[s64]
+    repeat path.len using i {
+        if {
+            path[i] == 47 => last_slash = Cast!(i)[s64]
+        }
+    }
+    if {
+        last_slash < 0 => return path
+        else => {
+            start = (last_slash + 1).Cast!()[usize]
+            return SliceStr(path, start, path.len)
+        }
+    }
+}
+
+fun HasExtension (path String, ext String) Bool {
+    if {
+        path.len < ext.len => return :false
+    }
+    tail = SliceStr(path, path.len - ext.len, path.len)
+    return text::Eq(tail, ext)
+}
+
+fun JoinPath (@heap heap::Heap.&, base String, rel String) Result[String, heap::HeapError] {
+    if {
+        (rel.len > 0).And(rel[0] == 47) => {
+            s = match text::FromString(rel) using r {
+                text::DynamicString => r
+                Error[heap::HeapError] => return r
+            }
+            return text::AsString(s)
+        }
+        text::Eq(base, ".") => {
+            s = match text::FromString(rel) using r {
+                text::DynamicString => r
+                Error[heap::HeapError] => return r
+            }
+            return text::AsString(s)
+        }
+    }
+    mut buf = text::EmptyMutDynamicString()
+    match text::Push(buf.&mut, base) using r {
+        Error[heap::HeapError] => {
+            text::MutFree(buf.&mut)
+            return r
+        }
+        :none => :none
+    }
+    if {
+        (base.len > 0).And(base[base.len - 1] != 47) => {
+            match text::PushByte(buf.&mut, 47) using r {
+                Error[heap::HeapError] => {
+                    text::MutFree(buf.&mut)
+                    return r
+                }
+                :none => :none
+            }
+        }
+    }
+    match text::Push(buf.&mut, rel) using r {
+        Error[heap::HeapError] => {
+            text::MutFree(buf.&mut)
+            return r
+        }
+        :none => :none
+    }
+    return text::MutAsString(buf)
+}

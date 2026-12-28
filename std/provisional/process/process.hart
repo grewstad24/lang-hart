@@ -1,0 +1,180 @@
+mod process
+use core::*
+
+pub {
+    ProcessError
+    ExitStatus
+    Child
+    Exit
+    Pid
+    GetEnv
+    Spawn
+    Wait
+    Run
+}
+
+type ProcessError :fork_failed or :exec_failed or :wait_failed or :oom or :invalid_heap
+
+type ExitStatus {
+    raw s32
+    code s32
+    exited Bool
+    signaled Bool
+    signal s32
+}
+
+type Child {
+    pid s32
+}
+
+fun MapHeapErr (err Error[heap::HeapError]) Error[ProcessError] {
+    return match err {
+        (:error, :oom) =>.(:error, :oom)
+        (:error, :invalid_heap) =>.(:error, :invalid_heap)
+        else =>.(:error, :oom)
+    }
+}
+
+fun Exit (code s32) never {
+    libc::Exit(code)
+}
+
+fun Pid () s32 {
+    return libc::Getpid()
+}
+
+fun CStrLen (ptr u8.&) usize {
+    mut len = Cast!(0)[usize]
+    while (Cast!(ptr)[usize] + len).Cast!()[u8.&].* != 0 {
+        len += 1
+    }
+    return len
+}
+
+fun GetEnv (@heap heap::Heap.&, name String) Result[Option[String], heap::HeapError] {
+    c_name = match text::NulTerminate(name) using res {
+        Error[heap::HeapError] => return res
+        else => res
+    }
+    raw = libc::GetEnv(c_name.ptr)
+    heap::Dealloc(c_name).Discard()
+    if {
+        Cast!(raw)[usize] == 0 => return :none
+    }
+    len = CStrLen(raw)
+    return.{ ptr raw, len len }
+}
+
+fun FreeCArgs (@heap heap::Heap.&, c_args heap::MutVec[heap::HeapPtr[u8]].&mut) :none {
+    slice = heap::MutVecAsSlice(c_args.*)
+    repeat slice.len using i {
+        heap::Dealloc(slice[i]).Discard()
+    }
+    heap::MutVecFree(c_args)
+}
+
+fun Spawn (@heap heap::Heap.&, program String, args Slice[String]) Result[Child, ProcessError] {
+    c_prog = match text::NulTerminate(program) using res {
+        Error[heap::HeapError] => return MapHeapErr(res)
+        else => res
+    }
+    mut c_args = heap::EmptyMutVec()[heap::HeapPtr[u8]]
+    repeat args.len using i {
+        c_arg = match text::NulTerminate(args[i]) using res {
+            Error[heap::HeapError] => {
+                heap::Dealloc(c_prog).Discard()
+                c_args.&mut.FreeCArgs()
+                return MapHeapErr(res)
+            }
+            else => res
+        }
+        match heap::VecPush(c_args.&mut, c_arg) using err {
+            Error[heap::HeapError] => {
+                heap::Dealloc(c_arg).Discard()
+                heap::Dealloc(c_prog).Discard()
+                c_args.&mut.FreeCArgs()
+                return MapHeapErr(err)
+            }
+            else => :none
+        }
+    }
+
+    ptr_size = LayoutOf!()[u8.&].size
+    ptr_align = LayoutOf!()[u8.&].align
+    argv_count = args.len + 2
+    argv_raw = match heap::Alloc(.{ size argv_count * ptr_size, align ptr_align }) using res {
+        Error[heap::HeapError] => {
+            heap::Dealloc(c_prog).Discard()
+            c_args.&mut.FreeCArgs()
+            return MapHeapErr(res)
+        }
+        else => res
+    }
+
+    argv_base = argv_raw.ptr.Cast!()[usize]
+    Cast!(argv_base)[u8.&.&mut].* = c_prog.ptr
+    c_arg_slice = heap::MutVecAsSlice(c_args)
+    repeat c_arg_slice.len using i {
+        slot = (argv_base + ((i + 1) * ptr_size)).Cast!()[u8.&.&mut]
+        slot.* = c_arg_slice[i].ptr
+    }
+    null_slot = (argv_base + ((args.len + 1) * ptr_size)).Cast!()[usize.&mut]
+    null_slot.* = 0
+
+    pid = libc::Fork()
+    if {
+        pid == 0 => {
+            libc::Execvp(c_prog.ptr, Cast!(argv_base)[u8.&.&])
+            libc::Exit(127)
+        }
+    }
+
+    heap::Dealloc(argv_raw).Discard()
+    heap::Dealloc(c_prog).Discard()
+    c_args.&mut.FreeCArgs()
+
+    if {
+        pid < 0 => return.(:error, :fork_failed)
+    }
+    return.{ pid pid }
+}
+
+fun Wait (child Child) Result[ExitStatus, ProcessError] {
+    mut raw_status = 0
+    res = libc::Waitpid(child.pid, raw_status.&mut, 0)
+    if {
+        res < 0 => return.(:error, :wait_failed)
+    }
+    low7 = raw_status % 128
+    exited = if {
+        low7 == 0 => :true
+        else => :false
+    }
+    signaled = if {
+        low7 != 0 => :true
+        else => :false
+    }
+    code = if {
+        exited => (raw_status / 256) % 256
+        else => 0
+    }
+    sig = if {
+        signaled => low7
+        else => 0
+    }
+    return.{
+        raw raw_status
+        code code
+        exited exited
+        signaled signaled
+        signal sig
+    }
+}
+
+fun Run (@heap heap::Heap.&, program String, args Slice[String]) Result[ExitStatus, ProcessError] {
+    child = match Spawn(program, args) using res {
+        Error[ProcessError] => return res
+        else => res
+    }
+    return Wait(child)
+}

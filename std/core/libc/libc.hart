@@ -1,20 +1,41 @@
-mod std::libc
+mod core::libc
 
 pub {
-      Malloc
-      Free
-      Realloc
-      Abort
-      Printf
-      ErrnoLocation
-      Open
-      Close
-      Read
-      Write
-      Lseek
+    Malloc
+    AlignedAlloc
+    Free
+    Realloc
+    Abort
+    Printf
+    ErrnoLocation
+    Open
+    Close
+    Read
+    Write
+    Lseek
+    Isatty
+    Exit
+    GetEnv
+    Getpid
+    Fork
+    Execvp
+    Waitpid
+    Pipe
+    Dup2
+    Opendir
+    Readdir
+    Closedir
+    Mkdir
+    Access
+    Remove
+    Rmdir
+    Rename
+    Getcwd
+    Chdir
 }
 
 fun Malloc (size usize) opaque.&mut from "malloc"
+fun AlignedAlloc (align usize, size usize) opaque.&mut from "aligned_alloc"
 fun Free (ptr opaque.&) :none from "free"
 fun Realloc (ptr opaque.&, new_size usize) opaque.&mut from "realloc"
 fun Abort () never from "abort"
@@ -26,3 +47,22 @@ fun Close (fd s32) s32 from "close"
 fun Read (fd s32, buf u8.&, bytes usize) s64 from "read"
 fun Write (fd s32, buf u8.&, bytes usize) s64 from "write"
 fun Lseek (fd s32, offset s64, whence s32) s64 from "lseek"
+fun Isatty (fd s32) s32 from "isatty"
+fun Exit (status s32) never from "exit"
+fun GetEnv (name u8.&) u8.& from "getenv"
+fun Getpid () s32 from "getpid"
+fun Fork () s32 from "fork"
+fun Execvp (file u8.&, argv u8.&.&) s32 from "execvp"
+fun Waitpid (pid s32, status s32.&mut, options s32) s32 from "waitpid"
+fun Pipe (fds s32.&mut) s32 from "pipe"
+fun Dup2 (oldfd s32, newfd s32) s32 from "dup2"
+fun Opendir (name u8.&) opaque.& from "opendir"
+fun Readdir (dirp opaque.&) opaque.& from "readdir"
+fun Closedir (dirp opaque.&) s32 from "closedir"
+fun Mkdir (path u8.&, mode u32) s32 from "mkdir"
+fun Access (path u8.&, mode s32) s32 from "access"
+fun Remove (path u8.&) s32 from "remove"
+fun Rmdir (path u8.&) s32 from "rmdir"
+fun Rename (old_path u8.&, new_path u8.&) s32 from "rename"
+fun Getcwd (buf u8.&mut, size usize) u8.& from "getcwd"
+fun Chdir (path u8.&) s32 from "chdir"

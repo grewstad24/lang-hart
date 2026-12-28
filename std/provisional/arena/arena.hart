@@ -1,0 +1,45 @@
+mod arena
+
+use core::*
+
+pub {
+    Arena
+    EmptyArena
+    ArenaAlloc
+    ArenaGet
+    ArenaSet
+    ArenaLen
+    ArenaFree
+}
+
+type Arena[T] {
+    items heap::MutVec[T]
+}
+
+fun EmptyArena[T] () Arena[T] {
+    return.{ items heap::EmptyMutVec()[T] }
+}
+
+fun ArenaAlloc[T] (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, a Arena[T].&mut, item T) usize {
+    id = a.*.items.len
+    heap::VecPush(a.*.items.&mut, item).Must()
+    return id
+}
+
+fun ArenaGet[T] (a Arena[T].&, id usize) T {
+    return heap::MutVecAsSlice(a.*.items)[id]
+}
+
+fun ArenaSet[T] (a Arena[T].&mut, id usize, item T) :none {
+    heap::VecAsMutSlice(a.*.items)[id] = item
+    return :none
+}
+
+fun ArenaLen[T] (a Arena[T].&) usize {
+    return a.*.items.len
+}
+
+fun ArenaFree[T] (@heap heap::Heap.&, a Arena[T].&mut) :none {
+    heap::MutVecFree(a.*.items.&mut)
+    return :none
+}

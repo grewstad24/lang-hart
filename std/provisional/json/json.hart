@@ -1,0 +1,531 @@
+mod json
+use core::*
+
+pub {
+    JsonError
+    JsonObject
+    JsonArray
+    JsonValue
+    Parse
+    Stringify
+    Free
+    GetField
+}
+
+type JsonError
+:unexpected_eof
+or :invalid_syntax
+or :invalid_number
+or :invalid_escape
+or :oom
+or :invalid_heap
+
+type JsonObject hash::HashMap[String, JsonValue]
+
+type JsonArray heap::Vec[JsonValue]
+
+type JsonValue
+:null
+or Bool
+or s64
+or text::DynamicString
+or heap::MutHeapPtr[JsonArray]
+or heap::MutHeapPtr[JsonObject]
+
+type Parser {
+    input String
+    pos usize
+}
+
+fun MapHeapErr (err Error[heap::HeapError]) Error[JsonError] {
+    return match err {
+        (:error, :oom) =>.(:error, :oom)
+        (:error, :invalid_heap) =>.(:error, :invalid_heap)
+        else =>.(:error, :oom)
+    }
+}
+
+fun SkipWs (p Parser.&mut) :none {
+    while p.*.pos < p.*.input.len {
+        if {
+            text::IsAsciiWhitespace(p.*.input[p.*.pos]) => p.*.pos += 1
+            else => break
+        }
+    }
+}
+
+fun Peek (p Parser) Option[u8] {
+    if {
+        p.pos >= p.input.len => return :none
+    }
+    return p.input[p.pos]
+}
+
+fun ParseStringRaw (@heap heap::Heap.&, p Parser.&mut) Result[text::DynamicString, JsonError] {
+    if {
+        p.*.pos >= p.*.input.len => return.(:error, :unexpected_eof)
+        p.*.input[p.*.pos] != 34 => return.(:error, :invalid_syntax)
+    }
+    p.*.pos += 1
+    mut out = text::EmptyMutDynamicString()
+    while p.*.pos < p.*.input.len {
+        b = p.*.input[p.*.pos]
+        p.*.pos += 1
+        if {
+            b == 34 => return out
+            b == 92 => {
+                if {
+                    p.*.pos >= p.*.input.len => {
+                        text::MutFree(out.&mut)
+                        return.(:error, :unexpected_eof)
+                    }
+                }
+                esc = p.*.input[p.*.pos]
+                p.*.pos += 1
+                decoded = if {
+                    esc == 34 => Cast!(34)[u8]
+                    esc == 92 => Cast!(92)[u8]
+                    esc == 47 => Cast!(47)[u8]
+                    esc == 98 => Cast!(8)[u8]
+                    esc == 102 => Cast!(12)[u8]
+                    esc == 110 => Cast!(10)[u8]
+                    esc == 114 => Cast!(13)[u8]
+                    esc == 116 => Cast!(9)[u8]
+                    else => {
+                        text::MutFree(out.&mut)
+                        return.(:error, :invalid_escape)
+                    }
+                }
+                match text::PushByte(out.&mut, decoded) using err {
+                    Error[heap::HeapError] => {
+                        text::MutFree(out.&mut)
+                        return MapHeapErr(err)
+                    }
+                    else => :none
+                }
+            }
+            else => match text::PushByte(out.&mut, b) using err {
+                Error[heap::HeapError] => {
+                    text::MutFree(out.&mut)
+                    return MapHeapErr(err)
+                }
+                else => :none
+            }
+        }
+    }
+    text::MutFree(out.&mut)
+    return.(:error, :unexpected_eof)
+}
+
+fun ParseNumber (p Parser.&mut) Result[s64, JsonError] {
+    start = p.*.pos
+    if {
+        p.*.pos < p.*.input.len => if {
+            p.*.input[p.*.pos] == 45 => p.*.pos += 1
+        }
+    }
+    digit_start = p.*.pos
+    while p.*.pos < p.*.input.len {
+        if {
+            text::IsAsciiDigit(p.*.input[p.*.pos]) => p.*.pos += 1
+            else => break
+        }
+    }
+    if {
+        p.*.pos == digit_start => return.(:error, :invalid_number)
+    }
+    slice = text::SliceRange(p.*.input, start, p.*.pos)
+    return match text::ParseS64(slice) using v {
+        :none =>.(:error, :invalid_number)
+        else => v
+    }
+}
+
+fun ParseArray (@heap heap::Heap.&, p Parser.&mut) Result[heap::MutHeapPtr[JsonArray], JsonError] {
+    p.*.pos += 1
+    SkipWs(p)
+    mut arr = heap::EmptyMutVec()[JsonValue]
+    match p.*.Peek() using ch {
+        :none => {
+            heap::MutVecFree(arr.&mut)
+            return.(:error, :unexpected_eof)
+        }
+        else => if {
+            ch == 93 => {
+                p.*.pos += 1
+                return match heap::New(arr)[JsonArray] using res {
+                    Error[heap::HeapError] => {
+                        heap::MutVecFree(arr.&mut)
+                        return MapHeapErr(res)
+                    }
+                    else => res
+                }
+            }
+        }
+    }
+    while :true {
+        val = match ParseValue(p) using res {
+            Error[JsonError] => {
+                mut i = Cast!(0)[usize]
+                s = heap::VecAsMutSlice(arr)
+                while i < s.len {
+                    s[i].&mut.Free()
+                    i += 1
+                }
+                heap::MutVecFree(arr.&mut)
+                return res
+            }
+            else => res
+        }
+        match heap::VecPush(arr.&mut, val) using err {
+            Error[heap::HeapError] => {
+                mut v_mut = val
+                v_mut.&mut.Free()
+                heap::MutVecFree(arr.&mut)
+                return MapHeapErr(err)
+            }
+            else => :none
+        }
+        SkipWs(p)
+        match p.*.Peek() using ch {
+            :none => {
+                heap::MutVecFree(arr.&mut)
+                return.(:error, :unexpected_eof)
+            }
+            else => if {
+                ch == 44 => {
+                    p.*.pos += 1
+                    SkipWs(p)
+                }
+                ch == 93 => {
+                    p.*.pos += 1
+                    return match heap::New(arr)[JsonArray] using res {
+                        Error[heap::HeapError] => {
+                            heap::MutVecFree(arr.&mut)
+                            return MapHeapErr(res)
+                        }
+                        else => res
+                    }
+                }
+                else => {
+                    heap::MutVecFree(arr.&mut)
+                    return.(:error, :invalid_syntax)
+                }
+            }
+        }
+    }
+    return match heap::New(arr)[JsonArray] using res {
+        Error[heap::HeapError] => {
+            heap::MutVecFree(arr.&mut)
+            return MapHeapErr(res)
+        }
+        else => res
+    }
+}
+
+fun ParseObject (@heap heap::Heap.&, p Parser.&mut) Result[heap::MutHeapPtr[JsonObject], JsonError] {
+    p.*.pos += 1
+    SkipWs(p)
+    mut obj = hash::EmptyMap()[String, JsonValue]
+    match p.*.Peek() using ch {
+        :none => {
+            hash::MapFree(obj.&mut)
+            return.(:error, :unexpected_eof)
+        }
+        else => if {
+            ch == 125 => {
+                p.*.pos += 1
+                return match heap::New(obj) using res {
+                    Error[heap::HeapError] => {
+                        hash::MapFree(obj.&mut)
+                        return MapHeapErr(res)
+                    }
+                    else => res
+                }
+            }
+        }
+    }
+    while :true {
+        SkipWs(p)
+        mut key_dyn = match ParseStringRaw(p) using res {
+            Error[JsonError] => {
+                hash::MapFree(obj.&mut)
+                return res
+            }
+            else => res
+        }
+        SkipWs(p)
+        match p.*.Peek() using ch {
+            :none => {
+                text::Free(key_dyn.&mut)
+                hash::MapFree(obj.&mut)
+                return.(:error, :unexpected_eof)
+            }
+            else => if {
+                ch != 58 => {
+                    text::Free(key_dyn.&mut)
+                    hash::MapFree(obj.&mut)
+                    return.(:error, :invalid_syntax)
+                }
+            }
+        }
+        p.*.pos += 1
+        val = match ParseValue(p) using res {
+            Error[JsonError] => {
+                text::Free(key_dyn.&mut)
+                hash::MapFree(obj.&mut)
+                return res
+            }
+            else => res
+        }
+        key_str = text::AsString(key_dyn)
+        match hash::MapInsert(obj.&mut, key_str, val) using err {
+            Error[heap::HeapError] => {
+                text::Free(key_dyn.&mut)
+                mut v_mut = val
+                v_mut.&mut.Free()
+                hash::MapFree(obj.&mut)
+                return MapHeapErr(err)
+            }
+            else => :none
+        }
+        SkipWs(p)
+        match p.*.Peek() using ch {
+            :none => {
+                hash::MapFree(obj.&mut)
+                return.(:error, :unexpected_eof)
+            }
+            else => if {
+                ch == 44 => {
+                    p.*.pos += 1
+                    SkipWs(p)
+                }
+                ch == 125 => {
+                    p.*.pos += 1
+                    return match heap::New(obj) using res {
+                        Error[heap::HeapError] => {
+                            hash::MapFree(obj.&mut)
+                            return MapHeapErr(res)
+                        }
+                        else => res
+                    }
+                }
+                else => {
+                    hash::MapFree(obj.&mut)
+                    return.(:error, :invalid_syntax)
+                }
+            }
+        }
+    }
+    return match heap::New(obj) using res {
+        Error[heap::HeapError] => {
+            hash::MapFree(obj.&mut)
+            return MapHeapErr(res)
+        }
+        else => res
+    }
+}
+
+fun ParseValue (@heap heap::Heap.&, p Parser.&mut) Result[JsonValue, JsonError] {
+    SkipWs(p)
+    ch = match p.*.Peek() using c {
+        :none => return.(:error, :unexpected_eof)
+        else => c
+    }
+    if {
+        ch == 123 => return ParseObject(p)
+        ch == 91 => return ParseArray(p)
+        ch == 34 => return ParseStringRaw(p)
+        ch == 116 => {
+            rest = text::SliceRange(p.*.input, p.*.pos, p.*.input.len)
+            if {
+                text::StartsWith(rest, "true") => {
+                    p.*.pos += 4
+                    return :true
+                }
+                else => return.(:error, :invalid_syntax)
+            }
+        }
+        ch == 102 => {
+            rest = text::SliceRange(p.*.input, p.*.pos, p.*.input.len)
+            if {
+                text::StartsWith(rest, "false") => {
+                    p.*.pos += 5
+                    return :false
+                }
+                else => return.(:error, :invalid_syntax)
+            }
+        }
+        ch == 110 => {
+            rest = text::SliceRange(p.*.input, p.*.pos, p.*.input.len)
+            if {
+                text::StartsWith(rest, "null") => {
+                    p.*.pos += 4
+                    return :null
+                }
+                else => return.(:error, :invalid_syntax)
+            }
+        }
+        else => return ParseNumber(p)
+    }
+}
+
+fun Parse (@heap heap::Heap.&, input String) Result[JsonValue, JsonError] {
+    mut p =.{ input input, pos Cast!(0)[usize] }
+    val = match p.&mut.ParseValue() using res {
+        Error[JsonError] => return res
+        else => res
+    }
+    p.&mut.SkipWs()
+    if {
+        p.pos < p.input.len => {
+            mut v_mut = val
+            v_mut.&mut.Free()
+            return.(:error, :invalid_syntax)
+        }
+    }
+    return val
+}
+
+fun WriteEscaped (@heap heap::Heap.&, buf MutDynamicString.&mut, s String) Result[:none, heap::HeapError] {
+    match text::PushByte(buf, 34) using err {
+        Error[heap::HeapError] => return err
+        else => :none
+    }
+    repeat s.len using i {
+        b = s[i]
+        if {
+            b == 34 => match text::Push(buf, "\\\"") using err { Error[heap::HeapError] => return err else => :none }
+            b == 92 => match text::Push(buf, "\\\\") using err { Error[heap::HeapError] => return err else => :none }
+            b == 10 => match text::Push(buf, "\\n") using err { Error[heap::HeapError] => return err else => :none }
+            b == 13 => match text::Push(buf, "\\r") using err { Error[heap::HeapError] => return err else => :none }
+            b == 9 => match text::Push(buf, "\\t") using err { Error[heap::HeapError] => return err else => :none }
+            else => match text::PushByte(buf, b) using err { Error[heap::HeapError] => return err else => :none }
+        }
+    }
+    return text::PushByte(buf, 34)
+}
+
+fun StringifyInto (@heap heap::Heap.&, buf MutDynamicString.&mut, val JsonValue) Result[:none, heap::HeapError] {
+    return match val using v {
+        :null => text::Push(buf, "null")
+        Bool => match v {
+            :true => text::Push(buf, "true")
+            :false => text::Push(buf, "false")
+        }
+        s64 => text::PushS64(buf, v)
+        text::DynamicString => WriteEscaped(buf, text::AsString(v))
+        heap::MutHeapPtr[JsonArray] => {
+            match text::PushByte(buf, 91) using err { Error[heap::HeapError] => return err else => :none }
+            s = heap::VecAsSlice(v.ptr.*)
+            repeat s.len using i {
+                if {
+                    i > 0 => match text::PushByte(buf, 44) using err { Error[heap::HeapError] => return err else => :none }
+                }
+                match StringifyInto(buf, s[i]) using err { Error[heap::HeapError] => return err else => :none }
+            }
+            yield text::PushByte(buf, 93)
+        }
+        heap::MutHeapPtr[JsonObject] => {
+            match text::PushByte(buf, 123) using err { Error[heap::HeapError] => return err else => :none }
+            mut entries = match hash::MapEntries(v.ptr.*) using res {
+                Error[heap::HeapError] => return res
+                else => res
+            }
+            es = heap::VecAsSlice(entries)
+            repeat es.len using i {
+                if {
+                    i > 0 => match text::PushByte(buf, 44) using err {
+                        Error[heap::HeapError] => {
+                            heap::VecFree(entries.&mut)
+                            return err
+                        }
+                        else => :none
+                    }
+                }
+                match WriteEscaped(buf, es[i].key) using err {
+                    Error[heap::HeapError] => {
+                        heap::VecFree(entries.&mut)
+                        return err
+                    }
+                    else => :none
+                }
+                match text::PushByte(buf, 58) using err {
+                    Error[heap::HeapError] => {
+                        heap::VecFree(entries.&mut)
+                        return err
+                    }
+                    else => :none
+                }
+                match StringifyInto(buf, es[i].val) using err {
+                    Error[heap::HeapError] => {
+                        heap::VecFree(entries.&mut)
+                        return err
+                    }
+                    else => :none
+                }
+            }
+            heap::VecFree(entries.&mut)
+            yield text::PushByte(buf, 125)
+        }
+    }
+}
+
+fun Stringify (@heap heap::Heap.&, val JsonValue) Result[text::DynamicString, heap::HeapError] {
+    mut buf = text::EmptyMutDynamicString()
+    match buf.&mut.StringifyInto(val) using err {
+        Error[heap::HeapError] => {
+            text::MutFree(buf.&mut)
+            return err
+        }
+        else => :none
+    }
+    return text::Freeze(buf)
+}
+
+fun Free (@heap heap::Heap.&, val JsonValue.&mut) :none {
+    match val.* using v {
+        text::DynamicString => {
+            mut s = v
+            text::Free(s.&mut)
+        }
+        heap::MutHeapPtr[JsonArray] => {
+            mut i = Cast!(0)[usize]
+            s = heap::VecAsSlice(v.ptr.*)
+            while i < s.len {
+                mut elem = s[i]
+                elem.&mut.Free()
+                i += 1
+            }
+            heap::VecFree(v.ptr)
+            heap::Dealloc(v).Discard()
+        }
+        heap::MutHeapPtr[JsonObject] => {
+            match v.ptr.*.entries using base {
+                :none => :none
+                else => repeat v.ptr.*.cap using i {
+                    slot = hash::MapSlot(base, i)
+                    if {
+                        slot.*.state == 1 => {
+                            if {
+                                slot.*.key.len > 0 => {
+                                    hp =.{ ptr slot.*.key.ptr, impl_id base.impl_id }
+                                    heap::Dealloc(hp).Discard()
+                                }
+                            }
+                            slot.*.val.&mut.Free()
+                        }
+                    }
+                }
+            }
+            hash::MapFree(v.ptr)
+            heap::Dealloc(v).Discard()
+        }
+        else => :none
+    }
+    val.* = :null
+}
+
+fun GetField (obj JsonObject, key String) Option[JsonValue] {
+    return hash::MapGet(obj, key)
+}

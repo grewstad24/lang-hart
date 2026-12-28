@@ -1,0 +1,761 @@
+mod core::text
+use core::*
+
+pub {
+    use core::String
+    DynamicString
+    MutDynamicString
+    EmptyDynamicString
+    EmptyMutDynamicString
+    FromString
+    MutFromString
+    AsString
+    MutAsString
+    AsMutSlice
+    Reserve
+    PushByte
+    Push
+    Clear
+    Free
+    MutFree
+    Freeze
+    NulTerminate
+    IsEmpty
+    Eq
+    Cmp
+    StartsWith
+    EndsWith
+    Contains
+    IndexOf
+    LastIndexOf
+    IndexOfByte
+    Count
+    SliceRange
+    Take
+    Drop
+    TrimLeft
+    TrimRight
+    Trim
+    StripPrefix
+    StripSuffix
+    Concat
+    Join
+    Repeat
+    Replace
+    Split
+    Lines
+    ToUpper
+    ToLower
+    IsAsciiWhitespace
+    IsAsciiDigit
+    IsAsciiAlpha
+    IsAsciiAlnum
+    PushU64
+    PushS64
+    U64ToString
+    S64ToString
+    ParseU64
+    ParseS64
+}
+
+type DynamicString heap::Vec[u8]
+
+type MutDynamicString heap::MutVec[u8]
+
+fun EmptyDynamicString () DynamicString {
+    return heap::EmptyVec()[u8]
+}
+
+fun EmptyMutDynamicString () MutDynamicString {
+    return heap::EmptyMutVec()[u8]
+}
+
+fun FromString (@heap heap::Heap.&, s String) Result[DynamicString, heap::HeapError] {
+    mut out = EmptyMutDynamicString()
+    match out.&mut.Push(s) using err {
+        Error[heap::HeapError] => {
+            out.&mut.MutFree()
+            return err
+        }
+        else => :none
+    }
+    return Freeze(out)
+}
+
+fun MutFromString (@heap heap::Heap.&, s String) Result[MutDynamicString, heap::HeapError] {
+    mut out = EmptyMutDynamicString()
+    match out.&mut.Push(s) using err {
+        Error[heap::HeapError] => {
+            out.&mut.MutFree()
+            return err
+        }
+        else => :none
+    }
+    return out
+}
+
+fun AsString (s DynamicString) String {
+    return heap::VecAsSlice(s)
+}
+
+fun MutAsString (s MutDynamicString) String {
+    return heap::MutVecAsSlice(s)
+}
+
+fun AsMutSlice (s MutDynamicString) MutSlice[u8] {
+    return heap::VecAsMutSlice(s)
+}
+
+fun Reserve (@heap heap::Heap.&, s MutDynamicString.&mut, min_cap usize) Result[:none, heap::HeapError] {
+    return heap::VecReserve(s, min_cap)
+}
+
+fun PushByte (@heap heap::Heap.&, s MutDynamicString.&mut, b u8) Result[:none, heap::HeapError] {
+    return heap::VecPush(s, b)
+}
+
+fun Push (@heap heap::Heap.&, s MutDynamicString.&mut, tail String) Result[:none, heap::HeapError] {
+    return heap::VecPushSlice(s, tail)
+}
+
+fun Clear (s MutDynamicString.&mut) :none {
+    heap::VecClear(s)
+}
+
+fun Free (@heap heap::Heap.&, s DynamicString.&mut) :none {
+    heap::VecFree(s)
+}
+
+fun MutFree (@heap heap::Heap.&, s MutDynamicString.&mut) :none {
+    heap::MutVecFree(s)
+}
+
+fun Freeze (s MutDynamicString) DynamicString {
+    return s
+}
+
+fun NulTerminate (@heap heap::Heap.&, s String) Result[heap::HeapPtr[u8], heap::HeapError] {
+    raw = match heap::Alloc(.{ size s.len + 1, align Cast!(1)[usize] }) using res {
+        Error[heap::HeapError] => return res
+        else => res
+    }
+    buf = raw.ptr.Cast!()[usize].Cast!()[u8.&mut]
+    repeat s.len using i {
+        dst = (Cast!(buf)[usize] + i).Cast!()[u8.&mut]
+        src = (s.ptr.Cast!()[usize] + i).Cast!()[u8.&]
+        dst.* = src.*
+    }
+    end_ptr = (Cast!(buf)[usize] + s.len).Cast!()[u8.&mut]
+    end_ptr.* = 0
+    return.{ ptr Cast!(buf)[u8.&], impl_id raw.impl_id }
+}
+
+fun IsEmpty (s String) Bool {
+    return if {
+        s.len == 0 => :true
+        else => :false
+    }
+}
+
+fun Eq (a String, b String) Bool {
+    if {
+        a.len != b.len => return :false
+    }
+    repeat a.len using i {
+        if {
+            a[i] != b[i] => return :false
+        }
+    }
+    return :true
+}
+
+fun Cmp (a String, b String) s8 {
+    min_len = if {
+        a.len < b.len => a.len
+        else => b.len
+    }
+    repeat min_len using i {
+        if {
+            a[i] < b[i] => return -1
+            a[i] > b[i] => return 1
+        }
+    }
+    return if {
+        a.len < b.len => -1
+        a.len > b.len => 1
+        else => 0
+    }
+}
+
+fun StartsWith (s String, prefix String) Bool {
+    if {
+        prefix.len > s.len => return :false
+    }
+    repeat prefix.len using i {
+        if {
+            s[i] != prefix[i] => return :false
+        }
+    }
+    return :true
+}
+
+fun EndsWith (s String, suffix String) Bool {
+    if {
+        suffix.len > s.len => return :false
+    }
+    offset = s.len - suffix.len
+    repeat suffix.len using i {
+        if {
+            s[offset + i] != suffix[i] => return :false
+        }
+    }
+    return :true
+}
+
+fun IndexOfByte (s String, byte u8) Option[usize] {
+    repeat s.len using i {
+        if {
+            s[i] == byte => return i
+        }
+    }
+    return :none
+}
+
+fun MatchAt (s String, offset usize, needle String) Bool {
+    if {
+        (offset + needle.len) > s.len => return :false
+    }
+    repeat needle.len using i {
+        if {
+            s[offset + i] != needle[i] => return :false
+        }
+    }
+    return :true
+}
+
+fun IndexOf (s String, needle String) Option[usize] {
+    if {
+        needle.len == 0 => return 0
+        needle.len > s.len => return :none
+    }
+    limit = (s.len - needle.len) + 1
+    repeat limit using i {
+        if {
+            MatchAt(s, i, needle) => return i
+        }
+    }
+    return :none
+}
+
+fun LastIndexOf (s String, needle String) Option[usize] {
+    if {
+        needle.len == 0 => return s.len
+        needle.len > s.len => return :none
+    }
+    mut i = (s.len - needle.len) + 1
+    while i > 0 {
+        i -= 1
+        if {
+            MatchAt(s, i, needle) => return i
+        }
+    }
+    return :none
+}
+
+fun Contains (s String, needle String) Bool {
+    return match IndexOf(s, needle) {
+        :none => :false
+        else => :true
+    }
+}
+
+fun Count (s String, needle String) usize {
+    if {
+        needle.len == 0 => return s.len + 1
+        needle.len > s.len => return 0
+    }
+    mut total = Cast!(0)[usize]
+    mut i = Cast!(0)[usize]
+    while (i + needle.len) <= s.len {
+        if {
+            MatchAt(s, i, needle) => {
+                total += 1
+                i += needle.len
+            }
+            else => {
+                i += 1
+            }
+        }
+    }
+    return total
+}
+
+fun SliceRange (s String, start usize, end usize) String {
+    clamped_start = if {
+        start > s.len => s.len
+        else => start
+    }
+    clamped_end = if {
+        end > s.len => s.len
+        end < clamped_start => clamped_start
+        else => end
+    }
+    new_ptr = s.ptr.PtrAddBytes(clamped_start).Cast!()[u8.&]
+    return.{ ptr new_ptr, len clamped_end - clamped_start }
+}
+
+fun Take (s String, count usize) String {
+    return SliceRange(s, 0, count)
+}
+
+fun Drop (s String, count usize) String {
+    return SliceRange(s, count, s.len)
+}
+
+fun IsAsciiWhitespace (b u8) Bool {
+    return if {
+        b == 32 => :true
+        b == 9 => :true
+        b == 10 => :true
+        b == 13 => :true
+        else => :false
+    }
+}
+
+fun IsAsciiDigit (b u8) Bool {
+    return if {
+        b >= 48 => if {
+            b <= 57 => :true
+            else => :false
+        }
+        else => :false
+    }
+}
+
+fun IsAsciiAlpha (b u8) Bool {
+    is_upper = if {
+        b >= 65 => if {
+            b <= 90 => :true
+            else => :false
+        }
+        else => :false
+    }
+    is_lower = if {
+        b >= 97 => if {
+            b <= 122 => :true
+            else => :false
+        }
+        else => :false
+    }
+    return if {
+        is_upper => :true
+        is_lower => :true
+        else => :false
+    }
+}
+
+fun IsAsciiAlnum (b u8) Bool {
+    return if {
+        IsAsciiAlpha(b) => :true
+        IsAsciiDigit(b) => :true
+        else => :false
+    }
+}
+
+fun TrimLeft (s String) String {
+    mut start = Cast!(0)[usize]
+    while start < s.len {
+        if {
+            IsAsciiWhitespace(s[start]) => {
+                start += 1
+            }
+            else => break
+        }
+    }
+    return SliceRange(s, start, s.len)
+}
+
+fun TrimRight (s String) String {
+    mut end = s.len
+    while end > 0 {
+        if {
+            IsAsciiWhitespace(s[end - 1]) => {
+                end -= 1
+            }
+            else => break
+        }
+    }
+    return SliceRange(s, 0, end)
+}
+
+fun Trim (s String) String {
+    return TrimLeft(s).TrimRight()
+}
+
+fun StripPrefix (s String, prefix String) Option[String] {
+    return if {
+        StartsWith(s, prefix) => Drop(s, prefix.len)
+    }
+}
+
+fun StripSuffix (s String, suffix String) Option[String] {
+    return if {
+        EndsWith(s, suffix) => Take(s, s.len - suffix.len)
+    }
+}
+
+fun Concat (@heap heap::Heap.&, a String, b String) Result[DynamicString, heap::HeapError] {
+    mut out = EmptyMutDynamicString()
+    match out.&mut.Reserve(a.len + b.len) using err {
+        Error[heap::HeapError] => {
+            out.&mut.MutFree()
+            return err
+        }
+        else => :none
+    }
+    match out.&mut.Push(a) using err {
+        Error[heap::HeapError] => {
+            out.&mut.MutFree()
+            return err
+        }
+        else => :none
+    }
+    match out.&mut.Push(b) using err {
+        Error[heap::HeapError] => {
+            out.&mut.MutFree()
+            return err
+        }
+        else => :none
+    }
+    return Freeze(out)
+}
+
+fun Join (@heap heap::Heap.&, parts Slice[String], sep String) Result[DynamicString, heap::HeapError] {
+    mut out = EmptyMutDynamicString()
+    repeat parts.len using i {
+        if {
+            i > 0 => match out.&mut.Push(sep) using err {
+                Error[heap::HeapError] => {
+                    out.&mut.MutFree()
+                    return err
+                }
+                else => :none
+            }
+        }
+        match out.&mut.Push(parts[i]) using err {
+            Error[heap::HeapError] => {
+                out.&mut.MutFree()
+                return err
+            }
+            else => :none
+        }
+    }
+    return Freeze(out)
+}
+
+fun Repeat (@heap heap::Heap.&, s String, count usize) Result[DynamicString, heap::HeapError] {
+    mut out = EmptyMutDynamicString()
+    match out.&mut.Reserve(s.len * count) using err {
+        Error[heap::HeapError] => {
+            out.&mut.MutFree()
+            return err
+        }
+        else => :none
+    }
+    repeat count {
+        match out.&mut.Push(s) using err {
+            Error[heap::HeapError] => {
+                out.&mut.MutFree()
+                return err
+            }
+            else => :none
+        }
+    }
+    return Freeze(out)
+}
+
+fun Replace (@heap heap::Heap.&, s String, needle String, replacement String) Result[DynamicString, heap::HeapError] {
+    if {
+        needle.len == 0 => return FromString(s)
+    }
+    mut out = EmptyMutDynamicString()
+    mut i = Cast!(0)[usize]
+    while i < s.len {
+        if {
+            MatchAt(s, i, needle) => {
+                match out.&mut.Push(replacement) using err {
+                    Error[heap::HeapError] => {
+                        out.&mut.MutFree()
+                        return err
+                    }
+                    else => :none
+                }
+                i += needle.len
+            }
+            else => {
+                match out.&mut.PushByte(s[i]) using err {
+                    Error[heap::HeapError] => {
+                        out.&mut.MutFree()
+                        return err
+                    }
+                    else => :none
+                }
+                i += 1
+            }
+        }
+    }
+    return Freeze(out)
+}
+
+fun Split (@heap heap::Heap.&, s String, sep String) Result[heap::Vec[String], heap::HeapError] {
+    mut parts = heap::EmptyMutVec()[String]
+    if {
+        sep.len == 0 => {
+            repeat s.len using i {
+                match heap::VecPush(parts.&mut, SliceRange(s, i, i + 1)) using err {
+                    Error[heap::HeapError] => {
+                        heap::MutVecFree(parts.&mut)
+                        return err
+                    }
+                    else => :none
+                }
+            }
+            return parts
+        }
+    }
+    mut start = Cast!(0)[usize]
+    mut i = Cast!(0)[usize]
+    while (i + sep.len) <= s.len {
+        if {
+            MatchAt(s, i, sep) => {
+                match heap::VecPush(parts.&mut, SliceRange(s, start, i)) using err {
+                    Error[heap::HeapError] => {
+                        heap::MutVecFree(parts.&mut)
+                        return err
+                    }
+                    else => :none
+                }
+                i += sep.len
+                start = i
+            }
+            else => {
+                i += 1
+            }
+        }
+    }
+    match heap::VecPush(parts.&mut, SliceRange(s, start, s.len)) using err {
+        Error[heap::HeapError] => {
+            heap::MutVecFree(parts.&mut)
+            return err
+        }
+        else => :none
+    }
+    return parts
+}
+
+fun Lines (@heap heap::Heap.&, s String) Result[heap::Vec[String], heap::HeapError] {
+    mut lines = heap::EmptyMutVec()[String]
+    mut start = Cast!(0)[usize]
+    mut i = Cast!(0)[usize]
+    while i < s.len {
+        if {
+            s[i] == 10 => {
+                end = if {
+                    i > start => if {
+                        s[i - 1] == 13 => i - 1
+                        else => i
+                    }
+                    else => i
+                }
+                match heap::VecPush(lines.&mut, SliceRange(s, start, end)) using err {
+                    Error[heap::HeapError] => {
+                        heap::MutVecFree(lines.&mut)
+                        return err
+                    }
+                    else => :none
+                }
+                start = i + 1
+            }
+        }
+        i += 1
+    }
+    if {
+        start < s.len => match heap::VecPush(lines.&mut, SliceRange(s, start, s.len)) using err {
+            Error[heap::HeapError] => {
+                heap::MutVecFree(lines.&mut)
+                return err
+            }
+            else => :none
+        }
+    }
+    return lines
+}
+
+fun ToUpper (@heap heap::Heap.&, s String) Result[DynamicString, heap::HeapError] {
+    mut out = EmptyMutDynamicString()
+    match out.&mut.Reserve(s.len) using err {
+        Error[heap::HeapError] => {
+            out.&mut.MutFree()
+            return err
+        }
+        else => :none
+    }
+    repeat s.len using i {
+        b = s[i]
+        upper = if {
+            b >= 97 => if {
+                b <= 122 => b - 32
+                else => b
+            }
+            else => b
+        }
+        match out.&mut.PushByte(upper) using err {
+            Error[heap::HeapError] => {
+                out.&mut.MutFree()
+                return err
+            }
+            else => :none
+        }
+    }
+    return Freeze(out)
+}
+
+fun ToLower (@heap heap::Heap.&, s String) Result[DynamicString, heap::HeapError] {
+    mut out = EmptyMutDynamicString()
+    match out.&mut.Reserve(s.len) using err {
+        Error[heap::HeapError] => {
+            out.&mut.MutFree()
+            return err
+        }
+        else => :none
+    }
+    repeat s.len using i {
+        b = s[i]
+        lower = if {
+            b >= 65 => if {
+                b <= 90 => b + 32
+                else => b
+            }
+            else => b
+        }
+        match out.&mut.PushByte(lower) using err {
+            Error[heap::HeapError] => {
+                out.&mut.MutFree()
+                return err
+            }
+            else => :none
+        }
+    }
+    return Freeze(out)
+}
+
+fun PushU64 (@heap heap::Heap.&, buf MutDynamicString.&mut, value u64) Result[:none, heap::HeapError] {
+    if {
+        value == 0 => return Push(buf, "0")
+    }
+    mut tmp =.[Cast!(0)[u8], 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    mut idx = Cast!(24)[usize]
+    mut v = value
+    while v > 0 {
+        idx -= 1
+        digit = (v % 10).Cast!()[u8]
+        (tmp.&mut.Cast!()[usize] + idx).Cast!()[u8.&mut].* = 48 + digit
+        v /= 10
+    }
+    s_ptr = (tmp.&.Cast!()[usize] + idx).Cast!()[u8.&]
+    return Push(buf,.{ ptr s_ptr, len 24 - idx })
+}
+
+fun PushS64 (@heap heap::Heap.&, buf MutDynamicString.&mut, value s64) Result[:none, heap::HeapError] {
+    if {
+        value < 0 => {
+            match Push(buf, "-") using err {
+                Error[heap::HeapError] => return err
+                else => :none
+            }
+            if {
+                value == -9223372036854775808 => return Push(buf, "9223372036854775808")
+            }
+            return PushU64(buf, (0 - value).Cast!()[u64])
+        }
+    }
+    return PushU64(buf, Cast!(value)[u64])
+}
+
+fun U64ToString (@heap heap::Heap.&, value u64) Result[DynamicString, heap::HeapError] {
+    mut out = EmptyMutDynamicString()
+    match out.&mut.PushU64(value) using err {
+        Error[heap::HeapError] => {
+            out.&mut.MutFree()
+            return err
+        }
+        else => :none
+    }
+    return Freeze(out)
+}
+
+fun S64ToString (@heap heap::Heap.&, value s64) Result[DynamicString, heap::HeapError] {
+    mut out = EmptyMutDynamicString()
+    match out.&mut.PushS64(value) using err {
+        Error[heap::HeapError] => {
+            out.&mut.MutFree()
+            return err
+        }
+        else => :none
+    }
+    return Freeze(out)
+}
+
+fun ParseU64 (s String) Option[u64] {
+    if {
+        s.len == 0 => return :none
+    }
+    mut acc = Cast!(0)[u64]
+    max_div10 = Cast!(1844674407370955161)[u64]
+    repeat s.len using i {
+        b = s[i]
+        if {
+            IsAsciiDigit(b).Not() => return :none
+        }
+        digit = (b - 48).Cast!()[u64]
+        if {
+            acc > max_div10 => return :none
+            acc == max_div10 => if {
+                digit > 5 => return :none
+            }
+        }
+        acc = (acc * 10) + digit
+    }
+    return acc
+}
+
+fun ParseS64 (s String) Option[s64] {
+    if {
+        s.len == 0 => return :none
+    }
+    is_neg = if {
+        s[0] == 45 => :true
+        else => :false
+    }
+    digits = if {
+        is_neg => Drop(s, 1)
+        s[0] == 43 => Drop(s, 1)
+        else => s
+    }
+    parsed = match ParseU64(digits) using v {
+        :none => return :none
+        else => v
+    }
+    min_abs = Cast!(9223372036854775807)[u64] + 1
+    return if {
+        is_neg => if {
+            parsed > min_abs => :none
+            parsed == min_abs => -9223372036854775808
+            else => 0 - Cast!(parsed)[s64]
+        }
+        else => if {
+            parsed > 9223372036854775807 => :none
+            else => Cast!(parsed)[s64]
+        }
+    }
+}

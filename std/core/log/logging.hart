@@ -1,22 +1,23 @@
-mod std
-use std::fs::File
+mod core
 
 pub {
-      Log
+    Log
 }
 
-fun StdLogger (@fs fs::Fs.&, @heap heap::Heap.&, cfg ToStringCfg, data opaque.&, info TypeInfo.&) :none {
-      body = match ToStringFromInfo(data, info, cfg) using s {
-            Error[:none] => return :none
-            else => s
-      }
-      defer heap::Dealloc(body.ptr as opaque.&)
-      fs::WriteAll(fs::stdout, body).Discard()
-      fs::WriteAll(fs::stdout, "\n").Discard()
-      return :none
+fun StdLogger (@fs fs::Fs.&, @heap heap::Heap.&, data opaque.&, info TypeInfo.&) :none {
+    colors = fs::IsTerminal(fs::stdout)
+    mut body = match ToStringFromInfoWithFlags(data, info, :true, colors) using s {
+        Error[heap::HeapError] => return :none
+        else => s
+    }
+    defer heap::VecFree(body.&mut)
+    fs::WriteAll(fs::stdout, heap::VecAsSlice(body)).Discard()
+    fs::WriteAll(fs::stdout, "\n").Discard()
+    return :none
 }
 
-fun Log [T] (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, item T) :none {
-      ti = item.TypeInfo!()
-      @logger(.{ oneline :true, colored :true }, item.& as opaque.&, ti.&)
+fun Log[T] (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, item T) :none {
+    ti = TypeInfo!(item)
+    ptr = item.&.Cast!()[opaque.&]
+    @logger(ptr, ti.&)
 }

@@ -1,45 +1,50 @@
-mod std
-use std::heap
-use std::fs
+mod core
+use core::heap
+use core::fs
 
 pub {
-      String
-      DynamicString
-      Slice
-      Integer
-      SignedInteger
-      UnsignedInteger
-      Bool
-      ErrorWithReason
-      Error
-      Result
-      Option
-      FieldInfo
-      IntInfo
-      SymbolInfo
-      StringInfo
-      BoolInfo
-      PointerInfo
-      ArrayInfo
-      StructInfo
-      TupleInfo
-      UnionInfo
-      OpaqueInfo
-      NeverInfo
-      FunInfo
-      TypeInfo
-      SourceLocation
-      ToStringCfg
-      Logger
+    String
+    use core::text::DynamicString
+    use core::text::MutDynamicString
+    Slice
+    MutSlice
+    Integer
+    SignedInteger
+    UnsignedInteger
+    Bool
+    ErrorWithReason
+    Error
+    Result
+    Option
+    FieldInfo
+    Layout
+    IntInfo
+    SymbolInfo
+    StringInfo
+    BoolInfo
+    PointerInfo
+    ArrayInfo
+    StructInfo
+    TupleInfo
+    UnionInfo
+    OpaqueInfo
+    NeverInfo
+    FunInfo
+    TypeInfo
+    SourceLocation
+    Logger
 }
 
 type String Slice[u8]
 
-type DynamicString heap::Vec[u8]
+type Slice[T] {
+    ptr T.&
+    len usize
+}
 
-type Slice [T] {
-      ptr T.&
-      len usize
+type MutSlice[T] {
+    ptr T.&mut
+    len usize
 }
 
 type Integer SignedInteger or UnsignedInteger
@@ -50,117 +55,105 @@ type UnsignedInteger u8 or u16 or u32 or u64 or usize
 
 type Bool :true or :false
 
-type ErrorWithReason [T] (:error, T)
+type ErrorWithReason[T] (:error, T)
 
-type Error [E] ErrorWithReason[E] or :error
+type Error[E] ErrorWithReason[E] or :error
 
-type Result [T, E] T or Error[E]
+type Result[T, E] T or Error[E]
 
-type Option [T] T or :none
+type Option[T] T or :none
+
+type Layout {
+    size usize
+    align usize
+}
 
 type FieldInfo {
-      name   String
-      offset usize
-      info   TypeInfo.&
+    name String
+    offset usize
+    info TypeInfo.&
 }
 
 type IntInfo {
-      size      usize
-      align     usize
-      is_signed Bool
+    layout Layout
+    is_signed Bool
 }
 
 type SymbolInfo {
-      name  String
-      size  usize
-      align usize
+    name String
+    layout Layout
 }
 
 type StringInfo {
-      size  usize
-      align usize
+    layout Layout
 }
 
 type BoolInfo {
-      size usize
-      align usize
+    layout Layout
 }
 
 type PointerInfo {
-      size    usize
-      align   usize
-      is_mut  Bool
-      element TypeInfo.&
+    layout Layout
+    is_mut Bool
+    element TypeInfo.&
 }
 
 type ArrayInfo {
-      size    usize
-      align   usize
-      len     usize
-      element TypeInfo.&
+    layout Layout
+    len usize
+    element TypeInfo.&
 }
 
 type StructInfo {
-      name   String
-      size   usize
-      align  usize
-      fields Slice[FieldInfo]
+    name String
+    layout Layout
+    fields Slice[FieldInfo]
 }
 
 type TupleInfo {
-      size   usize
-      align  usize
-      fields Slice[FieldInfo]
+    layout Layout
+    fields Slice[FieldInfo]
 }
 
 type UnionInfo {
-      name     String
-      size     usize
-      align    usize
-      variants Slice[TypeInfo.&]
+    name String
+    layout Layout
+    variants Slice[TypeInfo.&]
 }
 
 type OpaqueInfo {
-      size  usize
-      align usize
+    layout Layout
 }
 
 type NeverInfo {
-      size  usize
-      align usize
+    layout Layout
 }
 
 type FunInfo {
-      size        usize
-      align       usize
-      captured    Slice[FieldInfo]
-      params      Slice[TypeInfo.&]
-      return_type TypeInfo.&
-      is_variadic Bool
+    layout Layout
+    captured Slice[FieldInfo]
+    params Slice[TypeInfo.&]
+    return_type TypeInfo.&
+    is_variadic Bool
 }
 
 type TypeInfo
-      (:int, IntInfo)
-      or (:symbol, SymbolInfo)
-      or (:string, StringInfo)
-      or (:bool, BoolInfo)
-      or (:pointer, PointerInfo)
-      or (:array, ArrayInfo)
-      or (:struct, StructInfo)
-      or (:tuple, TupleInfo)
-      or (:union, UnionInfo)
-      or (:opaque, OpaqueInfo)
-      or (:never, NeverInfo)
-      or (:fun, FunInfo)
+(:int, IntInfo)
+or (:symbol, SymbolInfo)
+or (:string, StringInfo)
+or (:bool, BoolInfo)
+or (:pointer, PointerInfo)
+or (:array, ArrayInfo)
+or (:struct, StructInfo)
+or (:tuple, TupleInfo)
+or (:union, UnionInfo)
+or (:opaque, OpaqueInfo)
+or (:never, NeverInfo)
+or (:fun, FunInfo)
 
 type SourceLocation {
-      line u64
-      file String
+    line u64
+    file String
 }
 
-type ToStringCfg {
-      oneline Bool
-      colored Bool
-}
-
-type Logger fun(@fs fs::Fs.&, @heap heap::Heap.&, ToStringCfg, opaque.&, TypeInfo.&) :none
+type Logger fun (@fs fs::Fs.&, @heap heap::Heap.&, opaque.&, TypeInfo.&) :none

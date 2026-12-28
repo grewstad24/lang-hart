@@ -1,0 +1,40 @@
+mod cstr
+
+use core::*
+
+pub {
+    CStrLen
+    FromCStr
+    ToCStr
+}
+
+fun CStrLen (ptr u8.&) usize {
+    mut len = Cast!(0)[usize]
+    while (Cast!(ptr)[usize] + len).Cast!()[u8.&].* != 0 {
+        len += 1
+    }
+    return len
+}
+
+fun FromCStr (ptr u8.&) String {
+    return.{ ptr ptr, len CStrLen(ptr) }
+}
+
+fun ToCStr (@heap heap::Heap.&, s String) Result[text::MutDynamicString, heap::HeapError] {
+    mut buf = text::EmptyMutDynamicString()
+    match text::Push(buf.&mut, s) using r {
+        Error[heap::HeapError] => {
+            text::MutFree(buf.&mut)
+            return r
+        }
+        :none => :none
+    }
+    match text::PushByte(buf.&mut, 0) using r {
+        Error[heap::HeapError] => {
+            text::MutFree(buf.&mut)
+            return r
+        }
+        :none => :none
+    }
+    return buf
+}

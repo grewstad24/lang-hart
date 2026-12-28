@@ -1,0 +1,397 @@
+mod hash
+use core::*
+
+pub {
+    Wyhash
+    BytesEq
+    StrEq
+    KeyEq
+    Hash
+    MapEntry
+    HashMap
+    EmptyMap
+    MapSlot
+    MapRehash
+    MapInsert
+    MapGet
+    MapContains
+    MapRemove
+    MapFree
+    MapLen
+    MapClear
+    MapKeys
+    MapEntries
+}
+
+fun Mix64 (x u64) u64 {
+    prime2 = (Cast!(6894322575032121052)[u64] * 2) + 1
+    prime3 = (Cast!(5359092708469606901)[u64] * 2) + 1
+    shift30 = Cast!(1073741824)[u64]
+    shift27 = Cast!(134217728)[u64]
+    shift31 = Cast!(2147483648)[u64]
+
+    mut h = (x + (x / shift30)) * prime2
+    h = (h + (h / shift27)) * prime3
+    h += (h / shift31)
+    return h
+}
+
+fun Wyhash (data u8.&, len usize, seed u64) u64 {
+    prime1 = (Cast!(5700357409661599242)[u64] * 2) + 1
+    mut h = (seed + (Cast!(len)[u64] * prime1)).Mix64()
+    mut i = Cast!(0)[usize]
+    while (i + 8) <= len {
+        chunk = (Cast!(data)[usize] + i).Cast!()[u64.&].*
+        h = (h + chunk).Mix64() * prime1
+        i += 8
+    }
+    mut tail = Cast!(0)[u64]
+    mut shift = Cast!(1)[u64]
+    while i < len {
+        b = (Cast!(data)[usize] + i).Cast!()[u8.&].*.Cast!()[u64]
+        tail += b * shift
+        shift *= 256
+        i += 1
+    }
+    return (h + tail).Mix64()
+}
+
+fun BytesEq (a u8.&, b u8.&, len usize) Bool {
+    repeat len using i {
+        pa = (Cast!(a)[usize] + i).Cast!()[u8.&]
+        pb = (Cast!(b)[usize] + i).Cast!()[u8.&]
+        if {
+            pa.* != pb.* => return :false
+        }
+    }
+    return :true
+}
+
+fun StrEq (a String, b String) Bool {
+    return text::Eq(a, b)
+}
+
+fun KeyEq[K] (a K, b K) Bool {
+    ti = TypeInfo!(a)
+    return match ti {
+        (:string, StringInfo) => {
+            sa = a.&.Cast!()[usize].Cast!()[String.&].*
+            sb = b.&.Cast!()[usize].Cast!()[String.&].*
+            yield hash::StrEq(sa, sb)
+        }
+        else => {
+            pa = a.&.Cast!()[usize].Cast!()[u8.&]
+            pb = b.&.Cast!()[usize].Cast!()[u8.&]
+            yield hash::BytesEq(pa, pb, LayoutOf!()[K].size)
+        }
+    }
+}
+
+fun Hash[K] (key K, seed u64) u64 {
+    ti = TypeInfo!(key)
+    return match ti {
+        (:string, StringInfo) => {
+            s = key.&.Cast!()[usize].Cast!()[String.&].*
+            yield hash::Wyhash(s.ptr, s.len, seed)
+        }
+        else => {
+            kp = key.&.Cast!()[usize].Cast!()[u8.&]
+            yield hash::Wyhash(kp, LayoutOf!()[K].size, seed)
+        }
+    }
+}
+
+type MapEntry[K, V] {
+    state u8
+    hash u64
+    key K
+    val V
+}
+
+type HashMap[K, V] {
+    entries Option[heap::MutHeapPtr[MapEntry[K, V]]]
+    len usize
+    cap usize
+    used usize
+}
+
+fun EmptyMap[K, V] () HashMap[K, V] {
+    return.{
+        entries :none
+        len Cast!(0)[usize]
+        cap Cast!(0)[usize]
+        used Cast!(0)[usize]
+    }
+}
+
+fun MapSlot[K, V] (base heap::MutHeapPtr[MapEntry[K, V]], idx usize) MapEntry[K, V].&mut {
+    return base.ptr.PtrAdd(idx, LayoutOf!()[MapEntry[K, V]].size).Cast!()[usize].Cast!()[MapEntry[K, V].&mut]
+}
+
+fun MapRehash[K, V] (@heap heap::Heap.&, map HashMap[K, V].&mut, new_cap usize) Result[:none, heap::HeapError] {
+    entry_layout = LayoutOf!()[MapEntry[K, V]]
+    bytes = new_cap * entry_layout.size
+    raw = match heap::Alloc(.{ size bytes, align entry_layout.align }) using r {
+        Error[heap::HeapError] => return r
+        else => r
+    }
+    new_ptr =.{ ptr raw.ptr.Cast!()[MapEntry[K, V].&mut], impl_id raw.impl_id }
+    repeat new_cap using i {
+        slot = hash::MapSlot(new_ptr, i)
+        slot.*.state = 0
+    }
+
+    old_entries = map.*.entries
+    old_cap = map.*.cap
+    map.*.entries = new_ptr
+    map.*.cap = new_cap
+    map.*.len = 0
+    map.*.used = 0
+
+    match old_entries using oe {
+        :none => :none
+        else => {
+            repeat old_cap using i {
+                old_slot = hash::MapSlot(oe, i)
+                if {
+                    old_slot.*.state == 1 => {
+                        mut idx = old_slot.*.hash.Cast!()[usize] % new_cap
+                        while :true {
+                            dst = hash::MapSlot(new_ptr, idx)
+                            if {
+                                dst.*.state == 0 => {
+                                    dst.*.state = 1
+                                    dst.*.hash = old_slot.*.hash
+                                    dst.*.key = old_slot.*.key
+                                    dst.*.val = old_slot.*.val
+                                    map.*.len += 1
+                                    map.*.used += 1
+                                    break
+                                }
+                            }
+                            idx = (idx + 1) % new_cap
+                        }
+                    }
+                }
+            }
+            heap::Dealloc(oe).Discard()
+        }
+    }
+    return :none
+}
+
+fun MapInsert[K, V] (@heap heap::Heap.&, map HashMap[K, V].&mut, key K, val V) Result[:none, heap::HeapError] {
+    if {
+        map.*.cap == 0 => {
+            match hash::MapRehash(map, 16) using err {
+                Error[heap::HeapError] => return err
+                else => :none
+            }
+        }
+    }
+    if {
+        ((map.*.used + 1) * 4) >= (map.*.cap * 3) => {
+            match hash::MapRehash(map, map.*.cap * 2) using err {
+                Error[heap::HeapError] => return err
+                else => :none
+            }
+        }
+    }
+
+    h = hash::Hash(key, 0)
+    match map.*.entries using base {
+        :none => return.(:error, :invalid_heap)
+        else => {
+            mut idx = Cast!(h)[usize] % map.*.cap
+            mut first_tomb = map.*.cap
+            while :true {
+                slot = hash::MapSlot(base, idx)
+                if {
+                    slot.*.state == 0 => {
+                        target_idx = if {
+                            first_tomb < map.*.cap => first_tomb
+                            else => idx
+                        }
+                        dst = hash::MapSlot(base, target_idx)
+                        if {
+                            dst.*.state == 0 => map.*.used += 1
+                        }
+                        dst.*.state = 1
+                        dst.*.hash = h
+                        dst.*.key = key
+                        dst.*.val = val
+                        map.*.len += 1
+                        return :none
+                    }
+                }
+                if {
+                    slot.*.state == 1 => {
+                        if {
+                            slot.*.hash == h => {
+                                if {
+                                    hash::KeyEq(slot.*.key, key) == :true => {
+                                        slot.*.val = val
+                                        return :none
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    else => {
+                        if {
+                            first_tomb == map.*.cap => first_tomb = idx
+                        }
+                    }
+                }
+                idx = (idx + 1) % map.*.cap
+            }
+            return :none
+        }
+    }
+}
+
+fun MapGet[K, V] (map HashMap[K, V], key K) Option[V] {
+    if {
+        map.len == 0 => return :none
+    }
+    h = hash::Hash(key, 0)
+    return match map.entries using base {
+        :none => :none
+        else => {
+            mut idx = Cast!(h)[usize] % map.cap
+            mut steps = Cast!(0)[usize]
+            while steps < map.cap {
+                slot = hash::MapSlot(base, idx)
+                if {
+                    slot.*.state == 0 => return :none
+                }
+                if {
+                    slot.*.state == 1 => {
+                        if {
+                            slot.*.hash == h => {
+                                if {
+                                    hash::KeyEq(slot.*.key, key) == :true => return slot.*.val
+                                }
+                            }
+                        }
+                    }
+                }
+                idx = (idx + 1) % map.cap
+                steps += 1
+            }
+            yield :none
+        }
+    }
+}
+
+fun MapContains[K, V] (map HashMap[K, V], key K) Bool {
+    return match hash::MapGet(map, key) {
+        :none => :false
+        else => :true
+    }
+}
+
+fun MapRemove[K, V] (map HashMap[K, V].&mut, key K) Option[V] {
+    if {
+        map.*.len == 0 => return :none
+    }
+    h = hash::Hash(key, 0)
+    return match map.*.entries using base {
+        :none => :none
+        else => {
+            mut idx = Cast!(h)[usize] % map.*.cap
+            mut steps = Cast!(0)[usize]
+            while steps < map.*.cap {
+                slot = hash::MapSlot(base, idx)
+                if {
+                    slot.*.state == 0 => return :none
+                }
+                if {
+                    slot.*.state == 1 => {
+                        if {
+                            slot.*.hash == h => {
+                                if {
+                                    hash::KeyEq(slot.*.key, key) == :true => {
+                                        slot.*.state = 2
+                                        map.*.len -= 1
+                                        return slot.*.val
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                idx = (idx + 1) % map.*.cap
+                steps += 1
+            }
+            yield :none
+        }
+    }
+}
+
+fun MapFree[K, V] (@heap heap::Heap.&, map HashMap[K, V].&mut) :none {
+    match map.*.entries using base {
+        :none => :none
+        else => heap::Dealloc(base).Discard()
+    }
+    map.*.entries = :none
+    map.*.len = 0
+    map.*.cap = 0
+    map.*.used = 0
+}
+
+fun MapLen[K, V] (map HashMap[K, V]) usize {
+    return map.len
+}
+
+fun MapClear[K, V] (map HashMap[K, V].&mut) :none {
+    match map.*.entries using base {
+        :none => :none
+        else => repeat map.*.cap using i {
+            slot = hash::MapSlot(base, i)
+            slot.*.state = 0
+        }
+    }
+    map.*.len = 0
+    map.*.used = 0
+}
+
+fun MapKeys[K, V] (@heap heap::Heap.&, map HashMap[K, V]) Result[heap::Vec[K], heap::HeapError] {
+    mut out = heap::EmptyMutVec()[K]
+    match map.entries using base {
+        :none => :none
+        else => repeat map.cap using i {
+            slot = hash::MapSlot(base, i)
+            if {
+                slot.*.state == 1 => match heap::VecPush(out.&mut, slot.*.key) using err {
+                    Error[heap::HeapError] => {
+                        heap::MutVecFree(out.&mut)
+                        return err
+                    }
+                    else => :none
+                }
+            }
+        }
+    }
+    return out
+}
+
+fun MapEntries[K, V] (@heap heap::Heap.&, map HashMap[K, V]) Result[heap::Vec[{ key K, val V }], heap::HeapError] {
+    mut out = heap::EmptyMutVec()[{ key K, val V }]
+    match map.entries using base {
+        :none => :none
+        else => repeat map.cap using i {
+            slot = hash::MapSlot(base, i)
+            if {
+                slot.*.state == 1 => match heap::VecPush(out.&mut,.{ key slot.*.key, val slot.*.val }) using err {
+                    Error[heap::HeapError] => {
+                        heap::MutVecFree(out.&mut)
+                        return err
+                    }
+                    else => :none
+                }
+            }
+        }
+    }
+    return out
+}
