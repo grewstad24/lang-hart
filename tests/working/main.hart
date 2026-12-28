@@ -1,9 +1,9 @@
-use std::*
+use core::*
 
 fun Main () :none {
-      @logger = default_logger
-      @fs = fs::default_fs.&
-      @heap = heap::default_heap.&
+    @logger = default_logger
+    @fs = fs::default_fs.&
+    @heap = heap::default_heap.&
 
-      Log(.(Src!(), "Hello, World!"))
+    Log("Hello, World!")
 }

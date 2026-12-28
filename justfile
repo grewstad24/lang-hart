@@ -1,14 +1,40 @@
 hart_home := env_var_or_default("HART_HOME", env_var("HOME") / ".hart")
 
 default:
-    @just run
+    @just build
 
-run:
-    cargo run -- build tests/working
-    ./main
+run: build
+    ./build/hart
 
-install:
-    cargo install --path .
+bootstrap:
+    cargo build --manifest-path bootstrap/Cargo.toml
+    ./bootstrap/target/debug/hart build build.toml
+    ./build/hart build build.toml
+
+build:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ ! -x build/hart ]; then
+        just bootstrap
+    else
+        ./build/hart build build.toml
+    fi
+
+selfhost:
+    ./build/hart build build.toml
+
+test: test-grammar test-selfhost
+    @echo "All tests passed!"
+
+test-selfhost:
+    bash tests/selfhost/test_selfhost.sh
+
+test-selfhost-full:
+    bash tests/selfhost/test_selfhost.sh --bootstrap
+
+install: build
+    mkdir -p "$HOME/.local/bin"
+    cp -f build/hart "$HOME/.local/bin/hart"
 
 setup-home:
     #!/usr/bin/env bash
@@ -17,8 +43,6 @@ setup-home:
     echo "Resetting $HART_DIR ... "
     rm -rf "$HART_DIR"
     mkdir -p "$HART_DIR"
-    echo "Installing standard library ... "
-    cp -r std "$HART_DIR/std"
     echo "Installing Cosmopolitan toolchain ... "
     if [ -d "vendor/cosmocc" ]; then
         cp -r vendor/cosmocc "$HART_DIR/cosmocc"
@@ -29,22 +53,6 @@ setup-home:
         exit 1
     fi
     echo "Hart home setup complete at $HART_DIR"
-
-reload-std:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    HART_DIR="{{hart_home}}"
-    mkdir -p "$HART_DIR"
-    rm -rf "$HART_DIR/std"
-    cp -r std "$HART_DIR/std"
-    if [ ! -d "$HART_DIR/cosmocc" ]; then
-        if [ -d "vendor/cosmocc" ]; then
-            cp -r vendor/cosmocc "$HART_DIR/cosmocc"
-        elif [ -d "$HOME/.local/opt/cosmocc" ]; then
-            cp -r "$HOME/.local/opt/cosmocc" "$HART_DIR/cosmocc"
-        fi
-    fi
-    echo "Reloaded standard library into $HART_DIR"
 
 zed-grammar:
     (cd tree-sitter-hart && npx tree-sitter generate)
@@ -71,7 +79,7 @@ zed-ext:
 test-grammar:
     cd tree-sitter-hart && npx tree-sitter test
 
-stage: install reload-std zed-grammar zed-ext
+stage: install zed-grammar zed-ext
     @echo "Staging complete!"
 
 stage-all: install setup-home zed-grammar zed-ext
