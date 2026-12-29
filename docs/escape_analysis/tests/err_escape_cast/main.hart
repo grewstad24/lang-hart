@@ -1,6 +1,6 @@
 fun Bad () opaque.& {
-  x = 42
-  return x.&.Cast!()[opaque.&]
+    x = 42
+    return x.&.Cast!()[opaque.&]
 }
 
 fun Main () :none { }

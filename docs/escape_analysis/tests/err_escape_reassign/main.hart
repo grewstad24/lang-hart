@@ -1,10 +1,10 @@
 fun Malloc (size usize) opaque.&mut from "malloc"
 
 fun Bad () s32.&mut {
-  mut x = 42
-  mut p = Malloc(4).Cast!()[s32.&mut]
-  p = x.&mut
-  return p
+    mut x = 42
+    mut p = Malloc(4).Cast!()[s32.&mut]
+    p = x.&mut
+    return p
 }
 
 fun Main () :none { }

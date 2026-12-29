@@ -1,4 +1,4 @@
 fun Main () s32 {
-  mut x s32
-  return x
+    mut x s32
+    return x
 }

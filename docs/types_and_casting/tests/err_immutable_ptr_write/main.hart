@@ -1,5 +1,5 @@
 fun Mutate (p s32.&) :none {
-  p.* = 99
+    p.* = 99
 }
 
 fun Main () :none { }

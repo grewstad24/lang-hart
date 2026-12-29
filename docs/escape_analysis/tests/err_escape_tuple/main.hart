@@ -1,6 +1,6 @@
 fun Bad () (s32.&, s32) {
-  x = 42
-  return.(x.&, 10)
+    x = 42
+    return.(x.&, 10)
 }
 
 fun Main () :none { }

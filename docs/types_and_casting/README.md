@@ -27,27 +27,27 @@ An atom like `:ok`, `:none`, `:true`, `:false`, or `:error` (also writable with 
   - `x.&mut` takes a mutable pointer `T.&mut` to a mutable binding `x`.
 - `opaque.&` / `opaque.&mut`: Untyped pointers (e.g., from `libc::Malloc` / `heap::Alloc`). Dereferencing `opaque.&` is a compile error (`cannot dereference untyped pointer 'opaque.&'`).
 
-## Arrays and Slices
+## Arrays, Heterogeneous Arrays, Structs, and Spread (`...`)
 
-- **Fixed-size arrays**: `[N]T`, constructed with `[a, b, c]`.
+- **Fixed-size arrays**: `[N]T`, constructed with `.[a, b, c]`.
   - `.len` returns `usize` (`N`).
   - `.ptr` returns `T.&` (or `T.&mut` for mutable array bindings).
   - `arr[i]` indexes element `i`.
-- **Arrays & Slices**: Fixed-size array types are `[N]T` (literals use `.[]`, e.g., `.[1, 2, 3]`). Immutable slices `Slice[T]` are `{ ptr T.&, len usize }` and mutable slices `MutSlice[T]` are `{ ptr T.&mut, len usize }`.
+- **Heterogeneous arrays**: `[A, B, C]`, constructed with `.[a, b, c]` when elements have different types (commonly used for ad-hoc composition such as `Log(.[:info, "ok", 42])`).
+  - Homogeneous `.[a, b, c]` infers `[N]T` and coerces to `Slice[T]`.
+- **Slices**: Immutable slices `Slice[T]` are `{ ptr T.&, len usize }` and mutable slices `MutSlice[T]` are `{ ptr T.&mut, len usize }`.
   - `s[i]` indexes element `i` directly on any `Slice[T]` or `String`.
   - `String` is defined in `std/core` as `{ ptr u8.&, len usize }`.
-
-## Structs, Tuples, and Spread (`...`)
-
-- **Structs**: Structural product types `{ x s32, y s32 }`, constructed with `.{ x 1, y 2 }`. Two aliases with identical field names, order, and types are compatible.
-- **Tuples**: Positional product types `(A, B, C)`, constructed with `.(a, b, c)` and indexed with `.0`, `.1`, `.2`. Empty tuple is `.()` (type `()`); single-element tuple requires a trailing comma `.(a,)` (type `(A,)`).
+- **Structs**: Structural product types `{ x s32, y s32 }`, constructed with `.{ x 1, y 2 }`. Field names are part of the type (order can be implicitly reordered on coercion).
+- **No tuples**: Tuples (`(A, B)`, `.(a, b)`) are removed in favor of heterogeneous arrays `.[a, b]` for ad-hoc data and structs (including single-field structs `{ tag Payload }` for tagged unions) everywhere else.
 - **Spread (`...`)**:
-  - Inside array literals `[...arr, 4]`, tuple literals `.(...tup, :end)`, and call arguments `Foo(...tup)`, `...expr` expands fixed-size arrays or tuples inline.
+  - Inside array literals `.[...arr, 4]` and call arguments `Foo(...arr)`, `...expr` expands arrays inline.
   - Inside struct literals `.{ ...base, x 10 }`, `...expr` copies all fields from `base`, and later fields override earlier ones.
 
 ## Union Types and Type Aliases
 
 - **Unions**: `A or B or C` represents a tagged sum type. Variants are deduplicated and canonicalized.
+  - Prefer single-field structs (`{ tag Payload }`, constructed as `.{ tag val }`) over two-element tuples (`(:tag, Payload)`) for tagged variants — field names serve as the tag, avoid a separate symbol element, and allow named access (`.tag`) instead of `.1`.
 - **Type Aliases**:
   - `type Name TargetType`
   - Parameterized (generic) type aliases: `type Box [T] { val T }`, `type Pair [A, B] (A, B)`.
@@ -66,7 +66,7 @@ An atom like `:ok`, `:none`, `:true`, `:false`, or `:error` (also writable with 
 3. **Array to Slice**: `[N]T` -> `Slice[U]` when `T` is compatible with `U`.
 4. **Slice covariance**: `Slice[T]` -> `Slice[U]` when `T` is compatible with `U`.
 5. **Atom to `String`**: `:atom` -> `String`.
-6. **Positional struct coercion**: Two structs with the same number of fields coerce implicitly (even with different field names) when every positional field pair satisfies implicit coercion (e.g. `MutHeapPtr[T]` -> `HeapPtr[T]`, `MutVec[T]` -> `Vec[T]`, `MutSlice[T]` -> `Slice[T]`).
+6. **Struct field reordering**: Two structs with the exact same field names (in any order) coerce implicitly when each matching field pair satisfies implicit coercion. Field names are part of the type and cannot be changed by coercion (use `Cast!` only for explicit structural conversions).
 7. **Union widening**: `T` (or sub-union) -> `U1 or U2 or ...` when every source variant uniquely matches a target variant.
 8. **`never`**: Coerces to any expected type.
 

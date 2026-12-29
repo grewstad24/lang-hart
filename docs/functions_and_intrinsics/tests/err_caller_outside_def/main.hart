@@ -1,4 +1,4 @@
 fun Main () s32 {
-  l = @src
-  return 0
+    l = @src
+    return 0
 }

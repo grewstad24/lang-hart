@@ -1,16 +1,16 @@
 use core::*
 
 type Point {
-  x s64
-  y s64
+    x s64
+    y s64
 }
 
 const cte_base 10
-const cte_sum (cte_base * 2) + 5
+const cte_sum(cte_base * 2) + 5
 const cte_flag cte_sum > 20
 const cte_picked if {
-  cte_flag => 100
-  else => 0
+    cte_flag => 100
+    else => 0
 }
 const cte_pt.{ x cte_base, y cte_picked }
 const cte_pt2.{ ... cte_pt, y cte_pt.x + 7 }
@@ -19,471 +19,471 @@ const cte_elem cte_arr[1]
 const cte_slice Cast!(.[1, 2, 3])[Slice[s64]]
 
 fun MakeOk (v s64) Result[s64, String] {
-  return v
+    return v
 }
 
 fun StreamChunk (chunk String) :none {
-  if {
-    chunk.len == Cast!(0)[usize] => return :none
-    else => return :none
-  }
+    if {
+        chunk.len == Cast!(0)[usize] => return :none
+        else => return :none
+    }
 }
 
 fun SilentLog (@fs fs::Fs.&, @heap heap::Heap.&, data opaque.&, info TypeInfo.&) :none {
-  return :none
+    return :none
 }
 
 fun Main () s32 {
-  @logger = default_logger
-  @fs = fs::default_fs.&
-  @heap = heap::default_heap.&
-  @src = Src!()
+    @logger = default_logger
+    @fs = fs::default_fs.&
+    @heap = heap::default_heap.&
+    @src = Src!()
 
-  if {
-    cte_sum != 25 => return 69
-    cte_picked != 100 => return 70
-    cte_pt2.y != 17 => return 71
-    cte_elem != 20 => return 72
-    cte_slice.len != Cast!(3)[usize] => return 73
-    cte_slice[2] != 3 => return 74
-  }
-  cte_never_info = TypeInfo!()[never]
-  match cte_never_info {
-    (:never, NeverInfo) => :none
-    else => return 75
-  }
-  if {
-    Not(:true) != :false => return 10
-    Not(:false) != :true => return 11
-    And(:true, :false) != :false => return 12
-    And(:true, :true) != :true => return 13
-    Or(:false, :true) != :true => return 14
-    Or(:false, :false) != :false => return 15
-    Xor(:true, :true) != :false => return 16
-    Xor(:true, :false) != :true => return 17
-    Nand(:true, :true) != :false => return 18
-    Nor(:false, :false) != :true => return 19
-    Xnor(:true, :true) != :true => return 20
-    Implies(:true, :false) != :false => return 21
-    Implies(:false, :false) != :true => return 22
-  }
-
-  bools_all =.[Cast!(:true)[Bool], Cast!(:true)[Bool], Cast!(:true)[Bool]]
-  bools_mixed =.[:true, :false, :true]
-  bools_none =.[Cast!(:false)[Bool], Cast!(:false)[Bool]]
-  if {
-    All(bools_all) != :true => return 23
-    All(bools_mixed) != :false => return 24
-    Any(bools_mixed) != :true => return 25
-    Any(bools_none) != :false => return 26
-  }
-
-  # 2. Math helpers
-  if {
-    Add(10, 5) != 15 => return 30
-    Sub(10, 5) != 5 => return 31
-    Mul(6, 7) != 42 => return 32
-    Div(42, 6) != 7 => return 33
-    Min(3, 9) != 3 => return 34
-    Max(3, 9) != 9 => return 35
-    Abs(-12) != 12 => return 36
-    Abs(12) != 12 => return 37
-    Clamp(-5, 0, 10) != 0 => return 38
-    Clamp(5, 0, 10) != 5 => return 39
-    Clamp(25, 0, 10) != 10 => return 40
-  }
-
-  # 3. Pointer arithmetic
-  arr =.[Cast!(10)[s64], Cast!(20)[s64], Cast!(30)[s64], Cast!(40)[s64]]
-  p0 = arr.&.Cast!()[opaque.&]
-  elem_sz = LayoutOf!(arr[0]).size
-  p2 = PtrAdd(p0, 2, elem_sz)
-  p1 = PtrSub(p2, 1, elem_sz)
-  if {
-    Cast!(p2)[s64.&].* != 30 => return 41
-    Cast!(p1)[s64.&].* != 20 => return 42
-    PtrDiffBytes(p2, p0) != (Cast!(2)[usize] * elem_sz) => return 43
-    PtrAddBytes(p0, elem_sz).PtrSubBytes(elem_sz).Cast!()[usize] != Cast!(p0)[usize] => return 44
-  }
-
-  # 4. Allocation, New, EmptyVec, NulTerminate
-  alloc_layout =.{ size Cast!(16)[usize], align Cast!(8)[usize] }
-  raw = heap::Alloc(alloc_layout).Must()
-  realloc_layout =.{ size Cast!(32)[usize], align Cast!(8)[usize] }
-  raw2 = heap::Realloc(raw, realloc_layout).Must()
-  bad_hp =.{ ptr raw2.ptr, impl_id Cast!(99999)[u32] }
-  bad_layout =.{ size Cast!(64)[usize], align Cast!(8)[usize] }
-  match heap::Realloc(bad_hp, bad_layout) using err {
-    (:error, heap::HeapError) => match err.1 {
-      :invalid_heap => :none
-      else => return 76
-    }
-    else => return 76
-  }
-  match heap::Dealloc(bad_hp) using err {
-    (:error, heap::HeapError) => match err.1 {
-      :invalid_heap => :none
-      else => return 80
-    }
-    else => return 80
-  }
-  heap::Dealloc(raw2).Must()
-
-  boxed = heap::New(99)[s64].Must()
-  if {
-    boxed.ptr.* != 99 => return 45
-  }
-  heap::Dealloc(boxed).Must()
-
-  empty_v = heap::EmptyVec()[s32]
-  if {
-    empty_v.len != Cast!(0)[usize] => return 46
-    empty_v.cap != Cast!(0)[usize] => return 47
-  }
-  match empty_v.data {
-    :none => :none
-    else => return 61
-  }
-
-  mut nums = heap::EmptyMutVec()[s32]
-  heap::VecPush(nums.&mut, 10).Must()
-  heap::VecPush(nums.&mut, 20).Must()
-  if {
-    nums.len != Cast!(2)[usize] => return 62
-  }
-  match heap::MutVecGet(nums, 1) {
-    s32 => :none
-    else => return 63
-  }
-  match heap::VecPop(nums.&mut) {
-    s32 => :none
-    else => return 64
-  }
-  nums_mut_slice = heap::VecAsMutSlice(nums)
-  nums_mut_slice[0] = 15
-  nums_slice = heap::MutVecAsSlice(nums)
-  if {
-    nums_slice.len != Cast!(1)[usize] => return 65
-    nums_slice[0] != 15 => return 77
-  }
-  match heap::VecGet(nums, 0) {
-    s32 => :none
-    else => return 78
-  }
-  if {
-    heap::VecAsSlice(nums).len != Cast!(1)[usize] => return 79
-  }
-  heap::VecClear(nums.&mut)
-  if {
-    nums.len != Cast!(0)[usize] => return 66
-  }
-  heap::MutVecFree(nums.&mut)
-
-  mut ds = text::EmptyMutDynamicString()
-  text::Push(ds.&mut, "hi").Must()
-  ds_str = text::MutAsString(ds)
-  if {
-    ds_str.len != 2 => return 67
-  }
-  text::MutFree(ds.&mut)
-
-  # 4b. std::text string manipulation & DynamicString / MutDynamicString
-  mut dyn_s = text::FromString("  Hello, Hart!  ").Must()
-  dyn_view = text::AsString(dyn_s)
-  trimmed = text::Trim(dyn_view)
-  if {
-    text::Eq(trimmed, "Hello, Hart!").Not() => return 68
-    text::StartsWith(trimmed, "Hello").Not() => return 69
-    text::EndsWith(trimmed, "Hart!").Not() => return 70
-    text::Contains(trimmed, "Hart").Not() => return 71
-    text::Count("ababab", "ab") != 3 => return 72
-  }
-  match text::IndexOf(trimmed, "Hart") using idx {
-    :none => return 73
-    else => if {
-      idx != 7 => return 74
-    }
-  }
-  match text::LastIndexOf("a/b/c", "/") using idx {
-    :none => return 75
-    else => if {
-      idx != 3 => return 76
-    }
-  }
-  match text::StripPrefix("v1.2.3", "v") using stripped {
-    :none => return 77
-    else => if {
-      text::Eq(stripped, "1.2.3").Not() => return 78
-    }
-  }
-  mut joined = text::Concat("foo", "-bar").Must()
-  joined_s = text::AsString(joined)
-  if {
-    text::Eq(joined_s, "foo-bar").Not() => return 79
-  }
-  text::Free(joined.&mut)
-  mut rep = text::Replace("a-b-a", "a", "xy").Must()
-  rep_s = text::AsString(rep)
-  if {
-    text::Eq(rep_s, "xy-b-xy").Not() => return 80
-  }
-  text::Free(rep.&mut)
-  mut upper = text::ToUpper("Abc!").Must()
-  mut lower = text::ToLower("AbC!").Must()
-  upper_s = text::AsString(upper)
-  lower_s = text::AsString(lower)
-  if {
-    text::Eq(upper_s, "ABC!").Not() => return 81
-    text::Eq(lower_s, "abc!").Not() => return 82
-  }
-  text::Free(upper.&mut)
-  text::Free(lower.&mut)
-  mut split_parts = text::Split("one,two,three", ",").Must()
-  split_slice = heap::VecAsSlice(split_parts)
-  if {
-    split_parts.len != 3 => return 83
-    text::Eq(split_slice[1], "two").Not() => return 84
-  }
-  mut rejoined = text::Join(split_slice, "|").Must()
-  rejoined_s = text::AsString(rejoined)
-  if {
-    text::Eq(rejoined_s, "one|two|three").Not() => return 85
-  }
-  text::Free(rejoined.&mut)
-  heap::VecFree(split_parts.&mut)
-  mut num_s = text::S64ToString(-42).Must()
-  num_str = text::AsString(num_s)
-  if {
-    text::Eq(num_str, "-42").Not() => return 86
-  }
-  text::Free(num_s.&mut)
-  match text::ParseS64("-42") using parsed {
-    :none => return 87
-    else => if {
-      parsed != -42 => return 88
-    }
-  }
-  match text::ParseU64("12345") using parsed {
-    :none => return 89
-    else => if {
-      parsed != 12345 => return 90
-    }
-  }
-  text::Free(dyn_s.&mut)
-
-  # 4c. std::process provisional thin wrappers
-  if {
-    process::Pid() <= 0 => return 91
-  }
-  match process::GetEnv("HOME").Must() using home_val {
-    :none => return 92
-    else => if {
-      home_val.len == 0 => return 93
-    }
-  }
-  empty_args = Cast!(.[""])[Slice[String]]
-  no_args =.{ ptr empty_args.ptr, len Cast!(0)[usize] }
-  st_true = process::Run("true", no_args).Must()
-  if {
-    st_true.exited.Not() => return 94
-    st_true.code != 0 => return 95
-  }
-  st_false = process::Run("false", no_args).Must()
-  if {
-    st_false.exited.Not() => return 96
-    st_false.code == 0 => return 97
-  }
-
-  # 4d. std::dir provisional thin wrappers
-  mut cwd = dir::CurrentDir().Must()
-  cwd_s = text::AsString(cwd)
-  if {
-    cwd_s.len == 0 => return 98
-  }
-  text::Free(cwd.&mut)
-  if {
-    dir::Exists(".").Must().Not() => return 99
-    dir::IsDir(".").Must().Not() => return 100
-  }
-  dir::MkdirAll("/tmp/hart_dir_test_a/b").Must()
-  if {
-    dir::IsDir("/tmp/hart_dir_test_a/b").Must().Not() => return 101
-  }
-  mut entries = dir::ListDir("/tmp/hart_dir_test_a").Must()
-  es = heap::VecAsSlice(entries)
-  if {
-    es.len != 1 => return 102
-  }
-  mut e0 = es[0].name
-  e0_s = text::AsString(e0)
-  if {
-    text::Eq(e0_s, "b").Not() => return 103
-    es[0].is_dir.Not() => return 104
-  }
-  text::Free(e0.&mut)
-  heap::VecFree(entries.&mut)
-  dir::Remove("/tmp/hart_dir_test_a/b").Must()
-  dir::Remove("/tmp/hart_dir_test_a").Must()
-
-  cstr = NulTerminate("abc").Must()
-  if {
-    cstr.ptr.PtrAddBytes(3).Cast!()[u8.&].* != Cast!(0)[u8] => return 48
-  }
-  heap::Dealloc(cstr).Must()
-
-  # 5. Must on Result[T, E] and partial [_] inference
-  if {
-    MakeOk(77).Must() != 77 => return 49
-    MakeOk(88).Must()[_, String] != 88 => return 50
-  }
-
-  # 6. Print (integers, strings, atoms, bools, ptrs, arrays, structs, tuples, unions)
-  pt =.{ x 10, y 20 }
-  t0 =.()
-  t1 =.(7,)
-  t2 =.(1, "two", :three)
-  u_val = Cast!(42)[s64 or String]
-  mut s_s8 = ToString(-8)[s8].Must()
-  heap::VecFree(s_s8.&mut)
-  mut s_u8 = ToString(8)[u8].Must()
-  heap::VecFree(s_u8.&mut)
-  mut s_s16 = ToString(-16)[s16].Must()
-  heap::VecFree(s_s16.&mut)
-  mut s_u16 = ToString(16)[u16].Must()
-  heap::VecFree(s_u16.&mut)
-  mut s_s32 = (-32).ToString().Must()
-  heap::VecFree(s_s32.&mut)
-  mut s_u32 = ToString(32)[u32].Must()
-  heap::VecFree(s_u32.&mut)
-  mut s_s64 = ToString(-64).Must()
-  heap::VecFree(s_s64.&mut)
-  mut s_u64 = ToString(64)[u64].Must()
-  heap::VecFree(s_u64.&mut)
-  mut s_str = ToString("hi").Must()
-  heap::VecFree(s_str.&mut)
-  mut s_sym = ToString(:ok).Must()
-  heap::VecFree(s_sym.&mut)
-  mut s_bool = ToString(:true).Must()
-  heap::VecFree(s_bool.&mut)
-  mut s_ptr = pt.&.ToString().Must()
-  heap::VecFree(s_ptr.&mut)
-  mut s_arr = ToString(.[1, 2, 3]).Must()
-  heap::VecFree(s_arr.&mut)
-  mut s_pt = ToString(pt).Must()
-  if {
-    s_pt.len == Cast!(0)[usize] => return 48
-  }
-  mut has_newline = Cast!(:false)[Bool]
-  mut has_ansi = Cast!(:false)[Bool]
-  for heap::VecAsSlice(s_pt) using b {
-    if { b == Cast!(10)[u8] => has_newline = :true }
-    if { b == Cast!(27)[u8] => has_ansi = :true }
-  }
-  if {
-    has_newline == :false => return 49
-    has_ansi == :false => return 50
-  }
-  heap::VecFree(s_pt.&mut)
-  mut s_t0 = ToString(t0).Must()
-  heap::VecFree(s_t0.&mut)
-  mut s_t1 = ToString(t1).Must()
-  heap::VecFree(s_t1.&mut)
-  mut s_t2 = ToString(t2).Must()
-  heap::VecFree(s_t2.&mut)
-  mut s_u = ToString(u_val).Must()
-  heap::VecFree(s_u.&mut)
-
-  # 7. Logging with overridden @logger
-  Log(@logger SilentLog, "info msg")
-  Log(@logger SilentLog,.(:log_warn, @src, 42))
-  Log(@logger SilentLog,.(:log_error, @src,.{ ok :true, code 7 }))
-
-  # 8. File & stream I/O
-  path = "/tmp/hart_box_stdcore_test.txt"
-  path_copy = "/tmp/hart_box_stdcore_copy.txt"
-  fs::WriteFile(path, "box ").Must()
-  fs::AppendToFile(path, "runtime!").Must()
-  mut content = fs::ReadFile(path).Must()
-  if {
-    content.len != Cast!(12)[usize] => return 60
-  }
-  heap::VecFree(content.&mut)
-
-  # FsOpen + FsSeek + FsRead
-  f = fs::Open(path, :read).Must()
-  end_pos = fs::Seek(f, 0, :end).Must()
-  if {
-    end_pos.position != Cast!(12)[u64] => return 61
-  }
-  fs::Seek(f, 0, :start).Must()
-  mut buf =.[Cast!(0)[u8], Cast!(0)[u8], Cast!(0)[u8], Cast!(0)[u8]]
-  read_res = fs::Read(f, buf[0].&mut, 4).Must()
-  if {
-    read_res.bytes_read != Cast!(4)[usize] => return 62
-  }
-  fs::Close(f).Must()
-
-  bad_file =.{ file_handle fs::stdout.file_handle, impl_id Cast!(12345)[u32] }
-  match fs::Write(bad_file, "x".ptr, 1) using err {
-    Error[fs::FsError] => :none
-    else => return 68
-  }
-
-  # CopyStream
-  src_f = fs::Open(path, :read).Must()
-  dst_f = fs::Open(path_copy, :write).Must()
-  fs::CopyStream(src_f, dst_f, 4).Must()
-  fs::Close(src_f).Must()
-  fs::Close(dst_f).Must()
-  mut copied = fs::ReadFile(path_copy).Must()
-  if {
-    copied.len != Cast!(12)[usize] => return 63
-  }
-  heap::VecFree(copied.&mut)
-
-  # StreamFile
-  stream_f = fs::Open(path, :read).Must()
-  fs::StreamFile(stream_f, 4, StreamChunk.&).Must()
-  fs::Close(stream_f).Must()
-
-  # FsOpen error path
-  missing = fs::Open("/tmp/hart_definitely_missing_file_98765.txt", :read)
-  missing_ok = match missing using err {
-    (:error, fs::FsError) => match err.1 {
-      :not_found => 0
-      else => 1
-    }
-    else => 2
-  }
-  if {
-    missing_ok != 0 => return 64
-  }
-
-  # FillSlice and Fill
-  mut fill_arr =.[0, 0, 0, 0]
-  mut fill_slice =.{ ptr fill_arr[0].&mut, len Cast!(4)[usize] }
-  FillSlice(fill_slice, 7)
-  if {
-    fill_arr[0] != 7 => return 76
-    fill_arr[3] != 7 => return 77
-  }
-  fill_arr.&mut.Fill(9)
-  if {
-    fill_arr[0] != 9 => return 78
-    fill_arr[3] != 9 => return 79
-  }
-  mut big_arr =.[
-  0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-  0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-  0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-  0, 0
-  ]
-  big_arr.&mut.Fill(42)
-  for big_arr using elem {
     if {
-      elem != 42 => return 81
+        cte_sum != 25 => return 69
+        cte_picked != 100 => return 70
+        cte_pt2.y != 17 => return 71
+        cte_elem != 20 => return 72
+        cte_slice.len != Cast!(3)[usize] => return 73
+        cte_slice[2] != 3 => return 74
     }
-  }
+    cte_never_info = TypeInfo!()[never]
+    match cte_never_info {
+        (:never, NeverInfo) => :none
+        else => return 75
+    }
+    if {
+        Not(:true) != :false => return 10
+        Not(:false) != :true => return 11
+        And(:true, :false) != :false => return 12
+        And(:true, :true) != :true => return 13
+        Or(:false, :true) != :true => return 14
+        Or(:false, :false) != :false => return 15
+        Xor(:true, :true) != :false => return 16
+        Xor(:true, :false) != :true => return 17
+        Nand(:true, :true) != :false => return 18
+        Nor(:false, :false) != :true => return 19
+        Xnor(:true, :true) != :true => return 20
+        Implies(:true, :false) != :false => return 21
+        Implies(:false, :false) != :true => return 22
+    }
 
-  return 0
+    bools_all =.[Cast!(:true)[Bool], Cast!(:true)[Bool], Cast!(:true)[Bool]]
+    bools_mixed =.[:true, :false, :true]
+    bools_none =.[Cast!(:false)[Bool], Cast!(:false)[Bool]]
+    if {
+        All(bools_all) != :true => return 23
+        All(bools_mixed) != :false => return 24
+        Any(bools_mixed) != :true => return 25
+        Any(bools_none) != :false => return 26
+    }
+
+    # 2. Math helpers
+    if {
+        Add(10, 5) != 15 => return 30
+        Sub(10, 5) != 5 => return 31
+        Mul(6, 7) != 42 => return 32
+        Div(42, 6) != 7 => return 33
+        Min(3, 9) != 3 => return 34
+        Max(3, 9) != 9 => return 35
+        Abs(-12) != 12 => return 36
+        Abs(12) != 12 => return 37
+        Clamp(-5, 0, 10) != 0 => return 38
+        Clamp(5, 0, 10) != 5 => return 39
+        Clamp(25, 0, 10) != 10 => return 40
+    }
+
+    # 3. Pointer arithmetic
+    arr =.[Cast!(10)[s64], Cast!(20)[s64], Cast!(30)[s64], Cast!(40)[s64]]
+    p0 = arr.&.Cast!()[opaque.&]
+    elem_sz = LayoutOf!(arr[0]).size
+    p2 = PtrAdd(p0, 2, elem_sz)
+    p1 = PtrSub(p2, 1, elem_sz)
+    if {
+        Cast!(p2)[s64.&].* != 30 => return 41
+        Cast!(p1)[s64.&].* != 20 => return 42
+        PtrDiffBytes(p2, p0) != (Cast!(2)[usize] * elem_sz) => return 43
+        PtrAddBytes(p0, elem_sz).PtrSubBytes(elem_sz).Cast!()[usize] != Cast!(p0)[usize] => return 44
+    }
+
+    # 4. Allocation, New, EmptyVec, NulTerminate
+    alloc_layout =.{ size Cast!(16)[usize], align Cast!(8)[usize] }
+    raw = heap::Alloc(alloc_layout).Must()
+    realloc_layout =.{ size Cast!(32)[usize], align Cast!(8)[usize] }
+    raw2 = heap::Realloc(raw, realloc_layout).Must()
+    bad_hp =.{ ptr raw2.ptr, impl_id Cast!(99999)[u32] }
+    bad_layout =.{ size Cast!(64)[usize], align Cast!(8)[usize] }
+    match heap::Realloc(bad_hp, bad_layout) using err {
+        (:error, heap::HeapError) => match err.1 {
+            :invalid_heap => :none
+            else => return 76
+        }
+        else => return 76
+    }
+    match heap::Dealloc(bad_hp) using err {
+        (:error, heap::HeapError) => match err.1 {
+            :invalid_heap => :none
+            else => return 80
+        }
+        else => return 80
+    }
+    heap::Dealloc(raw2).Must()
+
+    boxed = heap::New(99)[s64].Must()
+    if {
+        boxed.ptr.* != 99 => return 45
+    }
+    heap::Dealloc(boxed).Must()
+
+    empty_v = heap::EmptyVec()[s32]
+    if {
+        empty_v.len != Cast!(0)[usize] => return 46
+        empty_v.cap != Cast!(0)[usize] => return 47
+    }
+    match empty_v.data {
+        :none => :none
+        else => return 61
+    }
+
+    mut nums = heap::EmptyMutVec()[s32]
+    heap::VecPush(nums.&mut, 10).Must()
+    heap::VecPush(nums.&mut, 20).Must()
+    if {
+        nums.len != Cast!(2)[usize] => return 62
+    }
+    match heap::MutVecGet(nums, 1) {
+        s32 => :none
+        else => return 63
+    }
+    match heap::VecPop(nums.&mut) {
+        s32 => :none
+        else => return 64
+    }
+    nums_mut_slice = heap::VecAsMutSlice(nums)
+    nums_mut_slice[0] = 15
+    nums_slice = heap::MutVecAsSlice(nums)
+    if {
+        nums_slice.len != Cast!(1)[usize] => return 65
+        nums_slice[0] != 15 => return 77
+    }
+    match heap::VecGet(nums, 0) {
+        s32 => :none
+        else => return 78
+    }
+    if {
+        heap::VecAsSlice(nums).len != Cast!(1)[usize] => return 79
+    }
+    heap::VecClear(nums.&mut)
+    if {
+        nums.len != Cast!(0)[usize] => return 66
+    }
+    heap::MutVecFree(nums.&mut)
+
+    mut ds = text::EmptyMutDynamicString()
+    text::Push(ds.&mut, "hi").Must()
+    ds_str = text::MutAsString(ds)
+    if {
+        ds_str.len != 2 => return 67
+    }
+    text::MutFree(ds.&mut)
+
+    # 4b. std::text string manipulation & DynamicString / MutDynamicString
+    mut dyn_s = text::FromString("  Hello, Hart!  ").Must()
+    dyn_view = text::AsString(dyn_s)
+    trimmed = text::Trim(dyn_view)
+    if {
+        text::Eq(trimmed, "Hello, Hart!").Not() => return 68
+        text::StartsWith(trimmed, "Hello").Not() => return 69
+        text::EndsWith(trimmed, "Hart!").Not() => return 70
+        text::Contains(trimmed, "Hart").Not() => return 71
+        text::Count("ababab", "ab") != 3 => return 72
+    }
+    match text::IndexOf(trimmed, "Hart") using idx {
+        :none => return 73
+        else => if {
+            idx != 7 => return 74
+        }
+    }
+    match text::LastIndexOf("a/b/c", "/") using idx {
+        :none => return 75
+        else => if {
+            idx != 3 => return 76
+        }
+    }
+    match text::StripPrefix("v1.2.3", "v") using stripped {
+        :none => return 77
+        else => if {
+            text::Eq(stripped, "1.2.3").Not() => return 78
+        }
+    }
+    mut joined = text::Concat("foo", "-bar").Must()
+    joined_s = text::AsString(joined)
+    if {
+        text::Eq(joined_s, "foo-bar").Not() => return 79
+    }
+    text::Free(joined.&mut)
+    mut rep = text::Replace("a-b-a", "a", "xy").Must()
+    rep_s = text::AsString(rep)
+    if {
+        text::Eq(rep_s, "xy-b-xy").Not() => return 80
+    }
+    text::Free(rep.&mut)
+    mut upper = text::ToUpper("Abc!").Must()
+    mut lower = text::ToLower("AbC!").Must()
+    upper_s = text::AsString(upper)
+    lower_s = text::AsString(lower)
+    if {
+        text::Eq(upper_s, "ABC!").Not() => return 81
+        text::Eq(lower_s, "abc!").Not() => return 82
+    }
+    text::Free(upper.&mut)
+    text::Free(lower.&mut)
+    mut split_parts = text::Split("one,two,three", ",").Must()
+    split_slice = heap::VecAsSlice(split_parts)
+    if {
+        split_parts.len != 3 => return 83
+        text::Eq(split_slice[1], "two").Not() => return 84
+    }
+    mut rejoined = text::Join(split_slice, "|").Must()
+    rejoined_s = text::AsString(rejoined)
+    if {
+        text::Eq(rejoined_s, "one|two|three").Not() => return 85
+    }
+    text::Free(rejoined.&mut)
+    heap::VecFree(split_parts.&mut)
+    mut num_s = text::S64ToString(-42).Must()
+    num_str = text::AsString(num_s)
+    if {
+        text::Eq(num_str, "-42").Not() => return 86
+    }
+    text::Free(num_s.&mut)
+    match text::ParseS64("-42") using parsed {
+        :none => return 87
+        else => if {
+            parsed != -42 => return 88
+        }
+    }
+    match text::ParseU64("12345") using parsed {
+        :none => return 89
+        else => if {
+            parsed != 12345 => return 90
+        }
+    }
+    text::Free(dyn_s.&mut)
+
+    # 4c. std::process provisional thin wrappers
+    if {
+        process::Pid() <= 0 => return 91
+    }
+    match process::GetEnv("HOME").Must() using home_val {
+        :none => return 92
+        else => if {
+            home_val.len == 0 => return 93
+        }
+    }
+    empty_args = Cast!(.[""])[Slice[String]]
+    no_args =.{ ptr empty_args.ptr, len Cast!(0)[usize] }
+    st_true = process::Run("true", no_args).Must()
+    if {
+        st_true.exited.Not() => return 94
+        st_true.code != 0 => return 95
+    }
+    st_false = process::Run("false", no_args).Must()
+    if {
+        st_false.exited.Not() => return 96
+        st_false.code == 0 => return 97
+    }
+
+    # 4d. std::dir provisional thin wrappers
+    mut cwd = dir::CurrentDir().Must()
+    cwd_s = text::AsString(cwd)
+    if {
+        cwd_s.len == 0 => return 98
+    }
+    text::Free(cwd.&mut)
+    if {
+        dir::Exists(".").Must().Not() => return 99
+        dir::IsDir(".").Must().Not() => return 100
+    }
+    dir::MkdirAll("/tmp/hart_dir_test_a/b").Must()
+    if {
+        dir::IsDir("/tmp/hart_dir_test_a/b").Must().Not() => return 101
+    }
+    mut entries = dir::ListDir("/tmp/hart_dir_test_a").Must()
+    es = heap::VecAsSlice(entries)
+    if {
+        es.len != 1 => return 102
+    }
+    mut e0 = es[0].name
+    e0_s = text::AsString(e0)
+    if {
+        text::Eq(e0_s, "b").Not() => return 103
+        es[0].is_dir.Not() => return 104
+    }
+    text::Free(e0.&mut)
+    heap::VecFree(entries.&mut)
+    dir::Remove("/tmp/hart_dir_test_a/b").Must()
+    dir::Remove("/tmp/hart_dir_test_a").Must()
+
+    cstr = NulTerminate("abc").Must()
+    if {
+        cstr.ptr.PtrAddBytes(3).Cast!()[u8.&].* != Cast!(0)[u8] => return 48
+    }
+    heap::Dealloc(cstr).Must()
+
+    # 5. Must on Result[T, E] and partial [_] inference
+    if {
+        MakeOk(77).Must() != 77 => return 49
+        MakeOk(88).Must()[_, String] != 88 => return 50
+    }
+
+    # 6. Print (integers, strings, atoms, bools, ptrs, arrays, structs, tuples, unions)
+    pt =.{ x 10, y 20 }
+    t0 =.()
+    t1 =.(7,)
+    t2 =.(1, "two", :three)
+    u_val = Cast!(42)[s64 or String]
+    mut s_s8 = ToString(-8)[s8].Must()
+    heap::VecFree(s_s8.&mut)
+    mut s_u8 = ToString(8)[u8].Must()
+    heap::VecFree(s_u8.&mut)
+    mut s_s16 = ToString(-16)[s16].Must()
+    heap::VecFree(s_s16.&mut)
+    mut s_u16 = ToString(16)[u16].Must()
+    heap::VecFree(s_u16.&mut)
+    mut s_s32 = (-32).ToString().Must()
+    heap::VecFree(s_s32.&mut)
+    mut s_u32 = ToString(32)[u32].Must()
+    heap::VecFree(s_u32.&mut)
+    mut s_s64 = ToString(-64).Must()
+    heap::VecFree(s_s64.&mut)
+    mut s_u64 = ToString(64)[u64].Must()
+    heap::VecFree(s_u64.&mut)
+    mut s_str = ToString("hi").Must()
+    heap::VecFree(s_str.&mut)
+    mut s_sym = ToString(:ok).Must()
+    heap::VecFree(s_sym.&mut)
+    mut s_bool = ToString(:true).Must()
+    heap::VecFree(s_bool.&mut)
+    mut s_ptr = pt.&.ToString().Must()
+    heap::VecFree(s_ptr.&mut)
+    mut s_arr = ToString(.[1, 2, 3]).Must()
+    heap::VecFree(s_arr.&mut)
+    mut s_pt = ToString(pt).Must()
+    if {
+        s_pt.len == Cast!(0)[usize] => return 48
+    }
+    mut has_newline = Cast!(:false)[Bool]
+    mut has_ansi = Cast!(:false)[Bool]
+    for heap::VecAsSlice(s_pt) using b {
+        if { b == Cast!(10)[u8] => has_newline = :true }
+        if { b == Cast!(27)[u8] => has_ansi = :true }
+    }
+    if {
+        has_newline == :false => return 49
+        has_ansi == :false => return 50
+    }
+    heap::VecFree(s_pt.&mut)
+    mut s_t0 = ToString(t0).Must()
+    heap::VecFree(s_t0.&mut)
+    mut s_t1 = ToString(t1).Must()
+    heap::VecFree(s_t1.&mut)
+    mut s_t2 = ToString(t2).Must()
+    heap::VecFree(s_t2.&mut)
+    mut s_u = ToString(u_val).Must()
+    heap::VecFree(s_u.&mut)
+
+    # 7. Logging with overridden @logger
+    Log(@logger SilentLog, "info msg")
+    Log(@logger SilentLog,.(:log_warn, @src, 42))
+    Log(@logger SilentLog,.(:log_error, @src,.{ ok :true, code 7 }))
+
+    # 8. File & stream I/O
+    path = "/tmp/hart_box_stdcore_test.txt"
+    path_copy = "/tmp/hart_box_stdcore_copy.txt"
+    fs::WriteFile(path, "box ").Must()
+    fs::AppendToFile(path, "runtime!").Must()
+    mut content = fs::ReadFile(path).Must()
+    if {
+        content.len != Cast!(12)[usize] => return 60
+    }
+    heap::VecFree(content.&mut)
+
+    # FsOpen + FsSeek + FsRead
+    f = fs::Open(path, :read).Must()
+    end_pos = fs::Seek(f, 0, :end).Must()
+    if {
+        end_pos.position != Cast!(12)[u64] => return 61
+    }
+    fs::Seek(f, 0, :start).Must()
+    mut buf =.[Cast!(0)[u8], Cast!(0)[u8], Cast!(0)[u8], Cast!(0)[u8]]
+    read_res = fs::Read(f, buf[0].&mut, 4).Must()
+    if {
+        read_res.bytes_read != Cast!(4)[usize] => return 62
+    }
+    fs::Close(f).Must()
+
+    bad_file =.{ file_handle fs::stdout.file_handle, impl_id Cast!(12345)[u32] }
+    match fs::Write(bad_file, "x".ptr, 1) using err {
+        Error[fs::FsError] => :none
+        else => return 68
+    }
+
+    # CopyStream
+    src_f = fs::Open(path, :read).Must()
+    dst_f = fs::Open(path_copy, :write).Must()
+    fs::CopyStream(src_f, dst_f, 4).Must()
+    fs::Close(src_f).Must()
+    fs::Close(dst_f).Must()
+    mut copied = fs::ReadFile(path_copy).Must()
+    if {
+        copied.len != Cast!(12)[usize] => return 63
+    }
+    heap::VecFree(copied.&mut)
+
+    # StreamFile
+    stream_f = fs::Open(path, :read).Must()
+    fs::StreamFile(stream_f, 4, StreamChunk.&).Must()
+    fs::Close(stream_f).Must()
+
+    # FsOpen error path
+    missing = fs::Open("/tmp/hart_definitely_missing_file_98765.txt", :read)
+    missing_ok = match missing using err {
+        (:error, fs::FsError) => match err.1 {
+            :not_found => 0
+            else => 1
+        }
+        else => 2
+    }
+    if {
+        missing_ok != 0 => return 64
+    }
+
+    # FillSlice and Fill
+    mut fill_arr =.[0, 0, 0, 0]
+    mut fill_slice =.{ ptr fill_arr[0].&mut, len Cast!(4)[usize] }
+    FillSlice(fill_slice, 7)
+    if {
+        fill_arr[0] != 7 => return 76
+        fill_arr[3] != 7 => return 77
+    }
+    fill_arr.&mut.Fill(9)
+    if {
+        fill_arr[0] != 9 => return 78
+        fill_arr[3] != 9 => return 79
+    }
+    mut big_arr =.[
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0
+    ]
+    big_arr.&mut.Fill(42)
+    for big_arr using elem {
+        if {
+            elem != 42 => return 81
+        }
+    }
+
+    return 0
 }

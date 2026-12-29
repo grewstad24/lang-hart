@@ -1,118 +1,158 @@
 # `std/core` Reference
 
-`std/core` is part of Hart's language semantics. Its items are globally accessible via `core::...`, and `use core::*` brings all public `core` types, constants, error handling, pretty-printing, logging, boolean gates, and math into scope (along with direct submodules `libc`, `heap`, `text`, and `fs`).
+`std/core` is part of Hart's language semantics and is embedded directly inside `build/hart` under `/zip/std/core`. Its items are globally accessible via `core::...`, and `use core::*` brings all public `core` types, constants, error handling, pretty-printing, logging, boolean gates, math, and pointer helpers into scope along with direct submodules `fs`, `heap`, `logger`, and `text`.
 
-## Core Types
+Raw C/POSIX symbols are encapsulated privately inside their respective implementation modules (`libc-os-fs`, `libc-os-heap`, `error`) — there is no global `core::libc` module.
+
+## Module Layout
+
+| Directory | Module | Role |
+| :--- | :--- | :--- |
+| `std/core/misc/` | `core` | Core types, `TypeInfo`, `default_logger`, pointer & array helpers |
+| `std/core/error/` | `core` | `Panic`, `Must`, `Discard` (private `exit` binding) |
+| `std/core/math/` | `core` | Integer arithmetic & Boolean logic gates |
+| `std/core/pretty/` | `core` | Reflection-powered `TypeInfo` formatter |
+| `std/core/log/` | `core` | `Log` interface wrapper dispatching to `@logger` |
+| `std/core/stdout-logger/` | `core::logger` | `StdLogger` (single-line pretty output to `fs::stdout`) |
+| `std/core/json-logger/` | `core::logger` | `JsonLogger` (single-line JSON output to `fs::stdout`) |
+| `std/core/no-logger/` | `core::logger` | `NoLogger` (no-op logger) |
+| `std/core/fs/` | `core::fs` | Pure `Fs` vtable interface & high-level I/O helpers |
+| `std/core/libc-os-fs/` | `core::fs` | Cosmopolitan POSIX backend (`default_fs`, `stdin`, `stdout`, `stderr`) |
+| `std/core/heap/` | `core::heap` | Pure `Heap` vtable interface, `HeapPtr`/`MutHeapPtr`, `Vec`/`MutVec` |
+| `std/core/libc-os-heap/` | `core::heap` | Cosmopolitan libc backend (`default_heap`) |
+| `std/core/text/` | `core::text` | Dynamic strings, slicing, search, transforms, ASCII checks, int formatting/parsing |
+
+---
+
+## Core Types (`std/core/misc/types.hart`)
 
 ### Primitives & Numeric Unions
 - `String`: `Slice[u8]`
-- `DynamicString`: `heap::Vec[u8]`
+- `DynamicString`: re-exported `core::text::DynamicString` (`heap::Vec[u8]`)
+- `MutDynamicString`: re-exported `core::text::MutDynamicString` (`heap::MutVec[u8]`)
 - `SignedInteger`: `s8 or s16 or s32 or s64 or ssize`
 - `UnsignedInteger`: `u8 or u16 or u32 or u64 or usize`
 - `Integer`: `SignedInteger or UnsignedInteger`
 - `Bool`: `:true or :false`
 
-### Containers
+### Containers & Optional Values
 - `Slice[T]`: `{ ptr T.&, len usize }`
-- `Vec[T]`: `{ data Option[T.&mut], len usize, cap usize }`
+- `MutSlice[T]`: `{ ptr T.&mut, len usize }`
 - `Option[T]`: `T or :none`
 
-### Compile-Time Reflection (`TypeInfo`)
-- `FieldInfo`: `{ name String, offset usize, info TypeInfo.& }`
-- `FunInfo`: `{ size usize, align usize, captured Slice[FieldInfo], params Slice[TypeInfo.&], return_type TypeInfo.&, is_variadic Bool }`
-- `TypeInfo`: Union of `(:int, IntInfo)`, `(:symbol, SymbolInfo)`, `(:string, StringInfo)`, `(:bool, BoolInfo)`, `(:pointer, PointerInfo)`, `(:array, ArrayInfo)`, `(:struct, StructInfo)`, `(:tuple, TupleInfo)`, `(:union, UnionInfo)`, `(:opaque, OpaqueInfo)`, `(:never, NeverInfo)`, and `(:fun, FunInfo)`. Obtained at compile time via `TypeInfo!()[T]`.
-
 ### Errors
-- `ErrorWithReason[T]`: `(:error, T)`
+- `ErrorWithReason[T]`: `{ error T }` (single-field struct)
 - `Error[E]`: `ErrorWithReason[E] or :error`
 - `Result[T, E]`: `T or Error[E]`
-- `FsError`: Union of `:permission_denied`, `:not_found`, `:interrupted`, `:io_error`, `:bad_fd`, `:would_block`, `:out_of_memory`, `:access_denied`, `:already_exists`, `:not_a_directory`, `:is_a_directory`, `:invalid_argument`, `:no_space`, `:broken_pipe`, `:unknown`. Used as `Error[FsError]` or `Result[T, FsError]`.
 
-### Logger, Fs, Alloc & I/O Types
-- `SourceLocation`: `{ line u64, file String }`
-- `Logger`: Function type `fun(@fs fs::Fs.&, @heap heap::Heap.&, opaque.&, TypeInfo.&) :none`.
-- `OpenMode`: `:read or :write or :append or :read_write`
-- `SeekWhence`: `:start or :current or :end`
-- `File`: `{ file_handle opaque.&, impl_id u32 }`
-- `Alloc`: Capability struct holding `alloc`, `realloc`, and `dealloc`.
-- `default_alloc`: `const` `Alloc` wired to `StdAlloc`, `StdRealloc`, `StdDealloc`.
-- `Fs`: Capability struct holding `open`, `close`, `read`, `write`, and `seek`.
-- `default_fs`: `const` `Fs` wired to `StdOpen`, `StdClose`, `StdRead`, `StdWrite`, `StdSeek`, `StdIsTerminal`.
-- `default_logger`: `const` `Logger` wired to `StdLogger`.
+### Compile-Time Reflection (`TypeInfo`)
+- `Layout`: `{ size usize, align usize }`
+- `FieldInfo`: `{ name String, offset usize, info TypeInfo.& }`
+- `IntInfo`: `{ layout Layout, is_signed Bool }`
+- `SymbolInfo`: `{ name String, layout Layout }`
+- `StringInfo`, `BoolInfo`, `OpaqueInfo`, `NeverInfo`: `{ layout Layout }`
+- `PointerInfo`: `{ layout Layout, is_mut Bool, element TypeInfo.& }`
+- `ArrayInfo`: `{ layout Layout, len usize, element TypeInfo.& }`
+- `StructInfo`: `{ name String, layout Layout, fields Slice[FieldInfo] }`
+- `TupleInfo`: `{ layout Layout, fields Slice[FieldInfo] }`
+- `UnionInfo`: `{ name String, layout Layout, variants Slice[TypeInfo.&] }`
+- `FunInfo`: `{ layout Layout, captured Slice[FieldInfo], params Slice[TypeInfo.&], return_type TypeInfo.&, is_variadic Bool }`
+- `TypeInfo`: Union of `(:int, IntInfo)`, `(:symbol, SymbolInfo)`, `(:string, StringInfo)`, `(:bool, BoolInfo)`, `(:pointer, PointerInfo)`, `(:array, ArrayInfo)`, `(:struct, StructInfo)`, `(:tuple, TupleInfo)`, `(:union, UnionInfo)`, `(:opaque, OpaqueInfo)`, `(:never, NeverInfo)`, and `(:fun, FunInfo)`. Obtained at compile time via `TypeInfo!()[T]` or `TypeInfo!(val)`.
 
-## Error Handling (`std/core/error`)
+### Capabilities & Constants (`std/core/misc/constants.hart`)
+- `SourceLocation`: `{ line u64, file String }` (produced by `Src!()`)
+- `Logger`: `fun (@fs fs::Fs.&, @heap heap::Heap.&, opaque.&, TypeInfo.&) :none`
+- `default_logger`: `const` `Logger` wired to `logger::StdLogger`.
 
-- `Panic(@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, reason String)` -> `never`: Logs `reason` via `LogError` and calls `libc::Abort()`.
-- `Must[T, E](@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, val Result[T, E])` -> `T`: Unwraps `val`; if `Error[E]` calls `Panic("must failed")`, otherwise returns `val`.
-- `Discard[T](val T)` -> `:none`: Explicitly discards a value (including fallible values).
+---
 
-## Pretty-Printing & Formatting (`std/core/pretty`)
+## Error Handling (`std/core/error/error.hart`)
 
-- `ToString(@heap heap::Heap.&, item T) [T]` -> `Result[heap::Vec[u8], heap::HeapError]`: Compile-time reflection-powered formatter using `TypeInfo!()[T]` and heap-allocated `Vec[u8]` buffers. Supports integers, symbols, strings, bools, pointers, arrays, structs, tuples, unions, and functions with multiline ANSI-colored output.
+- `Panic(@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, reason String) never`: Logs `.{ error reason, file @src.file, line @src.line }` and exits cleanly via private `Exit(1)`.
+- `Must[T, E](@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, val Result[T, E]) T`: Unwraps `val`; if `Error[E]` logs `.{ error v, file @src.file, line @src.line }` and exits cleanly via private `Exit(1)`, otherwise returns `val`.
+- `Discard[T](val T) :none`: Explicitly discards a value (including fallible results).
 
-## Logging (`std/core/log`)
+---
 
-- `Log(@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, item T) [T]` -> `:none`: Logs `item` of any type via `@logger` on one line with `{ oneline :true, colored :true }`.
+## Pretty-Printing (`std/core/pretty/pretty.hart`)
 
-## Memory & Pointer Helpers (`core::heap`, `std/core/misc`)
+- `ToString[T](@heap heap::Heap.&, item T) Result[DynamicString, heap::HeapError]`
+- `ToStringFromInfo(@heap heap::Heap.&, data opaque.&, info TypeInfo.&) Result[DynamicString, heap::HeapError]`
+- `ToStringFromInfoWithFlags(@heap heap::Heap.&, data opaque.&, info TypeInfo.&, oneline Bool, colors Bool) Result[DynamicString, heap::HeapError]`
+- `ToStringWithInfo(@heap heap::Heap.&, @oneline Bool, @colors Bool, buf MutDynamicString.&mut, data opaque.&, info TypeInfo.&, indent usize) Result[:none, heap::HeapError]`
 
-- `heap::HeapError`: `:oom or :invalid_heap`.
-- `heap::HeapPtr [T]` (`{ ptr T.&, impl_id u32 }`) and `heap::MutHeapPtr [T]` (`{ ptr T.&mut, impl_id u32 }`): Checked heap pointers (`MutHeapPtr` implicitly coerces to `HeapPtr`).
-- `heap::Heap`: Capability struct holding `alloc`, `realloc`, and `dealloc`.
-- `heap::default_heap`: `const` `heap::Heap` wired to `StdAlloc`, `StdRealloc`, `StdDealloc` (validating `impl_id`).
-- `heap::Alloc(@heap heap::Heap.&, size usize)` -> `Result[heap::MutHeapPtr[opaque], heap::HeapError]`
-- `heap::Realloc(@heap heap::Heap.&, ptr heap::MutHeapPtr[opaque], new_size usize)` -> `Result[heap::MutHeapPtr[opaque], heap::HeapError]`
-- `heap::Dealloc(@heap heap::Heap.&, ptr heap::HeapPtr[opaque])` -> `Result[:none, heap::HeapError]`
-- `heap::New(@heap heap::Heap.&, val T) [T]` -> `Result[heap::MutHeapPtr[T], heap::HeapError]`: Allocates `LayoutOf!()[T]`, copies `val` into it, and returns `MutHeapPtr[T]`.
-- `heap::Vec[T]` (immutable) and `heap::MutVec[T]` (mutable):
-  - `heap::EmptyVec()[T]` -> `heap::Vec[T]`, `heap::EmptyMutVec()[T]` -> `heap::MutVec[T]`
-  - `heap::VecReserve(@heap heap::Heap.&, vec heap::MutVec[T].&mut, min_cap usize) [T]` -> `Result[:none, heap::HeapError]`
-  - `heap::VecPush(@heap heap::Heap.&, vec heap::MutVec[T].&mut, item T) [T]` -> `Result[:none, heap::HeapError]`
-  - `heap::VecPushSlice(@heap heap::Heap.&, vec heap::MutVec[T].&mut, items Slice[T]) [T]` -> `Result[:none, heap::HeapError]`
-  - `heap::VecPop(vec heap::MutVec[T].&mut) [T]` -> `Option[T]`
-  - `heap::VecGet(vec heap::Vec[T], index usize) [T]` / `heap::MutVecGet(vec heap::MutVec[T], index usize) [T]` -> `Option[T]`
-  - `heap::VecAsSlice(vec heap::Vec[T]) [T]` / `heap::MutVecAsSlice(vec heap::MutVec[T]) [T]` -> `Slice[T]`
-  - `heap::VecAsMutSlice(vec heap::MutVec[T]) [T]` -> `MutSlice[T]`
-  - `heap::VecClear(vec heap::MutVec[T].&mut) [T]` -> `:none`
-  - `heap::VecFree(@heap heap::Heap.&, vec heap::Vec[T].&mut) [T]` / `heap::MutVecFree(@heap heap::Heap.&, vec heap::MutVec[T].&mut) [T]` -> `:none`
-- `Fill(arr T.&mut, e E) [T, E]` -> `:none`: Fills every element of a fixed-size array `arr` with `e`.
-- `FillSlice(slice MutSlice[T], val T) [T]` -> `:none`: Fills every element of `slice` with `val`.
-- `NulTerminate(@heap heap::Heap.&, s String)` -> `Result[heap::HeapPtr[u8], heap::HeapError]`: Allocates `s.len + 1` bytes, copies `s`, and appends `0`.
-- `PtrAdd(ptr opaque.&, count usize, element_size usize)` / `PtrSub(ptr opaque.&, count usize, element_size usize)` -> `opaque.&`
-- `PtrAddBytes(ptr opaque.&, bytes usize)` / `PtrSubBytes(ptr opaque.&, bytes usize)` -> `opaque.&`
-- `PtrDiffBytes(a opaque.&, b opaque.&)` -> `usize`
+Handles integers, booleans, strings, symbols, pointers, arrays, structs, tuples, unions (using `ui.layout.align >= 8 ? 8 : 4` payload offset), `opaque`, `never`, and functions with optional single-line mode and ANSI colors.
 
-## Boolean Gates (`std/core/math`)
+---
 
-- `Not(b Bool)` -> `Bool`
-- `And(a Bool, b Bool)` / `Or(a Bool, b Bool)` / `Xor(a Bool, b Bool)` -> `Bool`
-- `Nand(a Bool, b Bool)` / `Nor(a Bool, b Bool)` / `Xnor(a Bool, b Bool)` / `Implies(a Bool, b Bool)` -> `Bool`
-- `All(slice Slice[Bool])` / `Any(slice Slice[Bool])` -> `Bool`
+## Logging (`std/core/log/`, `std/core/stdout-logger/`, `std/core/json-logger/`, `std/core/no-logger/`)
 
-## Math (`std/core/math`)
+- **Interface (`std/core/log/logging.hart`)**:
+  - `Log[T](@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, item T) :none`: Captures `TypeInfo!(item)` and dispatches to `@logger`.
+- **Implementations (`core::logger::*`)**:
+  - `logger::StdLogger` (`std/core/stdout-logger/stdout_logger.hart`): Single-line pretty output to `fs::stdout` with ANSI colors when writing to a TTY. Used as `core::default_logger`.
+  - `logger::JsonLogger` (`std/core/json-logger/json_logger.hart`): Single-line JSON output to `fs::stdout` (escapes strings, maps `Bool` to `true`/`false`, atoms to JSON strings, structs to objects, tuples/arrays to arrays, unions to their active variant).
+  - `logger::NoLogger` (`std/core/no-logger/no_logger.hart`): No-op logger that discards all output.
 
-- `Add(a s64, b s64)`, `Sub(a s64, b s64)`, `Mul(a s64, b s64)`, `Div(a s64, b s64)` -> `s64`
-- `Min(a s64, b s64)`, `Max(a s64, b s64)`, `Abs(value s64)`, `Clamp(value s64, low s64, high s64)` -> `s64`
+---
 
-## File & Stream I/O (`core::fs`)
+## Math & Boolean Gates (`std/core/math/math.hart`)
 
-- Types & constants: `fs::Fs`, `fs::default_fs`, `fs::FsError`, `fs::OpenMode`, `fs::SeekWhence`, `fs::File`, `fs::stdin`, `fs::stdout`, `fs::stderr`, `fs::default_buffer_size` (`Cast!(8192)[usize]`).
-- Low-level wrappers (dispatching through `@fs`):
-  - `fs::Open(@fs fs::Fs.&, @heap heap::Heap.&, path String, mode fs::OpenMode)` -> `Result[fs::File, fs::FsError]`
-  - `fs::Close(@fs fs::Fs.&, file fs::File)` -> `Result[:none, fs::FsError]`
-  - `fs::Read(@fs fs::Fs.&, file fs::File, buf u8.&mut, count usize)` -> `Result[{ bytes_read usize }, fs::FsError]`
-  - `fs::Write(@fs fs::Fs.&, file fs::File, buf u8.&, count usize)` -> `Result[{ bytes_written usize }, fs::FsError]`
-  - `fs::Seek(@fs fs::Fs.&, file fs::File, offset s64, whence fs::SeekWhence)` -> `Result[{ position u64 }, fs::FsError]`
-  - `fs::IsTerminal(@fs fs::Fs.&, file fs::File)` -> `Bool`
-- High-level helpers:
-  - `fs::WriteAll(@fs fs::Fs.&, file fs::File, data String)` -> `Result[:none, fs::FsError]`
-  - `fs::ReadAll(@fs fs::Fs.&, @heap heap::Heap.&, file fs::File)` -> `Result[String, fs::FsError]`
-  - `fs::ReadFile(@fs fs::Fs.&, @heap heap::Heap.&, path String)` -> `Result[String, fs::FsError]`
-  - `fs::WriteFile(@fs fs::Fs.&, @heap heap::Heap.&, path String, data String)` -> `Result[:none, fs::FsError]`
-  - `fs::AppendToFile(@fs fs::Fs.&, @heap heap::Heap.&, path String, data String)` -> `Result[:none, fs::FsError]`
-  - `fs::CopyStream(@fs fs::Fs.&, @heap heap::Heap.&, src fs::File, dst fs::File, chunk_size usize)` -> `Result[:none, fs::FsError]`
-  - `fs::StreamFile(@fs fs::Fs.&, @heap heap::Heap.&, file fs::File, chunk_size usize, callback fun(String) :none)` -> `Result[:none, fs::FsError]`
+- **Arithmetic (`s64`)**: `Add`, `Sub`, `Mul`, `Div`, `Min`, `Max`, `Abs`, `Clamp`.
+- **Boolean gates**: `Not`, `And`, `Or`, `Xor`, `Nand`, `Nor`, `Xnor`, `Implies`, `All(Slice[Bool])`, `Any(Slice[Bool])`.
 
-## Tests
+---
 
-- [ok_stdcore](tests/ok_stdcore/main.hart) — End-to-end test of `default_logger`, `fs::default_fs`, `heap::default_heap`, `ToString`, `Log`/`LogWarn`/`LogError`, `math`, `heap::Alloc`/`Realloc`/`New`/`Dealloc`, `heap::EmptyVec`, boolean gates, `Must`, and `core::fs` file I/O.
+## Pointer & Slice Helpers (`std/core/misc/functions.hart`)
+
+- `PtrAddBytes(ptr opaque.&, bytes usize) opaque.&` / `PtrSubBytes(ptr opaque.&, bytes usize) opaque.&`
+- `PtrDiffBytes(a opaque.&, b opaque.&) usize`
+- `PtrAdd(ptr opaque.&, count usize, element_size usize) opaque.&` / `PtrSub(ptr opaque.&, count usize, element_size usize) opaque.&`
+- `FillSlice[T](slice MutSlice[T], val T) :none`
+- `Fill[T, E](arr T.&mut, e E) :none`
+- `NulTerminate` (re-exported from `core::text::NulTerminate`)
+
+---
+
+## Heap & Vectors (`std/core/heap/` & `std/core/libc-os-heap/`)
+
+- **Interface (`std/core/heap/heap.hart`)**:
+  - `HeapError`: `:oom or :invalid_heap`
+  - `HeapPtr[T]`: `{ ptr T.&, impl_id u32 }`
+  - `MutHeapPtr[T]`: `{ ptr T.&mut, impl_id u32 }`
+  - `Heap`: `{ state opaque.&mut, alloc, realloc, dealloc }` (every vtable function receives `state opaque.&mut` as its first argument).
+  - `Alloc(@heap Heap.&, layout Layout) Result[MutHeapPtr[opaque], HeapError]`
+  - `Realloc(@heap Heap.&, ptr MutHeapPtr[opaque], layout Layout) Result[MutHeapPtr[opaque], HeapError]`
+  - `Dealloc(@heap Heap.&, ptr HeapPtr[opaque]) Result[:none, HeapError]`
+  - `New[T](@heap Heap.&, val T) Result[MutHeapPtr[T], HeapError]`
+  - `Vec[T]` / `MutVec[T]`: `{ data Option[HeapPtr[T]] / Option[MutHeapPtr[T]], len usize, cap usize }`
+  - `EmptyVec[T]()`, `EmptyMutVec[T]()`, `VecReserve`, `VecPush`, `VecPushSlice`, `VecPop`, `VecGet`, `MutVecGet`, `VecAsSlice`, `MutVecAsSlice`, `VecAsMutSlice`, `VecClear`, `VecFree`, `MutVecFree`.
+- **Default backend (`std/core/libc-os-heap/libc_os_heap.hart`)**:
+  - `heap::default_heap`: `const` `Heap` backed by private `aligned_alloc`/`realloc`/`free` bindings under `libc_os_heap_impl_id` (rejecting mismatched `impl_id` with `.{ error :invalid_heap }`).
+
+---
+
+## File & Stream I/O (`std/core/fs/` & `std/core/libc-os-fs/`)
+
+- **Interface (`std/core/fs/filesystem.hart`)**:
+  - `FsError`: `:permission_denied`, `:not_found`, `:interrupted`, `:io_error`, `:bad_fd`, `:would_block`, `:out_of_memory`, `:access_denied`, `:already_exists`, `:not_a_directory`, `:is_a_directory`, `:invalid_argument`, `:no_space`, `:broken_pipe`, `:unknown`.
+  - `OpenMode`: `:read or :write or :append or :read_write`
+  - `SeekWhence`: `:start or :current or :end`
+  - `File`: `{ file_handle opaque.&, impl_id u32 }`
+  - `Fs`: `{ state opaque.&mut, open, close, read, write, seek, is_terminal }` (every vtable function receives `state opaque.&mut` as its first argument; `open` also captures `@heap`).
+  - `default_buffer_size`: `Cast!(8192)[usize]`
+  - Low-level dispatch: `Open`, `Close`, `Read`, `Write`, `Seek`, `IsTerminal`.
+  - High-level helpers: `WriteAll`, `ReadAll`, `ReadFile`, `WriteFile`, `AppendToFile`, `CopyStream`, `StreamFile`.
+- **Default backend (`std/core/libc-os-fs/libc_os_fs.hart`)**:
+  - `fs::default_fs`, `fs::stdin`, `fs::stdout`, `fs::stderr` backed by private Cosmopolitan POSIX `open`/`close`/`read`/`write`/`lseek`/`isatty`/`__errno_location` bindings under `libc_os_fs_impl_id`.
+
+---
+
+## Text (`std/core/text/text.hart`, `mod core::text`)
+
+- **Owned strings**: `DynamicString` (`heap::Vec[u8]`), `MutDynamicString` (`heap::MutVec[u8]`), `EmptyDynamicString`, `EmptyMutDynamicString`, `FromString`, `MutFromString`, `AsString`, `MutAsString`, `AsMutSlice`, `Reserve`, `PushByte`, `Push`, `Clear`, `Free`, `MutFree`, `Freeze`, `NulTerminate`.
+- **Comparison & search**: `IsEmpty`, `Eq`, `Cmp`, `StartsWith`, `EndsWith`, `Contains`, `IndexOf`, `LastIndexOf`, `IndexOfByte`, `Count`.
+- **Slicing & trimming**: `SliceRange`, `Take`, `Drop`, `TrimLeft`, `TrimRight`, `Trim`, `StripPrefix`, `StripSuffix`.
+- **Construction & transforms**: `Concat`, `Join`, `Repeat`, `Replace`, `Split`, `Lines`, `ToUpper`, `ToLower`.
+- **ASCII classification**: `IsAsciiWhitespace`, `IsAsciiDigit`, `IsAsciiAlpha`, `IsAsciiAlnum`.
+- **Integer formatting & parsing**: `PushU64`, `PushS64`, `U64ToString`, `S64ToString`, `ParseU64`, `ParseS64`.

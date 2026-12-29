@@ -3,5 +3,5 @@ use core::*
 fun NeedImpl (@logger Logger) :none { }
 
 fun Main () :none {
-  NeedImpl()
+    NeedImpl()
 }

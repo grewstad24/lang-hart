@@ -4,70 +4,70 @@ fun Malloc (size usize) opaque.& from "malloc"
 fun Free (ptr opaque.&) :none from "free"
 
 fun LocalMax (a s32, b s32) s32 {
-  return if {
-    a > b => a
-    else => b
-  }
+    return if {
+        a > b => a
+        else => b
+    }
 }
 
 fun Fallible () s32 or :error {
-  return 42
+    return 42
 }
 
 fun UnwrapOrZero () s32 {
-  return match Fallible() using v {
-    :error => 0
-    else => v
-  }
+    return match Fallible() using v {
+        :error => 0
+        else => v
+    }
 }
 
 fun Classify (n s32) s32 {
-  return if {
-    n == 0 => 100
-    n == 1 => 200
-    else => 300
-  }
+    return if {
+        n == 0 => 100
+        n == 1 => 200
+        else => 300
+    }
 }
 
 fun Main () s32 {
-  buf = Malloc(16)
-  defer Free(buf)
+    buf = Malloc(16)
+    defer Free(buf)
 
-  m = LocalMax(3, 7)
-  u = UnwrapOrZero()
-  c = Classify(1)
+    m = LocalMax(3, 7)
+    u = UnwrapOrZero()
+    c = Classify(1)
 
-  mut count = 0
-  repeat 10 using i {
-    if {
-      i == 2 => continue
-      i == 8 => break
-      else => count += 1
+    mut count = 0
+    repeat 10 using i {
+        if {
+            i == 2 => continue
+            i == 8 => break
+            else => count += 1
+        }
     }
-  }
 
-  mut w = 0
-  mut w_idx_sum = Cast!(0)[usize]
-  while w < 5 using i {
-    w += 1
-    w_idx_sum += i
-  }
+    mut w = 0
+    mut w_idx_sum = Cast!(0)[usize]
+    while w < 5 using i {
+        w += 1
+        w_idx_sum += i
+    }
 
-  mut un = 0
-  mut un_idx_sum = Cast!(0)[usize]
-  until un >= 3 using j {
-    un += 1
-    un_idx_sum += j
-  }
+    mut un = 0
+    mut un_idx_sum = Cast!(0)[usize]
+    until un >= 3 using j {
+        un += 1
+        un_idx_sum += j
+    }
 
-  val = {
-    x = 10
-    yield x + 5
-  }
+    val = {
+        x = 10
+        yield x + 5
+    }
 
-  total = m + u + c + count + w + un + val
-  return if {
-    (total == 279).And((w_idx_sum == Cast!(10)[usize]).And(un_idx_sum == Cast!(3)[usize])) => 0
-    else => 1
-  }
+    total = m + u + c + count + w + un + val
+    return if {
+        (total == 279).And((w_idx_sum == Cast!(10)[usize]).And(un_idx_sum == Cast!(3)[usize])) => 0
+        else => 1
+    }
 }

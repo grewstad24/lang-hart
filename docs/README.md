@@ -27,27 +27,49 @@ Hart is a statically typed, compiled systems language targeting native executabl
   - **Postfix** (`expr(args)`, `expr(args)[T]`, `expr[i]`, `expr.*`, `expr.&`, `expr.&mut`, `expr.field`, `expr.0`, `expr.Cast!()[T]`) binds directly to primary expressions.
   - **Assignment / Binding** (`=`, `+=`, `-=`, `*=`, `/=`) is expression/statement-level and evaluates to `:none`.
 
-## CLI, `build.toml`, & Running Integration Tests
+## CLI, `build.toml`, & Project Workflow
+
+The project root is a self-hosted Hart repository producing `build/hart` (an Actually Portable Executable targeting `x86_64` and `aarch64` via LLVM and Cosmopolitan Libc). The original Rust compiler is kept in `bootstrap/` for cold-bootstrapping only.
 
 ```sh
-hart build [project-dir|build.toml]
-hart lsp
+just bootstrap   # cold-bootstrap build/hart from bootstrap/
+just build       # rebuild build/hart using build/hart
+just install     # copy build/hart to ~/.local/bin/hart
+just test        # run tree-sitter grammar tests + self-host & regression tests
+```
+
+Direct CLI commands supported by `build/hart`:
+
+```sh
+hart build [build.toml]
+hart check [build.toml]
+hart run [build.toml]
+hart fmt [--check] [files_or_dirs...]
+hart version
 ```
 
 All build configuration lives in a headerless flat `build.toml` (no `[section]` headers), e.g.:
 
 ```toml
-profile = "debug"      # "debug" (DWARF info, fast build) or "release" (LTO, stripped)
-target = "native"      # "native", "x86_64", "aarch64", or "both" (APE)
-output = "."
-binary = "main"
-sources = ["."]
+binary = "hart"
+output_dir = "build"
+profile = "debug"      # "debug" or "release"
+target = "both"        # "native", "x86_64", "aarch64", or "both" (APE)
+sources = ["src"]
 ```
 
-Incremental state (`.hart-h` headers, per-function `.sema`/`.o`/`.bc` caches) is stored in `build/` inside the project directory.
+Per-function incremental cache fingerprints (`.sema.fp` and `.<arch>.fp`) are stored in `<output_dir>/cache/<module>.fns/`.
 
-All integration tests live beside their topic documentation under `docs/<topic>/tests/` and are executed by `tests/testing/main.rs`:
+### Repository Layout
 
-```sh
-cargo test
-```
+| Path | Contents |
+| :--- | :--- |
+| `src/` | Self-hosted Hart compiler (`ast`, `token`, `parser`, `sema`, `format`, `fmt`, `cache`, `codegen`, `config`, `driver`, `main`) |
+| `std/core/` | Core standard library (`error`, `fs`, `libc-os-fs`, `heap`, `libc-os-heap`, `log`, `stdout-logger`, `json-logger`, `no-logger`, `math`, `misc`, `pretty`, `text`) |
+| `std/provisional/` | Provisional libraries (`arena`, `ascii`, `cstr`, `dir`, `hash`, `json`, `llvm`, `path`, `process`, `toml`) |
+| `precomp/` | Static LLVM archives for self-hosting (gitignored) |
+| `bootstrap/` | Bootstrap Rust compiler and legacy Rust test suite (`bootstrap/tests/`) |
+| `tests/selfhost/` | Self-host reproducibility (`Stage 2 == Stage 3`) and regression tests |
+| `tree-sitter-hart/` | Tree-sitter grammar and corpus tests |
+| `editors/zed/` | Zed editor extension and compiled WASM grammar |
+| `docs/` | Language specification and topic examples |

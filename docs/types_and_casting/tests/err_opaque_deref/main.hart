@@ -1,5 +1,5 @@
 fun Bad (p opaque.&) :none {
-  v = p.*
+    v = p.*
 }
 
 fun Main () :none { }

@@ -5,22 +5,22 @@ fun SumThree (a s32, b s32, c s32) s32 { a + b + c }
 fun ReadPtr (p s32.&) s32 { p.* }
 
 fun Main () s32 {
-  atom_len = TakeString("hello")
-  small_u8 = Cast!(10)[u8]
-  mut wide_u64 = Cast!(small_u8)[u64]
-  small_s16 = Cast!(-5)[s16]
-  mut wide_s64 = Cast!(small_s16)[s64]
+    atom_len = TakeString("hello")
+    small_u8 = Cast!(10)[u8]
+    mut wide_u64 = Cast!(small_u8)[u64]
+    small_s16 = Cast!(-5)[s16]
+    mut wide_s64 = Cast!(small_s16)[s64]
 
-  base =.[10, 20]
-  extended =.[... base, 30]
-  tuple =.(1, 2)
-  tuple3 =.(... tuple, 3)
-  call_sum = SumThree(... tuple3)
-  record =.{ a 1, b 20, c 3 }
+    base =.[10, 20]
+    extended =.[... base, 30]
+    tuple =.(1, 2)
+    tuple3 =.(... tuple, 3)
+    call_sum = SumThree(... tuple3)
+    record =.{ a 1, b 20, c 3 }
 
-  mut value = 7
-  pointer_value = value.&.ReadPtr()
-  total = Cast!(atom_len)[s32] + Cast!(wide_u64)[s32] + Cast!(wide_s64)[s32]
-  + extended[1] + call_sum + record.a + record.b + record.c + pointer_value
-  return if { total == 67 => 0 else => 1 }
+    mut value = 7
+    pointer_value = value.&.ReadPtr()
+    total = Cast!(atom_len)[s32] + Cast!(wide_u64)[s32] + Cast!(wide_s64)[s32]
+    + extended[1] + call_sum + record.a + record.b + record.c + pointer_value
+    return if { total == 67 => 0 else => 1 }
 }

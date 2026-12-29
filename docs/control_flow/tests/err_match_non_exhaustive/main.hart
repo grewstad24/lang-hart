@@ -1,8 +1,8 @@
 fun Check (u s32 or :error or :none) s32 {
-  return match u using v {
-    :error => 0
-    s32 => v
-  }
+    return match u using v {
+        :error => 0
+        s32 => v
+    }
 }
 
 fun Main () :none { }

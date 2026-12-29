@@ -9,12 +9,10 @@ This guide defines the default conventions for writing idiomatic Hart code where
 - **Indentation**: 6 spaces in source files (matching `.editorconfig`); `Print` formats runtime output with 2-space soft tabs by default (`default_print_cfg`), or single-line with `.{ oneline = :true }`.
 - **Newlines stand in for commas everywhere**:
   - Multi-line parameter lists, call arguments, arrays, structs, tuples, and generic parameter/argument lists omit trailing commas and separate items with newlines.
-  - Single-line structs, tuples, arrays, and argument lists use `, ` between items:
+  - Single-line structs and arrays use `, ` between items:
     ```hart
-    point = .{ x = 1, y = 2 }
-    pair = .(1, "two")
-    empty_tup = .()
-    single_tup = .(1,)
+    point = .{ x 1, y 2 }
+    mixed = .[1, "two"]
     nums = .[1, 2, 3]
     ```
 - **Forced type inference for `const` and locals**: `x = expr`, `mut y = expr`, and `const z expr` always infer their type from `expr` (use `Cast(expr)[Type]` or `expr.Cast()[Type]` when a specific type is needed).
@@ -65,7 +63,7 @@ This guide defines the default conventions for writing idiomatic Hart code where
   - Captured variables are **not** implicitly initialized — the caller must have each captured `@name` initialized in scope, or override it at the call site with `@name <value>`.
 - **Conventional capture names**:
   - `@ctx Context.&`: Active runtime capabilities (logger, allocator, printer, panic handler, file/stream I/O).
-  - `@src SourceLocation`: Call-site source location (`Src()`) for logging, diagnostics, and `Must` / `Panic`.
+  - `@src SourceLocation`: Call-site source location (`Src!()`) for logging, diagnostics, and `Must` / `Panic`. **Only library code (like `std/`) should capture `@src SourceLocation`** to bubble the caller's location upward. Project functions should **not** capture `@src` — initialize it at the boundary right before calling into `std` (e.g., `loc = Src!()` or `.Must(@src Src!())`).
 
 ## 4. Context (`@ctx`) & Struct Updates
 
@@ -82,9 +80,9 @@ This guide defines the default conventions for writing idiomatic Hart code where
 - **Route capabilities through `@ctx` wrappers**: Use `Log` (`@logger`), `Panic` / `Must`, `Heap*`, and `OpenFile` / `ReadFile` / `WriteFile` rather than calling C FFI directly.
 - **Output & Logging (`Log` and `@logger`)**: Normal programs should write to stdout using `Log(...)` (via `@logger`) rather than manual `libc::Write` or `fs::WriteAll(fs::stdout, ...)` calls. Pass structured data (atoms, tuples, structs) directly to `Log(...)` instead of manually formatting strings:
   ```hart
-  # Good: structured data logged via @logger
-  Log(.(:build_ok, .{ binary out_bin, target :both }))
-  Log(.(:error, "failed to parse build.toml"))
+  # Good: structured data or heterogeneous arrays logged via @logger
+  Log(.{ build_ok out_bin, target :both })
+  Log(.[:error, "failed to parse build.toml"])
 
   # Avoid: manual stdout writes or string concatenation for output
   libc::Write(1, msg.ptr, msg.len)
@@ -116,6 +114,12 @@ This guide defines the default conventions for writing idiomatic Hart code where
 
 ## 7. Control Flow & Operators
 
+- **Single-field structs for tagged unions**: Prefer single-field structs (`{ tag Payload }`, constructed as `.{ tag val }`) for tagged union variants. Field names act as the tag with zero extra tag-symbol overhead, self-documenting construction/logging, and named access (`.tag`). Use heterogeneous arrays (`[A, B]`, `.[a, b]`) only for ad-hoc positional composition (such as passing mixed items to `Log`):
+  ```hart
+  type Value { int s64 } or { text String } or :none
+  v = .{ int 42 }
+  Log(.[:ok, 42, "done"])
+  ```
 - **`match`**: Use for union/sum-type discrimination (enforces exhaustiveness).
 - **`if`**: Use for `Bool` conditions and value comparisons (`if { code == 0 => ..., else => ... }`).
   - **Omit redundant `else => :none` arms**: When an `if` has no `else` branch, the compiler automatically synthesizes `else => :none`. Always omit `else => :none` rather than writing it explicitly:
