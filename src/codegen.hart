@@ -2877,27 +2877,13 @@ fun CompileFilesToObjectUnit (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, 
             mut fv = cg_s.null_ptr
             if {
                 text::Eq(ef.link_name, "__hostos") => {
-                    fv = mlir::FuncOrLlvmLookup(llvm_mod, "hart__get_hostos\0".ptr)
+                    # Linux-only runtime: no Cosmopolitan __hostos global
+                    mut cname = cstr::ToCStr(ef.link_name).Must(@src Src!())
+                    fv = mlir::FuncOrLlvmLookup(llvm_mod, text::MutAsString(cname).ptr)
                     if {
-                        Cast!(fv)[usize] == 0 => {
-                            i32_ty = mlir::IntType(llvm_ctx, 32)
-                            mut gv = mlir::LlvmGlobalLookup(llvm_mod, "__hostos\0".ptr)
-                            if {
-                                Cast!(gv)[usize] == 0 => {
-                                    gv = mlir::LlvmGlobalAddDecl(llvm_ctx, llvm_mod, "__hostos\0".ptr, i32_ty)
-                                }
-                            }
-                            fv = mlir::AddExternalOrFunc(llvm_ctx, llvm_mod, "hart__get_hostos\0".ptr, ft, 1)
-                            if {
-                                is_unit => mlir::SetFuncLinkOnce(llvm_ctx, fv)
-                            }
-                            eb = mlir::FuncAddEntryAny(fv)
-                            mlir::SetInsertEnd(@cg.*.llvm_ctx, eb)
-                            gptr = mlir::LlvmAddressOf(@cg.*.llvm_ctx, gv)
-                            hv = mlir::LlvmLoad(@cg.*.llvm_ctx, i32_ty, gptr)
-                            mlir::ReturnAny(@cg.*.llvm_ctx, hv)
-                        }
+                        Cast!(fv)[usize] == 0 => fv = mlir::AddExternalOrFunc(llvm_ctx, llvm_mod, text::MutAsString(cname).ptr, ft, 0)
                     }
+                    text::MutFree(cname.&mut)
                 }
                 else => {
                     mut cname = cstr::ToCStr(ef.link_name).Must(@src Src!())

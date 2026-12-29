@@ -1,10 +1,12 @@
 mod compiler
 
+use zip
+
 pub {
     CollectHartFiles
     CollectPrecompObjects
     CollectPrecompFilesInDir
-    FindCosmoTool
+    FindMoldLinker
     CompileProject
 }
 
@@ -99,116 +101,94 @@ fun CollectPrecompFilesInDir (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, 
     return :none
 }
 
-fun FindCosmoTool (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, name String) Result[String, String] {
-    local = path::JoinPath("vendor/cosmocc/bin", name).Must(@src Src!())
-    ex = dir::Exists(local)
-    match ex using m_val {
-        Bool => {
-            if { m_val => return local }
-        }
+fun FindMoldLinker (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&) String {
+    local = "vendor/mold/bin/mold"
+    match dir::Exists(local) using r {
+        Bool => { if { r => return local } }
         Error[dir::DirError] => :none
     }
-    return name
+    return "mold"
 }
 
-fun ExtractZipFile (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, zip_path String, dst_path String) Result[:none, String] {
-    ex = dir::Exists(dst_path)
-    match ex using m_val {
-        Bool => {
-            if { m_val => return :none }
-        }
+fun FindMuslLibDir (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&) String {
+    local = "vendor/musl-install/lib"
+    match dir::Exists(local) using r {
+        Bool => { if { r => return local } }
         Error[dir::DirError] => :none
     }
-    data_res = fs::ReadFile(zip_path)
-    mut data = match data_res using r {
-        heap::Vec[u8] => r
-        Error[fs::FsError] => {
-            loc = Src!()
-            Log(.{ error r, path zip_path, file loc.file, line loc.line })
-            return.{ error "failed to read embedded cosmo file" }
-        }
-    }
-    defer heap::VecFree(data.&mut)
-    match fs::WriteFile(dst_path, heap::VecAsSlice(data)) using r {
-        :none => return :none
-        Error[fs::FsError] => {
-            loc = Src!()
-            Log(.{ error r, path dst_path, file loc.file, line loc.line })
-            return.{ error "failed to write extracted cosmo file" }
-        }
-    }
-}
-
-fun EnsureCosmoRuntime (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, output_dir String, arch String) Result[String, String] {
-    cosmo_root = path::JoinPath(output_dir, ".cosmo").Must(@src Src!())
-    arch_dir = path::JoinPath(cosmo_root, arch).Must(@src Src!())
-    dir::MkdirAll(arch_dir).Must(@src Src!())
-    if {
-        text::Eq(arch, "x86_64") => {
-            ExtractZipFile("/zip/cosmo/x86_64/ape-no-modify-self.o", path::JoinPath(arch_dir, "ape-no-modify-self.o").Must(@src Src!())).Must(@src Src!())
-            ExtractZipFile("/zip/cosmo/x86_64/crt.o", path::JoinPath(arch_dir, "crt.o").Must(@src Src!())).Must(@src Src!())
-            ExtractZipFile("/zip/cosmo/x86_64/ape.lds", path::JoinPath(arch_dir, "ape.lds").Must(@src Src!())).Must(@src Src!())
-            ExtractZipFile("/zip/cosmo/x86_64/libcosmo.a", path::JoinPath(arch_dir, "libcosmo.a").Must(@src Src!())).Must(@src Src!())
-        }
-        else => {
-            ExtractZipFile("/zip/cosmo/aarch64/crt.o", path::JoinPath(arch_dir, "crt.o").Must(@src Src!())).Must(@src Src!())
-            ExtractZipFile("/zip/cosmo/aarch64/aarch64.lds", path::JoinPath(arch_dir, "aarch64.lds").Must(@src Src!())).Must(@src Src!())
-            ExtractZipFile("/zip/cosmo/aarch64/libcosmo.a", path::JoinPath(arch_dir, "libcosmo.a").Must(@src Src!())).Must(@src Src!())
-        }
-    }
-    return arch_dir
-}
-
-fun TargetCacheName (t BuildTarget) String {
-    match t {
-        :native => return "native"
-        :x86_64 => return "x86_64"
-        :aarch64 => return "aarch64"
-        :both => return "both"
-    }
+    return "/usr/lib"
 }
 
 fun LinkObjectsForArch (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, obj_paths heap::MutVec[String], source_dirs heap::Vec[String], precomp_dirs heap::Vec[String], arch String, cc_name String, out_path String) Result[:none, String] {
-    cc_bin = FindCosmoTool(cc_name).Must(@src Src!())
+    mold_bin = FindMoldLinker()
+    musl_lib = FindMuslLibDir()
+    crt1 = path::JoinPath(musl_lib, "crt1.o").Must(@src Src!())
+    crti = path::JoinPath(musl_lib, "crti.o").Must(@src Src!())
+    crtn = path::JoinPath(musl_lib, "crtn.o").Must(@src Src!())
+    libc_a = path::JoinPath(musl_lib, "libc.a").Must(@src Src!())
+    libcxx_a = path::JoinPath(musl_lib, "libc++.a").Must(@src Src!())
+    libcxxabi_a = path::JoinPath(musl_lib, "libc++abi.a").Must(@src Src!())
+    libunwind_a = path::JoinPath(musl_lib, "libunwind.a").Must(@src Src!())
+
     mut link_args = heap::EmptyMutVec()[String]
+    heap::VecPush(link_args.&mut, "-m").Must(@src Src!())
+    heap::VecPush(link_args.&mut, "elf_x86_64").Must(@src Src!())
     heap::VecPush(link_args.&mut, "-static").Must(@src Src!())
-    heap::VecPush(link_args.&mut, "-Wl,--gc-sections").Must(@src Src!())
+    heap::VecPush(link_args.&mut, "--gc-sections").Must(@src Src!())
+    heap::VecPush(link_args.&mut, "-o").Must(@src Src!())
+    heap::VecPush(link_args.&mut, out_path).Must(@src Src!())
+    heap::VecPush(link_args.&mut, crt1).Must(@src Src!())
+    heap::VecPush(link_args.&mut, crti).Must(@src Src!())
     for heap::MutVecAsSlice(obj_paths) using op {
         heap::VecPush(link_args.&mut, op).Must(@src Src!())
     }
 
-    heap::VecPush(link_args.&mut, "-Wl,--start-group").Must(@src Src!())
+    mut has_precomp = Cast!(:false)[Bool]
+    mut pc_files = heap::EmptyMutVec()[String]
     for heap::VecAsSlice(source_dirs) using src_dir {
-        CollectPrecompObjects(src_dir, arch, link_args.&mut).Must(@src Src!())
+        CollectPrecompObjects(src_dir, arch, pc_files.&mut).Must(@src Src!())
     }
     for heap::VecAsSlice(precomp_dirs) using pc_dir {
         match dir::Exists(pc_dir) using r {
             Bool => {
                 if {
-                    r => CollectPrecompFilesInDir(pc_dir, arch, link_args.&mut).Must(@src Src!())
+                    r => CollectPrecompFilesInDir(pc_dir, arch, pc_files.&mut).Must(@src Src!())
                 }
             }
             Error[dir::DirError] => :none
         }
     }
-    heap::VecPush(link_args.&mut, "-Wl,--end-group").Must(@src Src!())
-    heap::VecPush(link_args.&mut, "-o").Must(@src Src!())
-    heap::VecPush(link_args.&mut, out_path).Must(@src Src!())
+    if { pc_files.len > 0 => has_precomp = :true }
 
-    Log(.{ link arch, out out_path })
-    st_res = process::Run(cc_bin, heap::MutVecAsSlice(link_args))
+    heap::VecPush(link_args.&mut, "--start-group").Must(@src Src!())
+    for heap::MutVecAsSlice(pc_files) using pf {
+        heap::VecPush(link_args.&mut, pf).Must(@src Src!())
+    }
+    if {
+        has_precomp => {
+            heap::VecPush(link_args.&mut, libcxx_a).Must(@src Src!())
+            heap::VecPush(link_args.&mut, libcxxabi_a).Must(@src Src!())
+            heap::VecPush(link_args.&mut, libunwind_a).Must(@src Src!())
+        }
+    }
+    heap::VecPush(link_args.&mut, libc_a).Must(@src Src!())
+    heap::VecPush(link_args.&mut, "--end-group").Must(@src Src!())
+    heap::VecPush(link_args.&mut, crtn).Must(@src Src!())
+
+    Log(.{ link arch, linker "mold", out out_path })
+    st_res = process::Run(mold_bin, heap::MutVecAsSlice(link_args))
     st = match st_res using m_val {
         process::ExitStatus => m_val
         Error[process::ProcessError] => {
             loc = Src!()
-            Log(.{ error m_val, cmd cc_bin, file loc.file, line loc.line })
-            return.{ error "failed to invoke linker" }
+            Log(.{ error m_val, cmd mold_bin, file loc.file, line loc.line })
+            return.{ error "failed to invoke mold linker" }
         }
     }
     if {
         st.code != 0 => {
             loc = Src!()
-            Log(.{ error "linker failed", cmd cc_bin, exit_code st.code, file loc.file, line loc.line })
+            Log(.{ error "linker failed", cmd mold_bin, exit_code st.code, file loc.file, line loc.line })
             return.{ error "linker failed" }
         }
     }
@@ -307,6 +287,15 @@ fun BuildAndLinkArch (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, sc SemaC
     return LinkObjectsForArch(obj_paths, source_dirs, precomp_dirs, arch, cc_name, out_path)
 }
 
+fun TargetCacheName (t BuildTarget) String {
+    match t {
+        :native => return "native"
+        :x86_64 => return "x86_64"
+        :aarch64 => return "aarch64"
+        :both => return "both"
+    }
+}
+
 fun CompileProject (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, build_toml_path String, check_only Bool) Result[String, String] {
     Log(.{ config build_toml_path })
     cfg = match LoadBuildConfig(build_toml_path) using r {
@@ -314,11 +303,56 @@ fun CompileProject (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, build_toml
         Error[String] => return r
     }
 
-    mut std_files = heap::EmptyMutVec()[String]
-    match CollectHartFiles("/zip/std/core", std_files.&mut) using r {
-        :none => :none
-        Error[String] => return r
+    mut all_paths = heap::EmptyMutVec()[String]
+    mut all_srcs = heap::EmptyMutVec()[String]
+    mut file_hashes = heap::EmptyMutVec()[u64]
+    mut std_count = Cast!(0)[usize]
+
+    # Load std/core from embedded zip in /proc/self/exe (or fallback to ./std/core)
+    mut empty_e = heap::EmptyMutVec()[zip::ZipEntry]
+    mut self_zip =.{ file fs::stdin, entries empty_e }
+    mut use_self_zip = Cast!(:false)[Bool]
+    match zip::OpenSelfZip(self_zip.&mut) {
+        :none => use_self_zip = :true
+        Error[String] => :none
     }
+    if {
+        use_self_zip => {
+            zfiles = zip::ListPrefix(self_zip.&, "std/core/", ".hart").Must(@src Src!())
+            for heap::VecAsSlice(zfiles) using zpath {
+                src_ds = zip::ReadEntry(self_zip.&, zpath).Must(@src Src!())
+                src_str = text::AsString(src_ds)
+                heap::VecPush(all_paths.&mut, zpath).Must(@src Src!())
+                heap::VecPush(all_srcs.&mut, src_str).Must(@src Src!())
+                heap::VecPush(file_hashes.&mut, FileContentHash(zpath, src_str)).Must(@src Src!())
+                std_count += 1
+            }
+        }
+        else => {
+            mut std_files = heap::EmptyMutVec()[String]
+            match CollectHartFiles("std/core", std_files.&mut) using r {
+                :none => :none
+                Error[String] => return r
+            }
+            for heap::MutVecAsSlice(std_files) using fpath {
+                src_res = fs::ReadFile(fpath)
+                src = match src_res using m_val {
+                    text::DynamicString => m_val
+                    Error[fs::FsError] => {
+                        loc = Src!()
+                        Log(.{ error m_val, path fpath, file loc.file, line loc.line })
+                        return.{ error "failed to read source file" }
+                    }
+                }
+                src_str = text::AsString(src)
+                heap::VecPush(all_paths.&mut, fpath).Must(@src Src!())
+                heap::VecPush(all_srcs.&mut, src_str).Must(@src Src!())
+                heap::VecPush(file_hashes.&mut, FileContentHash(fpath, src_str)).Must(@src Src!())
+                std_count += 1
+            }
+        }
+    }
+
     mut user_paths = heap::EmptyMutVec()[String]
     for heap::VecAsSlice(cfg.source_dirs) using src_dir {
         match CollectHartFiles(src_dir, user_paths.&mut) using r {
@@ -330,25 +364,6 @@ fun CompileProject (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, build_toml
     cache_dir = path::JoinPath(cfg.output_dir, "cache").Must(@src Src!())
     out_bin = path::JoinPath(cfg.output_dir, cfg.binary_name).Must(@src Src!())
 
-    # Read all source files once and compute content hashes for coarse-grained caching
-    mut all_paths = heap::EmptyMutVec()[String]
-    mut all_srcs = heap::EmptyMutVec()[String]
-    mut file_hashes = heap::EmptyMutVec()[u64]
-    for heap::MutVecAsSlice(std_files) using fpath {
-        src_res = fs::ReadFile(fpath)
-        src = match src_res using m_val {
-            text::DynamicString => m_val
-            Error[fs::FsError] => {
-                loc = Src!()
-                Log(.{ error m_val, path fpath, file loc.file, line loc.line })
-                return.{ error "failed to read source file" }
-            }
-        }
-        src_str = text::AsString(src)
-        heap::VecPush(all_paths.&mut, fpath).Must(@src Src!())
-        heap::VecPush(all_srcs.&mut, src_str).Must(@src Src!())
-        heap::VecPush(file_hashes.&mut, FileContentHash(fpath, src_str)).Must(@src Src!())
-    }
     for heap::MutVecAsSlice(user_paths) using fpath {
         src_res = fs::ReadFile(fpath)
         src = match src_res using m_val {
@@ -399,7 +414,7 @@ fun CompileProject (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, build_toml
         }
     }
 
-    Log(.{ parse std_files.len, user user_paths.len })
+    Log(.{ parse std_count, user user_paths.len })
     empty_ar = EmptyArena()
     arena_box = heap::New(empty_ar).Must(@src Src!())
     arena = arena_box.ptr
@@ -464,81 +479,14 @@ fun CompileProject (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, build_toml
     }
     iface_fp = InterfaceFingerprint(arena, all_parsed)
     match cfg.target {
-        :x86_64 or :native => {
+        :x86_64 or :native or :both => {
             if {
-                is_debug_inc => sc.&mut.BuildAndLinkArchIncremental(all_parsed, parse_hashes, iface_fp, cache_dir, cfg.source_dirs, cfg.precomp_dirs, cfg.opt_level, "x86_64-unknown-linux-gnu", "x86_64", "x86_64-unknown-cosmo-cc", out_bin).Must(@src Src!())
-                else => sc.&mut.BuildAndLinkArch(all_parsed, cfg.source_dirs, cfg.precomp_dirs, cfg.output_dir, cfg.opt_level, "x86_64-unknown-linux-gnu", "x86_64", "x86_64-unknown-cosmo-cc", out_bin).Must(@src Src!())
+                is_debug_inc => sc.&mut.BuildAndLinkArchIncremental(all_parsed, parse_hashes, iface_fp, cache_dir, cfg.source_dirs, cfg.precomp_dirs, cfg.opt_level, "x86_64-unknown-linux-musl", "x86_64", "mold", out_bin).Must(@src Src!())
+                else => sc.&mut.BuildAndLinkArch(all_parsed, cfg.source_dirs, cfg.precomp_dirs, cfg.output_dir, cfg.opt_level, "x86_64-unknown-linux-musl", "x86_64", "mold", out_bin).Must(@src Src!())
             }
         }
         :aarch64 => {
-            if {
-                is_debug_inc => sc.&mut.BuildAndLinkArchIncremental(all_parsed, parse_hashes, iface_fp, cache_dir, cfg.source_dirs, cfg.precomp_dirs, cfg.opt_level, "aarch64-unknown-linux-gnu", "aarch64", "aarch64-unknown-cosmo-cc", out_bin).Must(@src Src!())
-                else => sc.&mut.BuildAndLinkArch(all_parsed, cfg.source_dirs, cfg.precomp_dirs, cfg.output_dir, cfg.opt_level, "aarch64-unknown-linux-gnu", "aarch64", "aarch64-unknown-cosmo-cc", out_bin).Must(@src Src!())
-            }
-        }
-        :both => {
-            mut x86_elf = text::EmptyMutDynamicString()
-            text::Push(x86_elf.&mut, out_bin).Must(@src Src!())
-            text::Push(x86_elf.&mut, ".x86_64.elf").Must(@src Src!())
-            mut arm_elf = text::EmptyMutDynamicString()
-            text::Push(arm_elf.&mut, out_bin).Must(@src Src!())
-            text::Push(arm_elf.&mut, ".aarch64.elf").Must(@src Src!())
-            if {
-                is_debug_inc => {
-                    sc.&mut.BuildAndLinkArchIncremental(all_parsed, parse_hashes, iface_fp, cache_dir, cfg.source_dirs, cfg.precomp_dirs, cfg.opt_level, "x86_64-unknown-linux-gnu", "x86_64", "x86_64-unknown-cosmo-cc", text::MutAsString(x86_elf)).Must(@src Src!())
-                    sc.&mut.BuildAndLinkArchIncremental(all_parsed, parse_hashes, iface_fp, cache_dir, cfg.source_dirs, cfg.precomp_dirs, cfg.opt_level, "aarch64-unknown-linux-gnu", "aarch64", "aarch64-unknown-cosmo-cc", text::MutAsString(arm_elf)).Must(@src Src!())
-                }
-                else => {
-                    sc.&mut.BuildAndLinkArch(all_parsed, cfg.source_dirs, cfg.precomp_dirs, cfg.output_dir, cfg.opt_level, "x86_64-unknown-linux-gnu", "x86_64", "x86_64-unknown-cosmo-cc", text::MutAsString(x86_elf)).Must(@src Src!())
-                    sc.&mut.BuildAndLinkArch(all_parsed, cfg.source_dirs, cfg.precomp_dirs, cfg.output_dir, cfg.opt_level, "aarch64-unknown-linux-gnu", "aarch64", "aarch64-unknown-cosmo-cc", text::MutAsString(arm_elf)).Must(@src Src!())
-                }
-            }
-
-            apelink = FindCosmoTool("apelink").Must(@src Src!())
-            ape_x86 = FindCosmoTool("ape-x86_64.elf").Must(@src Src!())
-            ape_arm = FindCosmoTool("ape-aarch64.elf").Must(@src Src!())
-            ape_m1 = FindCosmoTool("ape-m1.c").Must(@src Src!())
-            mut tmp_bin = text::EmptyMutDynamicString()
-            text::Push(tmp_bin.&mut, out_bin).Must(@src Src!())
-            text::Push(tmp_bin.&mut, ".tmp").Must(@src Src!())
-            mut ape_args = heap::EmptyMutVec()[String]
-            heap::VecPush(ape_args.&mut, "-l").Must(@src Src!())
-            heap::VecPush(ape_args.&mut, ape_x86).Must(@src Src!())
-            heap::VecPush(ape_args.&mut, "-l").Must(@src Src!())
-            heap::VecPush(ape_args.&mut, ape_arm).Must(@src Src!())
-            heap::VecPush(ape_args.&mut, "-M").Must(@src Src!())
-            heap::VecPush(ape_args.&mut, ape_m1).Must(@src Src!())
-            heap::VecPush(ape_args.&mut, "-o").Must(@src Src!())
-            heap::VecPush(ape_args.&mut, text::MutAsString(tmp_bin)).Must(@src Src!())
-            heap::VecPush(ape_args.&mut, text::MutAsString(x86_elf)).Must(@src Src!())
-            heap::VecPush(ape_args.&mut, text::MutAsString(arm_elf)).Must(@src Src!())
-            Log(.{ ape out_bin })
-            st_ape = match process::Run(apelink, heap::MutVecAsSlice(ape_args)) using r {
-                process::ExitStatus => r
-                Error[process::ProcessError] => {
-                    loc = Src!()
-                    Log(.{ error r, cmd apelink, file loc.file, line loc.line })
-                    return.{ error "failed to invoke apelink" }
-                }
-            }
-            if {
-                st_ape.code != 0 => {
-                    loc = Src!()
-                    Log(.{ error "apelink failed", cmd apelink, exit_code st_ape.code, file loc.file, line loc.line })
-                    return.{ error "apelink failed" }
-                }
-            }
-            tmp_bin_s = text::MutAsString(tmp_bin)
-            ren_res = dir::Rename(tmp_bin_s, out_bin)
-            text::MutFree(tmp_bin.&mut)
-            match ren_res using r {
-                :none => :none
-                Error[dir::DirError] => {
-                    loc = Src!()
-                    Log(.{ error r, src_path tmp_bin_s, dst_path out_bin, file loc.file, line loc.line })
-                    return.{ error "failed to rename output binary" }
-                }
-            }
+            return.{ error "aarch64 musl target is not vendored yet; use target = \"native\" or \"x86_64\"" }
         }
     }
     SaveCacheFp(build_fp_path, proj_fp_s)

@@ -187,10 +187,12 @@ void HartMlirInitTargets() {
   LLVMInitializeX86Target();
   LLVMInitializeX86TargetMC();
   LLVMInitializeX86AsmPrinter();
+#ifdef HART_ENABLE_AARCH64
   LLVMInitializeAArch64TargetInfo();
   LLVMInitializeAArch64Target();
   LLVMInitializeAArch64TargetMC();
   LLVMInitializeAArch64AsmPrinter();
+#endif
 }
 
 void *HartMlirContextCreate() { return new HartMlirContext(); }

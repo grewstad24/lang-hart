@@ -11,20 +11,15 @@ embed-assets:
     set -euo pipefail
     STAGE="$(mktemp -d /tmp/hart-embed.XXXXXX)"
     trap 'rm -rf "$STAGE"' EXIT
-    mkdir -p "$STAGE/cosmo/x86_64" "$STAGE/cosmo/aarch64"
-    cp vendor/cosmocc/x86_64-linux-cosmo/lib/{ape-no-modify-self.o,crt.o,ape.lds,libcosmo.a} "$STAGE/cosmo/x86_64/"
-    cp vendor/cosmocc/aarch64-linux-cosmo/lib/{crt.o,aarch64.lds,libcosmo.a} "$STAGE/cosmo/aarch64/"
-    HOME=/tmp ./vendor/cosmocc/bin/x86_64-linux-cosmo-strip --strip-debug "$STAGE/cosmo/x86_64/ape-no-modify-self.o" "$STAGE/cosmo/x86_64/crt.o" "$STAGE/cosmo/x86_64/libcosmo.a"
-    HOME=/tmp ./vendor/cosmocc/bin/aarch64-linux-cosmo-strip --strip-debug "$STAGE/cosmo/aarch64/crt.o" "$STAGE/cosmo/aarch64/libcosmo.a"
+    mkdir -p "$STAGE/musl/x86_64"
+    cp vendor/musl-install/lib/{crt1.o,crti.o,crtn.o,libc.a} "$STAGE/musl/x86_64/"
+    cp vendor/mold/bin/mold "$STAGE/mold"
     find "$STAGE" -exec touch -d '2026-01-01 00:00:00 UTC' {} +
-    if ! head -c 2 build/hart | grep -q '^MZ'; then
-        HOME=/tmp ./vendor/cosmocc/bin/apelink -l ./vendor/cosmocc/bin/ape-x86_64.elf -o build/hart.ape build/hart
-        mv build/hart.ape build/hart
-    fi
-    mv build/hart build/hart.zip
-    TZ=UTC zip -rqX build/hart.zip std/core
-    (cd "$STAGE" && TZ=UTC zip -rqX "$OLDPWD/build/hart.zip" cosmo)
-    mv build/hart.zip build/hart
+    # Use stored (-0) zip entries so Hart's native zip reader loads them directly from /proc/self/exe
+    TZ=UTC zip -0 -rqX "$STAGE/assets.zip" std/core
+    (cd "$STAGE" && TZ=UTC zip -0 -rqX "$STAGE/assets.zip" musl mold)
+    cat "$STAGE/assets.zip" >> build/hart
+    zip -qA build/hart || true
 
 bootstrap:
     cargo build --manifest-path bootstrap/Cargo.toml
