@@ -92,23 +92,23 @@ fun TypesEqualDepth (arena AstArena.&, a TypeId, b TypeId, depth usize) Bool {
         :ssize_ty => {
             match nb { :ssize_ty => return :true else => return :false }
         }
-        (:sym_ty, String) => {
+        { sym_ty String } => {
             match nb using mb {
-                (:sym_ty, String) => return text::Eq(ma.1, mb.1)
+                { sym_ty String } => return text::Eq(ma.sym_ty, mb.sym_ty)
                 else => return :false
             }
         }
-        (:alias_ty, String) => {
+        { alias_ty String } => {
             match nb using mb {
-                (:alias_ty, String) => return text::Eq(ma.1, mb.1)
+                { alias_ty String } => return text::Eq(ma.alias_ty, mb.alias_ty)
                 else => return :false
             }
         }
-        (:ptr_ty, PtrType) => {
-            pa = ma.1
+        { ptr_ty PtrType } => {
+            pa = ma.ptr_ty
             match nb using mb {
-                (:ptr_ty, PtrType) => {
-                    pb = mb.1
+                { ptr_ty PtrType } => {
+                    pb = mb.ptr_ty
                     if {
                         pa.is_mut != pb.is_mut => return :false
                         else => return TypesEqualDepth(arena, pa.elem, pb.elem, depth + 1)
@@ -117,11 +117,11 @@ fun TypesEqualDepth (arena AstArena.&, a TypeId, b TypeId, depth usize) Bool {
                 else => return :false
             }
         }
-        (:arr_ty, ArrType) => {
-            aa = ma.1
+        { arr_ty ArrType } => {
+            aa = ma.arr_ty
             match nb using mb {
-                (:arr_ty, ArrType) => {
-                    ab = mb.1
+                { arr_ty ArrType } => {
+                    ab = mb.arr_ty
                     if {
                         aa.size != ab.size => return :false
                         else => return TypesEqualDepth(arena, aa.elem, ab.elem, depth + 1)
@@ -130,11 +130,11 @@ fun TypesEqualDepth (arena AstArena.&, a TypeId, b TypeId, depth usize) Bool {
                 else => return :false
             }
         }
-        (:tuple_ty, heap::MutVec[TypeId]) => {
-            ta = heap::MutVecAsSlice(ma.1)
+        { tuple_ty heap::MutVec[TypeId] } => {
+            ta = heap::MutVecAsSlice(ma.tuple_ty)
             match nb using mb {
-                (:tuple_ty, heap::MutVec[TypeId]) => {
-                    tb = heap::MutVecAsSlice(mb.1)
+                { tuple_ty heap::MutVec[TypeId] } => {
+                    tb = heap::MutVecAsSlice(mb.tuple_ty)
                     if {
                         ta.len != tb.len => return :false
                     }
@@ -148,11 +148,11 @@ fun TypesEqualDepth (arena AstArena.&, a TypeId, b TypeId, depth usize) Bool {
                 else => return :false
             }
         }
-        (:struct_ty, heap::MutVec[StructFieldType]) => {
-            sa = heap::MutVecAsSlice(ma.1)
+        { struct_ty heap::MutVec[StructFieldType] } => {
+            sa = heap::MutVecAsSlice(ma.struct_ty)
             match nb using mb {
-                (:struct_ty, heap::MutVec[StructFieldType]) => {
-                    sb = heap::MutVecAsSlice(mb.1)
+                { struct_ty heap::MutVec[StructFieldType] } => {
+                    sb = heap::MutVecAsSlice(mb.struct_ty)
                     if {
                         sa.len != sb.len => return :false
                     }
@@ -169,11 +169,11 @@ fun TypesEqualDepth (arena AstArena.&, a TypeId, b TypeId, depth usize) Bool {
                 else => return :false
             }
         }
-        (:union_ty, heap::MutVec[TypeId]) => {
-            ua = heap::MutVecAsSlice(ma.1)
+        { union_ty heap::MutVec[TypeId] } => {
+            ua = heap::MutVecAsSlice(ma.union_ty)
             match nb using mb {
-                (:union_ty, heap::MutVec[TypeId]) => {
-                    ub = heap::MutVecAsSlice(mb.1)
+                { union_ty heap::MutVec[TypeId] } => {
+                    ub = heap::MutVecAsSlice(mb.union_ty)
                     if {
                         ua.len != ub.len => return :false
                     }
@@ -187,11 +187,11 @@ fun TypesEqualDepth (arena AstArena.&, a TypeId, b TypeId, depth usize) Bool {
                 else => return :false
             }
         }
-        (:generic_ty, GenericType) => {
-            ga = ma.1
+        { generic_ty GenericType } => {
+            ga = ma.generic_ty
             match nb using mb {
-                (:generic_ty, GenericType) => {
-                    gb = mb.1
+                { generic_ty GenericType } => {
+                    gb = mb.generic_ty
                     mut ga_short = ga.name
                     match text::LastIndexOf(ga.name, "::") using idx_opt {
                         usize => ga_short = text::Drop(ga.name, idx_opt + 2)
@@ -238,17 +238,17 @@ fun ComputeLayout (arena AstArena.&, ty TypeId, ptr_bytes usize) TypeLayout {
         :s32_ty or :u32_ty => return.{ size u4, align u4 }
         :s64_ty or :u64_ty => return.{ size u8_sz, align u8_sz }
         :usize_ty or :ssize_ty => return.{ size ptr_bytes, align ptr_bytes }
-        (:sym_ty, String) => return.{ size z, align u1 }
-        (:ptr_ty, PtrType) => return.{ size ptr_bytes, align ptr_bytes }
-        (:fn_ty, FnType) => return.{ size ptr_bytes, align ptr_bytes }
-        (:arr_ty, ArrType) => {
-            a = m.1
+        { sym_ty String } => return.{ size z, align u1 }
+        { ptr_ty PtrType } => return.{ size ptr_bytes, align ptr_bytes }
+        { fn_ty FnType } => return.{ size ptr_bytes, align ptr_bytes }
+        { arr_ty ArrType } => {
+            a = m.arr_ty
             elem_l = ComputeLayout(arena, a.elem, ptr_bytes)
             stride = AlignUp(elem_l.size, elem_l.align)
             return.{ size stride * a.size, align elem_l.align }
         }
-        (:tuple_ty, heap::MutVec[TypeId]) => {
-            elems = heap::MutVecAsSlice(m.1)
+        { tuple_ty heap::MutVec[TypeId] } => {
+            elems = heap::MutVecAsSlice(m.tuple_ty)
             mut offset = z
             mut max_align = u1
             for elems using el_ty {
@@ -260,8 +260,8 @@ fun ComputeLayout (arena AstArena.&, ty TypeId, ptr_bytes usize) TypeLayout {
             }
             return.{ size AlignUp(offset, max_align), align max_align }
         }
-        (:struct_ty, heap::MutVec[StructFieldType]) => {
-            fields = heap::MutVecAsSlice(m.1)
+        { struct_ty heap::MutVec[StructFieldType] } => {
+            fields = heap::MutVecAsSlice(m.struct_ty)
             mut offset = z
             mut max_align = u1
             for fields using fld {
@@ -273,8 +273,8 @@ fun ComputeLayout (arena AstArena.&, ty TypeId, ptr_bytes usize) TypeLayout {
             }
             return.{ size AlignUp(offset, max_align), align max_align }
         }
-        (:union_ty, heap::MutVec[TypeId]) => {
-            vars = heap::MutVecAsSlice(m.1)
+        { union_ty heap::MutVec[TypeId] } => {
+            vars = heap::MutVecAsSlice(m.union_ty)
             mut max_size = z
             mut max_align = u1
             for vars using vr {
@@ -311,11 +311,11 @@ fun IsAssignable (arena AstArena.&, expected TypeId, actual TypeId) Bool {
     }
     ne = heap::MutVecAsSlice(arena.*.types)[expected]
     match ne using me {
-        (:ptr_ty, PtrType) => {
-            pe = me.1
+        { ptr_ty PtrType } => {
+            pe = me.ptr_ty
             match na using ma {
-                (:ptr_ty, PtrType) => {
-                    pa = ma.1
+                { ptr_ty PtrType } => {
+                    pa = ma.ptr_ty
                     if {
                         Not(pe.is_mut) => return TypesEqual(arena, pe.elem, pa.elem)
                         else => return :false
@@ -324,8 +324,8 @@ fun IsAssignable (arena AstArena.&, expected TypeId, actual TypeId) Bool {
                 else => :none
             }
         }
-        (:union_ty, heap::MutVec[TypeId]) => {
-            vars = heap::MutVecAsSlice(me.1)
+        { union_ty heap::MutVec[TypeId] } => {
+            vars = heap::MutVecAsSlice(me.union_ty)
             for vars using vr {
                 if {
                     IsAssignable(arena, vr, actual) => return :true

@@ -55,15 +55,15 @@ or :u8_ty or :u16_ty or :u32_ty or :u64_ty
 or :usize_ty or :ssize_ty
 or :inferred_ty
 or :self_ty
-or (:sym_ty, String)
-or (:alias_ty, String)
-or (:generic_ty, GenericType)
-or (:struct_ty, heap::MutVec[StructFieldType])
-or (:tuple_ty, heap::MutVec[TypeId])
-or (:ptr_ty, PtrType)
-or (:arr_ty, ArrType)
-or (:fn_ty, FnType)
-or (:union_ty, heap::MutVec[TypeId])
+or { sym_ty String }
+or { alias_ty String }
+or { generic_ty GenericType }
+or { struct_ty heap::MutVec[StructFieldType] }
+or { tuple_ty heap::MutVec[TypeId] }
+or { ptr_ty PtrType }
+or { arr_ty ArrType }
+or { fn_ty FnType }
+or { union_ty heap::MutVec[TypeId] }
 
 type StructFieldInit {
     has_name Bool
@@ -78,7 +78,7 @@ type CallOverride {
 
 type IfCondition
 :else_cond
-or (:expr_cond, ExprId)
+or { expr_cond ExprId }
 
 type IfArm {
     cond IfCondition
@@ -87,12 +87,12 @@ type IfArm {
 
 type MatchPattern
 :else_pat
-or (:int_pat, s64)
-or (:str_pat, String)
-or (:sym_pat, String)
-or (:type_pat, TypeId)
-or (:tuple_pat, heap::MutVec[MatchPattern])
-or (:typed_bind, { name String, ty TypeId })
+or { int_pat s64 }
+or { str_pat String }
+or { sym_pat String }
+or { type_pat TypeId }
+or { tuple_pat heap::MutVec[MatchPattern] }
+or { typed_bind { name String, ty TypeId } }
 
 type MatchArm {
     pattern MatchPattern
@@ -190,45 +190,45 @@ type FnExpr {
 type ExprNode
 :break_expr
 or :continue_expr
-or (:int_expr, s64)
-or (:str_expr, String)
-or (:sym_expr, String)
-or (:ident_expr, String)
-or (:array_expr, heap::MutVec[ExprId])
-or (:struct_expr, heap::MutVec[StructFieldInit])
-or (:spread_expr, ExprId)
-or (:tuple_expr, heap::MutVec[ExprId])
-or (:member_expr, MemberExpr)
-or (:index_expr, IndexExpr)
-or (:addr_expr, AddrExpr)
-or (:deref_expr, ExprId)
-or (:cast_expr, CastExpr)
-or (:cast_call_expr, CastCallExpr)
-or (:call_expr, CallExpr)
-or (:bin_expr, BinExpr)
-or (:cmp_expr, CmpExpr)
-or (:block_expr, heap::MutVec[ExprId])
-or (:defer_expr, ExprId)
-or (:discard_expr, ExprId)
-or (:return_expr, ExprId)
-or (:yield_expr, ExprId)
-or (:if_expr, heap::MutVec[IfArm])
-or (:match_expr, MatchExpr)
-or (:let_expr, { name String, val ExprId })
-or (:var_expr, VarExpr)
-or (:assign_expr, AssignExpr)
-or (:repeat_expr, LoopExpr)
-or (:while_expr, LoopExpr)
-or (:until_expr, LoopExpr)
-or (:for_expr, LoopExpr)
-or (:as_type_of_expr, AsTypeOfExpr)
-or (:layout_of_expr, TypeId)
-or (:layout_of_val_expr, ExprId)
-or (:type_info_expr, TypeId)
-or (:type_info_val_expr, ExprId)
-or (:slice_expr, ExprId)
-or (:src_expr, SrcExpr)
-or (:fn_expr, FnExpr)
+or { int_expr s64 }
+or { str_expr String }
+or { sym_expr String }
+or { ident_expr String }
+or { array_expr heap::MutVec[ExprId] }
+or { struct_expr heap::MutVec[StructFieldInit] }
+or { spread_expr ExprId }
+or { tuple_expr heap::MutVec[ExprId] }
+or { member_expr MemberExpr }
+or { index_expr IndexExpr }
+or { addr_expr AddrExpr }
+or { deref_expr ExprId }
+or { cast_expr CastExpr }
+or { cast_call_expr CastCallExpr }
+or { call_expr CallExpr }
+or { bin_expr BinExpr }
+or { cmp_expr CmpExpr }
+or { block_expr heap::MutVec[ExprId] }
+or { defer_expr ExprId }
+or { discard_expr ExprId }
+or { return_expr ExprId }
+or { yield_expr ExprId }
+or { if_expr heap::MutVec[IfArm] }
+or { match_expr MatchExpr }
+or { let_expr { name String, val ExprId } }
+or { var_expr VarExpr }
+or { assign_expr AssignExpr }
+or { repeat_expr LoopExpr }
+or { while_expr LoopExpr }
+or { until_expr LoopExpr }
+or { for_expr LoopExpr }
+or { as_type_of_expr AsTypeOfExpr }
+or { layout_of_expr TypeId }
+or { layout_of_val_expr ExprId }
+or { type_info_expr TypeId }
+or { type_info_val_expr ExprId }
+or { slice_expr ExprId }
+or { src_expr SrcExpr }
+or { fn_expr FnExpr }
 
 type ExprEntry {
     node ExprNode
@@ -293,14 +293,14 @@ fun EmptyArena () AstArena {
     }
 }
 
-fun AllocType (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, arena AstArena.&mut, node TypeNode) TypeId {
+fun AllocType (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, arena AstArena.&mut, node TypeNode) TypeId {
     id = arena.*.types.len
-    heap::VecPush(arena.*.types.&mut, node).Must()
+    heap::VecPush(arena.*.types.&mut, node).Must(@src Src!())
     return id
 }
 
-fun AllocExpr (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, arena AstArena.&mut, node ExprNode, span Span) ExprId {
+fun AllocExpr (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, arena AstArena.&mut, node ExprNode, span Span) ExprId {
     id = arena.*.exprs.len
-    heap::VecPush(arena.*.exprs.&mut,.{ node node, span span }).Must()
+    heap::VecPush(arena.*.exprs.&mut,.{ node node, span span }).Must(@src Src!())
     return id
 }

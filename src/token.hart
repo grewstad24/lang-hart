@@ -91,7 +91,7 @@ fun MakeSimpleToken (tag TokenTag, span Span) Token {
     }
 }
 
-fun Lex (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, source String, file_path String) Result[heap::MutVec[Token], String] {
+fun Lex (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, source String, file_path String) Result[heap::MutVec[Token], String] {
     mut tokens = heap::EmptyMutVec()[Token]
     mut pos = Cast!(0)[usize]
     mut line = Cast!(1)[usize]
@@ -110,7 +110,7 @@ fun Lex (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, 
                 pos += 1
                 line += 1
                 col = 1
-                heap::VecPush(tokens.&mut, MakeSimpleToken(:newline, cur_span)).Must()
+                heap::VecPush(tokens.&mut, MakeSimpleToken(:newline, cur_span)).Must(@src Src!())
             }
             b == 35 => {
                 # Comment until newline or hash
@@ -123,7 +123,7 @@ fun Lex (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, 
                             pos += 1
                             line += 1
                             col = 1
-                            heap::VecPush(tokens.&mut, MakeSimpleToken(:newline, cur_span)).Must()
+                            heap::VecPush(tokens.&mut, MakeSimpleToken(:newline, cur_span)).Must(@src Src!())
                             break
                         }
                         cb == 35 => {
@@ -141,69 +141,69 @@ fun Lex (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, 
             b == 64 => {
                 pos += 1
                 col += 1
-                heap::VecPush(tokens.&mut, MakeSimpleToken(:at, cur_span)).Must()
+                heap::VecPush(tokens.&mut, MakeSimpleToken(:at, cur_span)).Must(@src Src!())
             }
             b == 123 => {
                 pos += 1
                 col += 1
-                heap::VecPush(tokens.&mut, MakeSimpleToken(:lbrace, cur_span)).Must()
+                heap::VecPush(tokens.&mut, MakeSimpleToken(:lbrace, cur_span)).Must(@src Src!())
             }
             b == 125 => {
                 pos += 1
                 col += 1
-                heap::VecPush(tokens.&mut, MakeSimpleToken(:rbrace, cur_span)).Must()
+                heap::VecPush(tokens.&mut, MakeSimpleToken(:rbrace, cur_span)).Must(@src Src!())
             }
             b == 40 => {
                 pos += 1
                 col += 1
-                heap::VecPush(tokens.&mut, MakeSimpleToken(:lparen, cur_span)).Must()
+                heap::VecPush(tokens.&mut, MakeSimpleToken(:lparen, cur_span)).Must(@src Src!())
             }
             b == 41 => {
                 pos += 1
                 col += 1
-                heap::VecPush(tokens.&mut, MakeSimpleToken(:rparen, cur_span)).Must()
+                heap::VecPush(tokens.&mut, MakeSimpleToken(:rparen, cur_span)).Must(@src Src!())
             }
             b == 91 => {
                 pos += 1
                 col += 1
-                heap::VecPush(tokens.&mut, MakeSimpleToken(:lbracket, cur_span)).Must()
+                heap::VecPush(tokens.&mut, MakeSimpleToken(:lbracket, cur_span)).Must(@src Src!())
             }
             b == 93 => {
                 pos += 1
                 col += 1
-                heap::VecPush(tokens.&mut, MakeSimpleToken(:rbracket, cur_span)).Must()
+                heap::VecPush(tokens.&mut, MakeSimpleToken(:rbracket, cur_span)).Must(@src Src!())
             }
             b == 44 => {
                 pos += 1
                 col += 1
-                heap::VecPush(tokens.&mut, MakeSimpleToken(:comma, cur_span)).Must()
+                heap::VecPush(tokens.&mut, MakeSimpleToken(:comma, cur_span)).Must(@src Src!())
             }
             b == 37 => {
                 pos += 1
                 col += 1
-                heap::VecPush(tokens.&mut, MakeSimpleToken(:percent, cur_span)).Must()
+                heap::VecPush(tokens.&mut, MakeSimpleToken(:percent, cur_span)).Must(@src Src!())
             }
             b == 38 => {
                 pos += 1
                 col += 1
-                heap::VecPush(tokens.&mut, MakeSimpleToken(:ampersand, cur_span)).Must()
+                heap::VecPush(tokens.&mut, MakeSimpleToken(:ampersand, cur_span)).Must(@src Src!())
             }
             b == 124 => {
                 pos += 1
                 col += 1
-                heap::VecPush(tokens.&mut, MakeSimpleToken(:pipe, cur_span)).Must()
+                heap::VecPush(tokens.&mut, MakeSimpleToken(:pipe, cur_span)).Must(@src Src!())
             }
             b == 43 => {
                 if {
                     ascii::ByteAt(source, pos + 1) == 61 => {
                         pos += 2
                         col += 2
-                        heap::VecPush(tokens.&mut, MakeSimpleToken(:plus_equal, cur_span)).Must()
+                        heap::VecPush(tokens.&mut, MakeSimpleToken(:plus_equal, cur_span)).Must(@src Src!())
                     }
                     else => {
                         pos += 1
                         col += 1
-                        heap::VecPush(tokens.&mut, MakeSimpleToken(:plus, cur_span)).Must()
+                        heap::VecPush(tokens.&mut, MakeSimpleToken(:plus, cur_span)).Must(@src Src!())
                     }
                 }
             }
@@ -212,12 +212,12 @@ fun Lex (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, 
                     ascii::ByteAt(source, pos + 1) == 61 => {
                         pos += 2
                         col += 2
-                        heap::VecPush(tokens.&mut, MakeSimpleToken(:star_equal, cur_span)).Must()
+                        heap::VecPush(tokens.&mut, MakeSimpleToken(:star_equal, cur_span)).Must(@src Src!())
                     }
                     else => {
                         pos += 1
                         col += 1
-                        heap::VecPush(tokens.&mut, MakeSimpleToken(:star, cur_span)).Must()
+                        heap::VecPush(tokens.&mut, MakeSimpleToken(:star, cur_span)).Must(@src Src!())
                     }
                 }
             }
@@ -226,12 +226,12 @@ fun Lex (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, 
                     ascii::ByteAt(source, pos + 1) == 61 => {
                         pos += 2
                         col += 2
-                        heap::VecPush(tokens.&mut, MakeSimpleToken(:slash_equal, cur_span)).Must()
+                        heap::VecPush(tokens.&mut, MakeSimpleToken(:slash_equal, cur_span)).Must(@src Src!())
                     }
                     else => {
                         pos += 1
                         col += 1
-                        heap::VecPush(tokens.&mut, MakeSimpleToken(:slash, cur_span)).Must()
+                        heap::VecPush(tokens.&mut, MakeSimpleToken(:slash, cur_span)).Must(@src Src!())
                     }
                 }
             }
@@ -240,12 +240,12 @@ fun Lex (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, 
                     (ascii::ByteAt(source, pos + 1) == 46).And(ascii::ByteAt(source, pos + 2) == 46) => {
                         pos += 3
                         col += 3
-                        heap::VecPush(tokens.&mut, MakeSimpleToken(:dot_dot_dot, cur_span)).Must()
+                        heap::VecPush(tokens.&mut, MakeSimpleToken(:dot_dot_dot, cur_span)).Must(@src Src!())
                     }
                     else => {
                         pos += 1
                         col += 1
-                        heap::VecPush(tokens.&mut, MakeSimpleToken(:dot, cur_span)).Must()
+                        heap::VecPush(tokens.&mut, MakeSimpleToken(:dot, cur_span)).Must(@src Src!())
                     }
                 }
             }
@@ -254,17 +254,17 @@ fun Lex (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, 
                     ascii::ByteAt(source, pos + 1) == 62 => {
                         pos += 2
                         col += 2
-                        heap::VecPush(tokens.&mut, MakeSimpleToken(:fat_arrow, cur_span)).Must()
+                        heap::VecPush(tokens.&mut, MakeSimpleToken(:fat_arrow, cur_span)).Must(@src Src!())
                     }
                     ascii::ByteAt(source, pos + 1) == 61 => {
                         pos += 2
                         col += 2
-                        heap::VecPush(tokens.&mut, MakeSimpleToken(:equal_equal, cur_span)).Must()
+                        heap::VecPush(tokens.&mut, MakeSimpleToken(:equal_equal, cur_span)).Must(@src Src!())
                     }
                     else => {
                         pos += 1
                         col += 1
-                        heap::VecPush(tokens.&mut, MakeSimpleToken(:equal, cur_span)).Must()
+                        heap::VecPush(tokens.&mut, MakeSimpleToken(:equal, cur_span)).Must(@src Src!())
                     }
                 }
             }
@@ -273,9 +273,9 @@ fun Lex (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, 
                     ascii::ByteAt(source, pos + 1) == 61 => {
                         pos += 2
                         col += 2
-                        heap::VecPush(tokens.&mut, MakeSimpleToken(:not_equal, cur_span)).Must()
+                        heap::VecPush(tokens.&mut, MakeSimpleToken(:not_equal, cur_span)).Must(@src Src!())
                     }
-                    else => return.(:error, "unexpected '!'")
+                    else => return.{ error "unexpected '!'" }
                 }
             }
             b == 60 => {
@@ -283,12 +283,12 @@ fun Lex (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, 
                     ascii::ByteAt(source, pos + 1) == 61 => {
                         pos += 2
                         col += 2
-                        heap::VecPush(tokens.&mut, MakeSimpleToken(:less_equal, cur_span)).Must()
+                        heap::VecPush(tokens.&mut, MakeSimpleToken(:less_equal, cur_span)).Must(@src Src!())
                     }
                     else => {
                         pos += 1
                         col += 1
-                        heap::VecPush(tokens.&mut, MakeSimpleToken(:less, cur_span)).Must()
+                        heap::VecPush(tokens.&mut, MakeSimpleToken(:less, cur_span)).Must(@src Src!())
                     }
                 }
             }
@@ -297,12 +297,12 @@ fun Lex (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, 
                     ascii::ByteAt(source, pos + 1) == 61 => {
                         pos += 2
                         col += 2
-                        heap::VecPush(tokens.&mut, MakeSimpleToken(:greater_equal, cur_span)).Must()
+                        heap::VecPush(tokens.&mut, MakeSimpleToken(:greater_equal, cur_span)).Must(@src Src!())
                     }
                     else => {
                         pos += 1
                         col += 1
-                        heap::VecPush(tokens.&mut, MakeSimpleToken(:greater, cur_span)).Must()
+                        heap::VecPush(tokens.&mut, MakeSimpleToken(:greater, cur_span)).Must(@src Src!())
                     }
                 }
             }
@@ -312,7 +312,7 @@ fun Lex (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, 
                     next_b == 58 => {
                         pos += 2
                         col += 2
-                        heap::VecPush(tokens.&mut, MakeSimpleToken(:colon_colon, cur_span)).Must()
+                        heap::VecPush(tokens.&mut, MakeSimpleToken(:colon_colon, cur_span)).Must(@src Src!())
                     }
                     ascii::IsAlpha(next_b) => {
                         pos += 1
@@ -327,17 +327,17 @@ fun Lex (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, 
                         }
                         atom_name = path::SliceStr(source, start, pos)
                         if {
-                            ascii::IsSnakeCase(atom_name).Not() => return.(:error, "atom name must be snake_case")
+                            ascii::IsSnakeCase(atom_name).Not() => return.{ error "atom name must be snake_case" }
                         }
                         heap::VecPush(tokens.&mut,.{
                             kind.{ tag :symbol, text atom_name, int_val 0 },
                             span cur_span,
-                        }).Must()
+                        }).Must(@src Src!())
                     }
                     else => {
                         pos += 1
                         col += 1
-                        heap::VecPush(tokens.&mut, MakeSimpleToken(:colon, cur_span)).Must()
+                        heap::VecPush(tokens.&mut, MakeSimpleToken(:colon, cur_span)).Must(@src Src!())
                     }
                 }
             }
@@ -360,34 +360,34 @@ fun Lex (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, 
                             pos += 1
                             col += 1
                             if {
-                                pos >= source.len => return.(:error, "unterminated escape in string")
+                                pos >= source.len => return.{ error "unterminated escape in string" }
                             }
                             esc = source[pos]
                             pos += 1
                             col += 1
                             if {
-                                esc == 110 => text::PushByte(buf.&mut, 10).Must()
-                                esc == 114 => text::PushByte(buf.&mut, 13).Must()
-                                esc == 116 => text::PushByte(buf.&mut, 9).Must()
-                                esc == 92 => text::PushByte(buf.&mut, 92).Must()
-                                esc == 34 => text::PushByte(buf.&mut, 34).Must()
-                                esc == 48 => text::PushByte(buf.&mut, 0).Must()
+                                esc == 110 => text::PushByte(buf.&mut, 10).Must(@src Src!())
+                                esc == 114 => text::PushByte(buf.&mut, 13).Must(@src Src!())
+                                esc == 116 => text::PushByte(buf.&mut, 9).Must(@src Src!())
+                                esc == 92 => text::PushByte(buf.&mut, 92).Must(@src Src!())
+                                esc == 34 => text::PushByte(buf.&mut, 34).Must(@src Src!())
+                                esc == 48 => text::PushByte(buf.&mut, 0).Must(@src Src!())
                                 esc == 120 => {
                                     if {
-                                        (pos + 1) >= source.len => return.(:error, "invalid hex escape")
+                                        (pos + 1) >= source.len => return.{ error "invalid hex escape" }
                                     }
                                     h1 = ascii::HexVal(source[pos])
                                     h2 = ascii::HexVal(source[pos + 1])
                                     if {
-                                        (h1 < 0).Or(h2 < 0) => return.(:error, "invalid hex escape")
+                                        (h1 < 0).Or(h2 < 0) => return.{ error "invalid hex escape" }
                                     }
-                                    text::PushByte(buf.&mut, ((h1 * 16) + h2).Cast!()[u8]).Must()
+                                    text::PushByte(buf.&mut, ((h1 * 16) + h2).Cast!()[u8]).Must(@src Src!())
                                     pos += 2
                                     col += 2
                                 }
                                 esc == 117 => {
                                     if {
-                                        (pos >= source.len).Or(source[pos] != 123) => return.(:error, "invalid unicode escape")
+                                        (pos >= source.len).Or(source[pos] != 123) => return.{ error "invalid unicode escape" }
                                     }
                                     pos += 1
                                     col += 1
@@ -399,7 +399,7 @@ fun Lex (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, 
                                         }
                                         hv = ascii::HexVal(source[pos])
                                         if {
-                                            hv < 0 => return.(:error, "invalid unicode escape")
+                                            hv < 0 => return.{ error "invalid unicode escape" }
                                         }
                                         code = (code * 16) + Cast!(hv)[u64]
                                         digits += 1
@@ -407,52 +407,52 @@ fun Lex (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, 
                                         col += 1
                                     }
                                     if {
-                                        (pos >= source.len).Or(digits == 0) => return.(:error, "invalid unicode escape")
+                                        (pos >= source.len).Or(digits == 0) => return.{ error "invalid unicode escape" }
                                     }
                                     pos += 1
                                     col += 1
                                     if {
-                                        code <= 127 => text::PushByte(buf.&mut, Cast!(code)[u8]).Must()
+                                        code <= 127 => text::PushByte(buf.&mut, Cast!(code)[u8]).Must(@src Src!())
                                         code <= 2047 => {
-                                            text::PushByte(buf.&mut, (192 + (code / 64)).Cast!()[u8]).Must()
-                                            text::PushByte(buf.&mut, (128 + (code % 64)).Cast!()[u8]).Must()
+                                            text::PushByte(buf.&mut, (192 + (code / 64)).Cast!()[u8]).Must(@src Src!())
+                                            text::PushByte(buf.&mut, (128 + (code % 64)).Cast!()[u8]).Must(@src Src!())
                                         }
                                         code <= 65535 => {
-                                            text::PushByte(buf.&mut, (224 + (code / 4096)).Cast!()[u8]).Must()
-                                            text::PushByte(buf.&mut, (128 + ((code / 64) % 64)).Cast!()[u8]).Must()
-                                            text::PushByte(buf.&mut, (128 + (code % 64)).Cast!()[u8]).Must()
+                                            text::PushByte(buf.&mut, (224 + (code / 4096)).Cast!()[u8]).Must(@src Src!())
+                                            text::PushByte(buf.&mut, (128 + ((code / 64) % 64)).Cast!()[u8]).Must(@src Src!())
+                                            text::PushByte(buf.&mut, (128 + (code % 64)).Cast!()[u8]).Must(@src Src!())
                                         }
                                         else => {
-                                            text::PushByte(buf.&mut, (240 + (code / 262144)).Cast!()[u8]).Must()
-                                            text::PushByte(buf.&mut, (128 + ((code / 4096) % 64)).Cast!()[u8]).Must()
-                                            text::PushByte(buf.&mut, (128 + ((code / 64) % 64)).Cast!()[u8]).Must()
-                                            text::PushByte(buf.&mut, (128 + (code % 64)).Cast!()[u8]).Must()
+                                            text::PushByte(buf.&mut, (240 + (code / 262144)).Cast!()[u8]).Must(@src Src!())
+                                            text::PushByte(buf.&mut, (128 + ((code / 4096) % 64)).Cast!()[u8]).Must(@src Src!())
+                                            text::PushByte(buf.&mut, (128 + ((code / 64) % 64)).Cast!()[u8]).Must(@src Src!())
+                                            text::PushByte(buf.&mut, (128 + (code % 64)).Cast!()[u8]).Must(@src Src!())
                                         }
                                     }
                                 }
-                                else => return.(:error, "unknown escape sequence")
+                                else => return.{ error "unknown escape sequence" }
                             }
                         }
                         sb == 10 => {
-                            text::PushByte(buf.&mut, 10).Must()
+                            text::PushByte(buf.&mut, 10).Must(@src Src!())
                             pos += 1
                             line += 1
                             col = 1
                         }
                         else => {
-                            text::PushByte(buf.&mut, sb).Must()
+                            text::PushByte(buf.&mut, sb).Must(@src Src!())
                             pos += 1
                             col += 1
                         }
                     }
                 }
                 if {
-                    Not(closed) => return.(:error, "unterminated string literal")
+                    Not(closed) => return.{ error "unterminated string literal" }
                 }
                 heap::VecPush(tokens.&mut,.{
                     kind.{ tag :string, text text::MutAsString(buf), int_val 0 },
                     span cur_span,
-                }).Must()
+                }).Must(@src Src!())
             }
             b == 45 => {
                 next_b = ascii::ByteAt(source, pos + 1)
@@ -467,7 +467,7 @@ fun Lex (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, 
                     next_b == 61 => {
                         pos += 2
                         col += 2
-                        heap::VecPush(tokens.&mut, MakeSimpleToken(:minus_equal, cur_span)).Must()
+                        heap::VecPush(tokens.&mut, MakeSimpleToken(:minus_equal, cur_span)).Must(@src Src!())
                     }
                     ascii::IsDigit(next_b).And(can_unary) => {
                         pos += 1
@@ -484,12 +484,12 @@ fun Lex (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, 
                         heap::VecPush(tokens.&mut,.{
                             kind.{ tag :integer, text "", int_val acc },
                             span cur_span,
-                        }).Must()
+                        }).Must(@src Src!())
                     }
                     else => {
                         pos += 1
                         col += 1
-                        heap::VecPush(tokens.&mut, MakeSimpleToken(:minus, cur_span)).Must()
+                        heap::VecPush(tokens.&mut, MakeSimpleToken(:minus, cur_span)).Must(@src Src!())
                     }
                 }
             }
@@ -506,7 +506,7 @@ fun Lex (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, 
                 heap::VecPush(tokens.&mut,.{
                     kind.{ tag :integer, text "", int_val acc },
                     span cur_span,
-                }).Must()
+                }).Must(@src Src!())
             }
             ascii::IsAlpha(b) => {
                 start = pos
@@ -528,13 +528,13 @@ fun Lex (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, 
                 heap::VecPush(tokens.&mut,.{
                     kind.{ tag tag, text word, int_val 0 },
                     span cur_span,
-                }).Must()
+                }).Must(@src Src!())
             }
-            else => return.(:error, "unexpected character")
+            else => return.{ error "unexpected character" }
         }
     }
 
     eof_span =.{ file file_path, line line, col col }
-    heap::VecPush(tokens.&mut, MakeSimpleToken(:eof, eof_span)).Must()
+    heap::VecPush(tokens.&mut, MakeSimpleToken(:eof, eof_span)).Must(@src Src!())
     return tokens
 }
