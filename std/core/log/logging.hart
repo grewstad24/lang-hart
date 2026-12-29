@@ -4,18 +4,6 @@ pub {
     Log
 }
 
-fun StdLogger (@fs fs::Fs.&, @heap heap::Heap.&, data opaque.&, info TypeInfo.&) :none {
-    colors = fs::IsTerminal(fs::stdout)
-    mut body = match ToStringFromInfoWithFlags(data, info, :true, colors) using s {
-        Error[heap::HeapError] => return :none
-        else => s
-    }
-    defer heap::VecFree(body.&mut)
-    fs::WriteAll(fs::stdout, heap::VecAsSlice(body)).Discard()
-    fs::WriteAll(fs::stdout, "\n").Discard()
-    return :none
-}
-
 fun Log[T] (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, item T) :none {
     ti = TypeInfo!(item)
     ptr = item.&.Cast!()[opaque.&]

@@ -4,4 +4,4 @@ pub {
     default_logger
 }
 
-const default_logger StdLogger
+const default_logger logger::StdLogger

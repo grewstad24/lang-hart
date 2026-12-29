@@ -55,7 +55,7 @@ type UnsignedInteger u8 or u16 or u32 or u64 or usize
 
 type Bool :true or :false
 
-type ErrorWithReason[T] (:error, T)
+type ErrorWithReason[T] { error T }
 
 type Error[E] ErrorWithReason[E] or :error
 
@@ -138,18 +138,18 @@ type FunInfo {
 }
 
 type TypeInfo
-(:int, IntInfo)
-or (:symbol, SymbolInfo)
-or (:string, StringInfo)
-or (:bool, BoolInfo)
-or (:pointer, PointerInfo)
-or (:array, ArrayInfo)
-or (:struct, StructInfo)
-or (:tuple, TupleInfo)
-or (:union, UnionInfo)
-or (:opaque, OpaqueInfo)
-or (:never, NeverInfo)
-or (:fun, FunInfo)
+{ int IntInfo }
+or { symbol SymbolInfo }
+or { string StringInfo }
+or { bool BoolInfo }
+or { pointer PointerInfo }
+or { array ArrayInfo }
+or { struct StructInfo }
+or { tuple TupleInfo }
+or { union UnionInfo }
+or { opaque_val OpaqueInfo }
+or { never_val NeverInfo }
+or { fun_val FunInfo }
 
 type SourceLocation {
     line u64

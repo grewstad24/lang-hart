@@ -7,11 +7,7 @@ pub {
     SeekWhence
     File
     Fs
-    stdin
-    stdout
-    stderr
     default_buffer_size
-    default_fs
     Open
     Close
     Read
@@ -54,143 +50,26 @@ type File {
 }
 
 type Fs {
-    open fun (@heap heap::Heap.&, String, OpenMode) Result[File, FsError]
-    close fun (File) Result[:none, FsError]
-    read fun (File, u8.&mut, usize) Result[{ bytes_read usize }, FsError]
-    write fun (File, u8.&, usize) Result[{ bytes_written usize }, FsError]
-    seek fun (File, s64, SeekWhence) Result[{ position u64 }, FsError]
-    is_terminal fun (File) Bool
+    state opaque.&mut
+    open fun (@heap heap::Heap.&, opaque.&mut, String, OpenMode) Result[File, FsError]
+    close fun (opaque.&mut, File) Result[:none, FsError]
+    read fun (opaque.&mut, File, u8.&mut, usize) Result[{ bytes_read usize }, FsError]
+    write fun (opaque.&mut, File, u8.&, usize) Result[{ bytes_written usize }, FsError]
+    seek fun (opaque.&mut, File, s64, SeekWhence) Result[{ position u64 }, FsError]
+    is_terminal fun (opaque.&mut, File) Bool
 }
 
-const std_fs_impl_id Cast!(1936941392)[u32]
-const stdin.{ file_handle Cast!(0)[usize].Cast!()[opaque.&], impl_id std_fs_impl_id }
-const stdout.{ file_handle Cast!(1)[usize].Cast!()[opaque.&], impl_id std_fs_impl_id }
-const stderr.{ file_handle Cast!(2)[usize].Cast!()[opaque.&], impl_id std_fs_impl_id }
 const default_buffer_size Cast!(8192)[usize]
 
-fun ErrnoToError () Error[FsError] {
-    err = libc::ErrnoLocation().*
-    return if {
-        err == 1 =>.(:error, :permission_denied)
-        err == 2 =>.(:error, :not_found)
-        err == 4 =>.(:error, :interrupted)
-        err == 5 =>.(:error, :io_error)
-        err == 9 =>.(:error, :bad_fd)
-        err == 11 =>.(:error, :would_block)
-        err == 12 =>.(:error, :out_of_memory)
-        err == 13 =>.(:error, :access_denied)
-        err == 17 =>.(:error, :already_exists)
-        err == 20 =>.(:error, :not_a_directory)
-        err == 21 =>.(:error, :is_a_directory)
-        err == 22 =>.(:error, :invalid_argument)
-        err == 28 =>.(:error, :no_space)
-        err == 32 =>.(:error, :broken_pipe)
-        else =>.(:error, :unknown)
-    }
-}
+fun Open (@fs Fs.&, @heap heap::Heap.&, path String, mode OpenMode) Result[File, FsError] { @fs.*.open(@fs.*.state, path, mode) }
 
-fun StdOpen (@heap heap::Heap.&, path String, mode OpenMode) Result[File, FsError] {
-    flags = match mode {
-        :read => 0
-        :write => 577
-        :append => 1089
-        :read_write => 2
-    }
-    perm = match mode {
-        :read => 0
-        else => 420
-    }
-    c_path = match NulTerminate(path) using res {
-        Error[heap::HeapError] => return.(:error, :out_of_memory)
-        else => res
-    }
-    defer heap::Dealloc(c_path).Discard()
-    fd = libc::Open(c_path.ptr, flags, perm)
-    return if {
-        fd < 0 => ErrnoToError()
-        else =>.{ file_handle Cast!(fd)[usize].Cast!()[opaque.&], impl_id std_fs_impl_id }
-    }
-}
+fun Close (@fs Fs.&, file File) Result[:none, FsError] { @fs.*.close(@fs.*.state, file) }
 
-fun StdClose (file File) Result[:none, FsError] {
-    if {
-        file.impl_id != std_fs_impl_id => return.(:error, :invalid_argument)
-    }
-    fd = file.file_handle.Cast!()[usize].Cast!()[s32]
-    ret = libc::Close(fd)
-    return if {
-        ret == 0 => :none
-        else => ErrnoToError()
-    }
-}
+fun Read (@fs Fs.&, file File, buf u8.&mut, count usize) Result[{ bytes_read usize }, FsError] { @fs.*.read(@fs.*.state, file, buf, count) }
 
-fun StdRead (file File, buf u8.&mut, count usize) Result[{ bytes_read usize }, FsError] {
-    if {
-        file.impl_id != std_fs_impl_id => return.(:error, :invalid_argument)
-    }
-    fd = file.file_handle.Cast!()[usize].Cast!()[s32]
-    n = libc::Read(fd, buf, count)
-    return if {
-        n < 0 => ErrnoToError()
-        else =>.{ bytes_read Cast!(n)[usize] }
-    }
-}
+fun Write (@fs Fs.&, file File, buf u8.&, count usize) Result[{ bytes_written usize }, FsError] { @fs.*.write(@fs.*.state, file, buf, count) }
 
-fun StdWrite (file File, buf u8.&, count usize) Result[{ bytes_written usize }, FsError] {
-    if {
-        file.impl_id != std_fs_impl_id => return.(:error, :invalid_argument)
-    }
-    fd = file.file_handle.Cast!()[usize].Cast!()[s32]
-    n = libc::Write(fd, buf, count)
-    return if {
-        n < 0 => ErrnoToError()
-        else =>.{ bytes_written Cast!(n)[usize] }
-    }
-}
-
-fun StdSeek (file File, offset s64, whence SeekWhence) Result[{ position u64 }, FsError] {
-    if {
-        file.impl_id != std_fs_impl_id => return.(:error, :invalid_argument)
-    }
-    w = match whence {
-        :start => 0
-        :current => 1
-        :end => 2
-    }
-    fd = file.file_handle.Cast!()[usize].Cast!()[s32]
-    pos = libc::Lseek(fd, offset, w)
-    return if {
-        pos < 0 => ErrnoToError()
-        else =>.{ position Cast!(pos)[u64] }
-    }
-}
-
-fun StdIsTerminal (file File) Bool {
-    if {
-        file.impl_id != std_fs_impl_id => return :false
-    }
-    fd = file.file_handle.Cast!()[usize].Cast!()[s32]
-    return libc::Isatty(fd) != 0
-}
-
-const default_fs.{
-    open StdOpen
-    close StdClose
-    read StdRead
-    write StdWrite
-    seek StdSeek
-    is_terminal StdIsTerminal
-}
-
-fun Open (@fs Fs.&, @heap heap::Heap.&, path String, mode OpenMode) Result[File, FsError] { @fs.*.open(path, mode) }
-
-fun Close (@fs Fs.&, file File) Result[:none, FsError] { @fs.*.close(file) }
-
-fun Read (@fs Fs.&, file File, buf u8.&mut, count usize) Result[{ bytes_read usize }, FsError] { @fs.*.read(file, buf, count) }
-
-fun Write (@fs Fs.&, file File, buf u8.&, count usize) Result[{ bytes_written usize }, FsError] { @fs.*.write(file, buf, count) }
-
-fun Seek (@fs Fs.&, file File, offset s64, whence SeekWhence) Result[{ position u64 }, FsError] { @fs.*.seek(file, offset, whence) }
+fun Seek (@fs Fs.&, file File, offset s64, whence SeekWhence) Result[{ position u64 }, FsError] { @fs.*.seek(@fs.*.state, file, offset, whence) }
 
 fun WriteAll (@fs Fs.&, file File, data String) Result[:none, FsError] {
     mut remaining = data.len
@@ -201,7 +80,7 @@ fun WriteAll (@fs Fs.&, file File, data String) Result[:none, FsError] {
             else => res.bytes_written
         }
         if {
-            written == 0 => return.(:error, :io_error)
+            written == 0 => return.{ error :io_error }
         }
         curr_ptr = (Cast!(curr_ptr)[usize] + written).Cast!()[u8.&]
         remaining -= written
@@ -221,7 +100,7 @@ fun ReadAll (@fs Fs.&, @heap heap::Heap.&, file File) Result[heap::Vec[u8], FsEr
     u_size = Cast!(size)[usize]
     buf_layout =.{ size u_size, align Cast!(1)[usize] }
     buf = match heap::Alloc(buf_layout) using res {
-        Error[heap::HeapError] => return.(:error, :out_of_memory)
+        Error[heap::HeapError] => return.{ error :out_of_memory }
         else => res
     }
     mut total_read = Cast!(0)[usize]
@@ -289,7 +168,7 @@ fun AppendToFile (@fs Fs.&, @heap heap::Heap.&, path String, data String) Result
 fun CopyStream (@fs Fs.&, @heap heap::Heap.&, src File, dst File, chunk_size usize) Result[:none, FsError] {
     buf_layout =.{ size chunk_size, align Cast!(1)[usize] }
     buf = match heap::Alloc(buf_layout) using res {
-        Error[heap::HeapError] => return.(:error, :out_of_memory)
+        Error[heap::HeapError] => return.{ error :out_of_memory }
         else => res
     }
     defer heap::Dealloc(buf).Discard()
@@ -312,7 +191,7 @@ fun CopyStream (@fs Fs.&, @heap heap::Heap.&, src File, dst File, chunk_size usi
 fun StreamFile (@fs Fs.&, @heap heap::Heap.&, file File, chunk_size usize, callback fun (String) :none) Result[:none, FsError] {
     buf_layout =.{ size chunk_size, align Cast!(1)[usize] }
     buf = match heap::Alloc(buf_layout) using res {
-        Error[heap::HeapError] => return.(:error, :out_of_memory)
+        Error[heap::HeapError] => return.{ error :out_of_memory }
         else => res
     }
     defer heap::Dealloc(buf).Discard()
@@ -328,4 +207,4 @@ fun StreamFile (@fs Fs.&, @heap heap::Heap.&, file File, chunk_size usize, callb
     }
 }
 
-fun IsTerminal (@fs Fs.&, file File) Bool { @fs.*.is_terminal(file) }
+fun IsTerminal (@fs Fs.&, file File) Bool { @fs.*.is_terminal(@fs.*.state, file) }

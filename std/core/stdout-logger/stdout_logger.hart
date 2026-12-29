@@ -1,0 +1,20 @@
+mod core::logger
+use core::*
+
+pub {
+    StdLogger
+}
+
+fun StdLogger (@fs fs::Fs.&, @heap heap::Heap.&, data opaque.&, info TypeInfo.&) :none {
+    @oneline = Cast!(:true)[Bool]
+    @colors = fs::IsTerminal(fs::stdout)
+    mut buf = text::EmptyMutDynamicString()
+    defer text::MutFree(buf.&mut)
+    match ToStringWithInfo(buf.&mut, data, info, 0) using err {
+        Error[heap::HeapError] => return :none
+        else => :none
+    }
+    fs::WriteAll(fs::stdout, text::MutAsString(buf)).Discard()
+    fs::WriteAll(fs::stdout, "\n").Discard()
+    return :none
+}

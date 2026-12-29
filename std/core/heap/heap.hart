@@ -8,7 +8,6 @@ pub {
     Vec
     MutVec
     Heap
-    default_heap
     Alloc
     Dealloc
     Realloc
@@ -29,8 +28,6 @@ pub {
     MutVecFree
 }
 
-const std_heap_impl_id Cast!(1751474544)[u32]
-
 type HeapError :oom or :invalid_heap
 
 type HeapPtr[T] {
@@ -41,47 +38,6 @@ type HeapPtr[T] {
 type MutHeapPtr[T] {
     ptr T.&mut
     impl_id u32
-}
-
-fun StdAlloc (layout Layout) Result[MutHeapPtr[opaque], HeapError] {
-    align = if {
-        layout.align == 0 => Cast!(1)[usize]
-        else => layout.align
-    }
-    req_size = if {
-        layout.size == 0 => align
-        else => layout.size
-    }
-    rem = req_size % align
-    aligned_size = if {
-        rem == 0 => req_size
-        else => req_size + (align - rem)
-    }
-    raw = libc::AlignedAlloc(align, aligned_size)
-    return if {
-        Cast!(raw)[usize] == 0 =>.(:error, :oom)
-        else =>.{ ptr raw, impl_id std_heap_impl_id }
-    }
-}
-
-fun StdRealloc (ptr MutHeapPtr[opaque], layout Layout) Result[MutHeapPtr[opaque], HeapError] {
-    if {
-        ptr.impl_id != std_heap_impl_id => return.(:error, :invalid_heap)
-    }
-    raw_ptr = ptr.ptr.Cast!()[opaque.&]
-    raw = libc::Realloc(raw_ptr, layout.size)
-    return if {
-        Cast!(raw)[usize] == 0 =>.(:error, :oom)
-        else =>.{ ptr raw, impl_id std_heap_impl_id }
-    }
-}
-
-fun StdDealloc (ptr HeapPtr[opaque]) Result[:none, HeapError] {
-    if {
-        ptr.impl_id != std_heap_impl_id => return.(:error, :invalid_heap)
-    }
-    libc::Free(ptr.ptr)
-    return :none
 }
 
 type Vec[T] {
@@ -97,30 +53,25 @@ type MutVec[T] {
 }
 
 type Heap {
-    alloc fun (Layout) Result[MutHeapPtr[opaque], HeapError]
-    realloc fun (MutHeapPtr[opaque], Layout) Result[MutHeapPtr[opaque], HeapError]
-    dealloc fun (HeapPtr[opaque]) Result[:none, HeapError]
+    state opaque.&mut
+    alloc fun (opaque.&mut, Layout) Result[MutHeapPtr[opaque], HeapError]
+    realloc fun (opaque.&mut, MutHeapPtr[opaque], Layout) Result[MutHeapPtr[opaque], HeapError]
+    dealloc fun (opaque.&mut, HeapPtr[opaque]) Result[:none, HeapError]
 }
 
-const default_heap.{
-    alloc StdAlloc
-    realloc StdRealloc
-    dealloc StdDealloc
-}
-
-fun Alloc (@heap Heap.&, layout Layout) Result[MutHeapPtr[opaque], HeapError] { @heap.*.alloc(layout) }
+fun Alloc (@heap Heap.&, layout Layout) Result[MutHeapPtr[opaque], HeapError] { @heap.*.alloc(@heap.*.state, layout) }
 
 fun Dealloc (@heap Heap.&, ptr HeapPtr[opaque]) Result[:none, HeapError] {
-    return @heap.*.dealloc(ptr)
+    return @heap.*.dealloc(@heap.*.state, ptr)
 }
 
 fun Realloc (@heap Heap.&, ptr MutHeapPtr[opaque], layout Layout) Result[MutHeapPtr[opaque], HeapError] {
-    return @heap.*.realloc(ptr, layout)
+    return @heap.*.realloc(@heap.*.state, ptr, layout)
 }
 
 fun New[T] (@heap Heap.&, val T) Result[MutHeapPtr[T], HeapError] {
     layout = LayoutOf!()[T]
-    match @heap.*.alloc(layout) using raw {
+    match @heap.*.alloc(@heap.*.state, layout) using raw {
         Error[HeapError] => return raw
         else => {
             typed = raw.ptr.Cast!()[T.&mut]
@@ -161,11 +112,11 @@ fun VecReserve[T] (@heap Heap.&, vec MutVec[T].&mut, min_cap usize) Result[:none
     bytes = new_cap * elem_layout.size
     alloc_layout =.{ size bytes, align elem_layout.align }
     raw = match vec.*.data using d {
-        :none => match @heap.*.alloc(alloc_layout) using r {
+        :none => match @heap.*.alloc(@heap.*.state, alloc_layout) using r {
             Error[HeapError] => return r
             else => r
         }
-        else => match @heap.*.realloc(d, alloc_layout) using r {
+        else => match @heap.*.realloc(@heap.*.state, d, alloc_layout) using r {
             Error[HeapError] => return r
             else => r
         }
@@ -181,7 +132,7 @@ fun VecPush[T] (@heap Heap.&, vec MutVec[T].&mut, item T) Result[:none, HeapErro
         else => :none
     }
     match vec.*.data using d {
-        :none => return.(:error, :invalid_heap)
+        :none => return.{ error :invalid_heap }
         else => {
             slot = d.ptr.PtrAdd(vec.*.len, LayoutOf!(item).size).Cast!()[usize].Cast!()[T.&mut]
             slot.* = item
@@ -200,7 +151,7 @@ fun VecPushSlice[T] (@heap Heap.&, vec MutVec[T].&mut, items Slice[T]) Result[:n
         else => :none
     }
     match vec.*.data using d {
-        :none => return.(:error, :invalid_heap)
+        :none => return.{ error :invalid_heap }
         else => {
             elem_sz = LayoutOf!()[T].size
             repeat items.len using i {
@@ -231,11 +182,11 @@ fun VecGet[T] (vec Vec[T], index usize) Option[T] {
     if {
         index >= vec.len => return :none
     }
-    return match vec.data using d {
-        :none => :none
+    match vec.data using d {
+        :none => return :none
         else => {
             slot = d.ptr.PtrAdd(index, LayoutOf!()[T].size).Cast!()[T.&]
-            yield slot.*
+            return slot.*
         }
     }
 }
@@ -271,7 +222,7 @@ fun VecClear[T] (vec MutVec[T].&mut) :none {
 fun VecFree[T] (@heap Heap.&, vec Vec[T].&mut) :none {
     match vec.*.data using d {
         :none => :none
-        else => @heap.*.dealloc(d).Discard()
+        else => @heap.*.dealloc(@heap.*.state, d).Discard()
     }
     vec.*.data = :none
     vec.*.len = 0
@@ -281,7 +232,7 @@ fun VecFree[T] (@heap Heap.&, vec Vec[T].&mut) :none {
 fun MutVecFree[T] (@heap Heap.&, vec MutVec[T].&mut) :none {
     match vec.*.data using d {
         :none => :none
-        else => @heap.*.dealloc(d).Discard()
+        else => @heap.*.dealloc(@heap.*.state, d).Discard()
     }
     vec.*.data = :none
     vec.*.len = 0

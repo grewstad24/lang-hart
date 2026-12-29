@@ -1,0 +1,60 @@
+mod core::heap
+use core::*
+
+pub {
+    default_heap
+}
+
+const libc_os_heap_impl_id Cast!(1751474544)[u32]
+
+fun LibcAlignedAlloc (align usize, size usize) opaque.&mut from "aligned_alloc"
+fun LibcFree (ptr opaque.&) :none from "free"
+fun LibcRealloc (ptr opaque.&, new_size usize) opaque.&mut from "realloc"
+
+fun LibcOsAlloc (state opaque.&mut, layout Layout) Result[MutHeapPtr[opaque], HeapError] {
+    align = if {
+        layout.align == 0 => Cast!(1)[usize]
+        else => layout.align
+    }
+    req_size = if {
+        layout.size == 0 => align
+        else => layout.size
+    }
+    rem = req_size % align
+    aligned_size = if {
+        rem == 0 => req_size
+        else => req_size + (align - rem)
+    }
+    raw = LibcAlignedAlloc(align, aligned_size)
+    return if {
+        Cast!(raw)[usize] == 0 =>.{ error :oom }
+        else =>.{ ptr raw, impl_id libc_os_heap_impl_id }
+    }
+}
+
+fun LibcOsRealloc (state opaque.&mut, ptr MutHeapPtr[opaque], layout Layout) Result[MutHeapPtr[opaque], HeapError] {
+    if {
+        ptr.impl_id != libc_os_heap_impl_id => return.{ error :invalid_heap }
+    }
+    raw_ptr = ptr.ptr.Cast!()[opaque.&]
+    raw = LibcRealloc(raw_ptr, layout.size)
+    return if {
+        Cast!(raw)[usize] == 0 =>.{ error :oom }
+        else =>.{ ptr raw, impl_id libc_os_heap_impl_id }
+    }
+}
+
+fun LibcOsDealloc (state opaque.&mut, ptr HeapPtr[opaque]) Result[:none, HeapError] {
+    if {
+        ptr.impl_id != libc_os_heap_impl_id => return.{ error :invalid_heap }
+    }
+    LibcFree(ptr.ptr)
+    return :none
+}
+
+const default_heap.{
+    state Cast!(0)[usize].Cast!()[opaque.&mut]
+    alloc LibcOsAlloc
+    realloc LibcOsRealloc
+    dealloc LibcOsDealloc
+}

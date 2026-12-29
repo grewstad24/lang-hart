@@ -65,18 +65,18 @@ fun BufPushUsize (@heap heap::Heap.&, buf MutDynamicString.&mut, n usize) Result
 
 fun TypeInfoSize (info TypeInfo.&) usize {
     return match info.* using ti {
-        (:int, IntInfo) => ti.1.layout.size
-        (:symbol, SymbolInfo) => ti.1.layout.size
-        (:string, StringInfo) => ti.1.layout.size
-        (:bool, BoolInfo) => ti.1.layout.size
-        (:pointer, PointerInfo) => ti.1.layout.size
-        (:array, ArrayInfo) => ti.1.layout.size
-        (:struct, StructInfo) => ti.1.layout.size
-        (:tuple, TupleInfo) => ti.1.layout.size
-        (:union, UnionInfo) => ti.1.layout.size
-        (:opaque, OpaqueInfo) => ti.1.layout.size
-        (:never, NeverInfo) => ti.1.layout.size
-        (:fun, FunInfo) => ti.1.layout.size
+        { int IntInfo } => ti.int.layout.size
+        { symbol SymbolInfo } => ti.symbol.layout.size
+        { string StringInfo } => ti.string.layout.size
+        { bool BoolInfo } => ti.bool.layout.size
+        { pointer PointerInfo } => ti.pointer.layout.size
+        { array ArrayInfo } => ti.array.layout.size
+        { struct StructInfo } => ti.struct.layout.size
+        { tuple TupleInfo } => ti.tuple.layout.size
+        { union UnionInfo } => ti.union.layout.size
+        { opaque_val OpaqueInfo } => ti.opaque_val.layout.size
+        { never_val NeverInfo } => ti.never_val.layout.size
+        { fun_val FunInfo } => ti.fun_val.layout.size
     }
 }
 
@@ -89,8 +89,8 @@ fun BufPushIndent (@heap heap::Heap.&, buf MutDynamicString.&mut, indent usize) 
 
 fun BufPushTypeName (@heap heap::Heap.&, @colors Bool, buf MutDynamicString.&mut, info TypeInfo.&) Result[:none, heap::HeapError] {
     return match info.* using ti {
-        (:int, IntInfo) => {
-            ii = ti.1
+        { int IntInfo } => {
+            ii = ti.int
             name = if {
                 ii.is_signed == :true => if {
                     ii.layout.size == 1 => "s8"
@@ -107,29 +107,29 @@ fun BufPushTypeName (@heap heap::Heap.&, @colors Bool, buf MutDynamicString.&mut
             }
             return BufPushColor(buf, pretty_sym, name)
         }
-        (:bool, BoolInfo) => BufPushColor(buf, pretty_sym, "Bool")
-        (:string, StringInfo) => BufPushColor(buf, pretty_sym, "String")
-        (:symbol, SymbolInfo) => {
+        { bool BoolInfo } => BufPushColor(buf, pretty_sym, "Bool")
+        { string StringInfo } => BufPushColor(buf, pretty_sym, "String")
+        { symbol SymbolInfo } => {
             match BufPushStr(buf, ":") using err { Error[heap::HeapError] => return err else => :none }
-            return BufPushColor(buf, pretty_sym, ti.1.name)
+            return BufPushColor(buf, pretty_sym, ti.symbol.name)
         }
-        (:pointer, PointerInfo) => {
-            pi = ti.1
+        { pointer PointerInfo } => {
+            pi = ti.pointer
             match BufPushTypeName(buf, pi.element) using err { Error[heap::HeapError] => return err else => :none }
             suffix = if { pi.is_mut == :true => ".&mut" else => ".&" }
             return BufPushStr(buf, suffix)
         }
-        (:array, ArrayInfo) => {
-            ai = ti.1
+        { array ArrayInfo } => {
+            ai = ti.array
             match BufPushStr(buf, "[") using err { Error[heap::HeapError] => return err else => :none }
             match BufPushUsize(buf, ai.len) using err { Error[heap::HeapError] => return err else => :none }
             match BufPushStr(buf, "]") using err { Error[heap::HeapError] => return err else => :none }
             return BufPushTypeName(buf, ai.element)
         }
-        (:struct, StructInfo) => BufPushColor(buf, pretty_sym, ti.1.name)
-        (:tuple, TupleInfo) => {
-            tpi = ti.1
-            match BufPushStr(buf, "(") using err { Error[heap::HeapError] => return err else => :none }
+        { struct StructInfo } => BufPushColor(buf, pretty_sym, ti.struct.name)
+        { tuple TupleInfo } => {
+            tpi = ti.tuple
+            match BufPushStr(buf, "[") using err { Error[heap::HeapError] => return err else => :none }
             repeat tpi.fields.len using i {
                 if {
                     i > 0 => match BufPushStr(buf, ", ") using err { Error[heap::HeapError] => return err else => :none }
@@ -137,15 +137,12 @@ fun BufPushTypeName (@heap heap::Heap.&, @colors Bool, buf MutDynamicString.&mut
                 field = tpi.fields[i]
                 match BufPushTypeName(buf, field.info) using err { Error[heap::HeapError] => return err else => :none }
             }
-            if {
-                tpi.fields.len == 1 => match BufPushStr(buf, ",") using err { Error[heap::HeapError] => return err else => :none }
-            }
-            return BufPushStr(buf, ")")
+            return BufPushStr(buf, "]")
         }
-        (:union, UnionInfo) => BufPushColor(buf, pretty_sym, ti.1.name)
-        (:opaque, OpaqueInfo) => BufPushColor(buf, pretty_dim, "opaque")
-        (:never, NeverInfo) => BufPushColor(buf, pretty_dim, "never")
-        (:fun, FunInfo) => BufPushFunSig(buf, ti.1)
+        { union UnionInfo } => BufPushColor(buf, pretty_sym, ti.union.name)
+        { opaque_val OpaqueInfo } => BufPushColor(buf, pretty_dim, "opaque")
+        { never_val NeverInfo } => BufPushColor(buf, pretty_dim, "never")
+        { fun_val FunInfo } => BufPushFunSig(buf, ti.fun_val)
     }
 }
 
@@ -184,8 +181,8 @@ fun BufPushFunSig (@heap heap::Heap.&, @colors Bool, buf MutDynamicString.&mut, 
 
 fun ToStringWithInfo (@heap heap::Heap.&, @oneline Bool, @colors Bool, buf MutDynamicString.&mut, data opaque.&, info TypeInfo.&, indent usize) Result[:none, heap::HeapError] {
     return match info.* using ti {
-        (:int, IntInfo) => {
-            ii = ti.1
+        { int IntInfo } => {
+            ii = ti.int
             match BufPushColorOpen(buf, pretty_num) using err { Error[heap::HeapError] => return err else => :none }
             res = if {
                 ii.is_signed == :true => if {
@@ -204,32 +201,32 @@ fun ToStringWithInfo (@heap heap::Heap.&, @oneline Bool, @colors Bool, buf MutDy
             match res using err { Error[heap::HeapError] => return err else => :none }
             return BufPushColorReset(buf)
         }
-        (:bool, BoolInfo) => match PrettyRead(data)[Bool] {
+        { bool BoolInfo } => match PrettyRead(data)[Bool] {
             :true => BufPushColor(buf, pretty_sym, ":true")
             :false => BufPushColor(buf, pretty_sym, ":false")
         }
-        (:string, StringInfo) => {
+        { string StringInfo } => {
             match BufPushColorOpen(buf, pretty_str) using err { Error[heap::HeapError] => return err else => :none }
             match BufPushStr(buf, "\"") using err { Error[heap::HeapError] => return err else => :none }
             match BufPushStr(buf, PrettyRead(data)[String]) using err { Error[heap::HeapError] => return err else => :none }
             match BufPushStr(buf, "\"") using err { Error[heap::HeapError] => return err else => :none }
             return BufPushColorReset(buf)
         }
-        (:symbol, SymbolInfo) => {
-            si = ti.1
+        { symbol SymbolInfo } => {
+            si = ti.symbol
             match BufPushColorOpen(buf, pretty_sym) using err { Error[heap::HeapError] => return err else => :none }
             match BufPushStr(buf, ":") using err { Error[heap::HeapError] => return err else => :none }
             match BufPushStr(buf, si.name) using err { Error[heap::HeapError] => return err else => :none }
             return BufPushColorReset(buf)
         }
-        (:pointer, PointerInfo) => {
+        { pointer PointerInfo } => {
             match BufPushColorOpen(buf, pretty_dim) using err { Error[heap::HeapError] => return err else => :none }
             match BufPushUsize(buf, PrettyRead(data)[opaque.&].Cast!()[usize]) using err { Error[heap::HeapError] => return err else => :none }
             match BufPushStr(buf, ".&") using err { Error[heap::HeapError] => return err else => :none }
             return BufPushColorReset(buf)
         }
-        (:array, ArrayInfo) => {
-            ai = ti.1
+        { array ArrayInfo } => {
+            ai = ti.array
             if {
                 ai.len == 0 => return BufPushStr(buf, "[]")
             }
@@ -259,8 +256,8 @@ fun ToStringWithInfo (@heap heap::Heap.&, @oneline Bool, @colors Bool, buf MutDy
             }
             return BufPushStr(buf, "]")
         }
-        (:struct, StructInfo) => {
-            si = ti.1
+        { struct StructInfo } => {
+            si = ti.struct
             if {
                 si.fields.len == 0 => return BufPushStr(buf, ".{}")
             }
@@ -292,12 +289,12 @@ fun ToStringWithInfo (@heap heap::Heap.&, @oneline Bool, @colors Bool, buf MutDy
             }
             return BufPushStr(buf, "}")
         }
-        (:tuple, TupleInfo) => {
-            tpi = ti.1
+        { tuple TupleInfo } => {
+            tpi = ti.tuple
             if {
-                tpi.fields.len == 0 => return BufPushStr(buf, ".()")
+                tpi.fields.len == 0 => return BufPushStr(buf, ".[]")
             }
-            open_str = if { @oneline == :true => ".(" else => ".(\n" }
+            open_str = if { @oneline == :true => ".[" else => ".[\n" }
             match BufPushStr(buf, open_str) using err { Error[heap::HeapError] => return err else => :none }
             next_indent = indent + 1
             repeat tpi.fields.len using i {
@@ -320,23 +317,27 @@ fun ToStringWithInfo (@heap heap::Heap.&, @oneline Bool, @colors Bool, buf MutDy
                     match BufPushIndent(buf, indent) using err { Error[heap::HeapError] => return err else => :none }
                 }
             }
-            return BufPushStr(buf, ")")
+            return BufPushStr(buf, "]")
         }
-        (:union, UnionInfo) => {
-            ui = ti.1
+        { union UnionInfo } => {
+            ui = ti.union
             tag = Cast!(data)[u8.&].*.Cast!()[usize]
             return if {
                 tag < ui.variants.len => {
                     var_info = ui.variants[tag]
-                    payload_ptr = PtrAddBytes(data, 8)
+                    payload_off = if {
+                        ui.layout.align >= 8 => Cast!(8)[usize]
+                        else => Cast!(4)[usize]
+                    }
+                    payload_ptr = PtrAddBytes(data, payload_off)
                     return ToStringWithInfo(buf, payload_ptr, var_info, indent)
                 }
                 else => BufPushColor(buf, pretty_dim, ui.name)
             }
         }
-        (:opaque, OpaqueInfo) => BufPushColor(buf, pretty_dim, "opaque")
-        (:never, NeverInfo) => BufPushColor(buf, pretty_dim, "never")
-        (:fun, FunInfo) => BufPushFunSig(buf, ti.1)
+        { opaque_val OpaqueInfo } => BufPushColor(buf, pretty_dim, "opaque")
+        { never_val NeverInfo } => BufPushColor(buf, pretty_dim, "never")
+        { fun_val FunInfo } => BufPushFunSig(buf, ti.fun_val)
     }
 }
 
@@ -344,6 +345,7 @@ pub {
     ToString
     ToStringFromInfo
     ToStringFromInfoWithFlags
+    ToStringWithInfo
 }
 
 fun ToStringFromInfoWithFlags (@heap heap::Heap.&, data opaque.&, info TypeInfo.&, oneline Bool, colors Bool) Result[DynamicString, heap::HeapError] {

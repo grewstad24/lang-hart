@@ -393,14 +393,16 @@ fun Trim (s String) String {
 }
 
 fun StripPrefix (s String, prefix String) Option[String] {
-    return if {
-        StartsWith(s, prefix) => Drop(s, prefix.len)
+    if {
+        StartsWith(s, prefix) => return Drop(s, prefix.len)
+        else => return :none
     }
 }
 
 fun StripSuffix (s String, suffix String) Option[String] {
-    return if {
-        EndsWith(s, suffix) => Take(s, s.len - suffix.len)
+    if {
+        EndsWith(s, suffix) => return Take(s, s.len - suffix.len)
+        else => return :none
     }
 }
 
@@ -746,16 +748,27 @@ fun ParseS64 (s String) Option[s64] {
         :none => return :none
         else => v
     }
-    min_abs = Cast!(9223372036854775807)[u64] + 1
-    return if {
-        is_neg => if {
-            parsed > min_abs => :none
-            parsed == min_abs => -9223372036854775808
-            else => 0 - Cast!(parsed)[s64]
+    max_pos = Cast!(9223372036854775807)[u64]
+    if {
+        is_neg => {
+            if {
+                parsed <= max_pos => {
+                    val = Cast!(parsed)[s64]
+                    neg = Cast!(0)[s64] - val
+                    return neg
+                }
+                parsed == (max_pos + 1) => return -9223372036854775808
+                else => return :none
+            }
         }
-        else => if {
-            parsed > 9223372036854775807 => :none
-            else => Cast!(parsed)[s64]
+        else => {
+            if {
+                parsed > max_pos => return :none
+                else => {
+                    val = Cast!(parsed)[s64]
+                    return val
+                }
+            }
         }
     }
 }

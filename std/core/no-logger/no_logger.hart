@@ -1,0 +1,11 @@
+mod core::logger
+use core::*
+
+pub {
+    NoLogger
+}
+
+fun NoLogger (@fs fs::Fs.&, @heap heap::Heap.&, data opaque.&, info TypeInfo.&) :none {
+    return :none
+}
+

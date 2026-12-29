@@ -1,0 +1,146 @@
+mod core::logger
+use core::*
+
+pub {
+    JsonLogger
+}
+
+fun JsonPushEscaped (@heap heap::Heap.&, buf MutDynamicString.&mut, s String) Result[:none, heap::HeapError] {
+    match text::Push(buf, "\"") using err { Error[heap::HeapError] => return err else => :none }
+    repeat s.len using i {
+        ch = s[i]
+        res = if {
+            ch == 34 => text::Push(buf, "\\\"")
+            ch == 92 => text::Push(buf, "\\\\")
+            ch == 10 => text::Push(buf, "\\n")
+            ch == 13 => text::Push(buf, "\\r")
+            ch == 9 => text::Push(buf, "\\t")
+            else => text::PushByte(buf, ch)
+        }
+        match res using err { Error[heap::HeapError] => return err else => :none }
+    }
+    return text::Push(buf, "\"")
+}
+
+fun JsonTypeSize (info TypeInfo.&) usize {
+    return match info.* using ti {
+        { int IntInfo } => ti.int.layout.size
+        { symbol SymbolInfo } => ti.symbol.layout.size
+        { string StringInfo } => ti.string.layout.size
+        { bool BoolInfo } => ti.bool.layout.size
+        { pointer PointerInfo } => ti.pointer.layout.size
+        { array ArrayInfo } => ti.array.layout.size
+        { struct StructInfo } => ti.struct.layout.size
+        { tuple TupleInfo } => ti.tuple.layout.size
+        { union UnionInfo } => ti.union.layout.size
+        { opaque_val OpaqueInfo } => ti.opaque_val.layout.size
+        { never_val NeverInfo } => ti.never_val.layout.size
+        { fun_val FunInfo } => ti.fun_val.layout.size
+    }
+}
+
+fun JsonWriteInfo (@heap heap::Heap.&, buf MutDynamicString.&mut, data opaque.&, info TypeInfo.&) Result[:none, heap::HeapError] {
+    return match info.* using ti {
+        { int IntInfo } => {
+            ii = ti.int
+            return if {
+                ii.is_signed == :true => if {
+                    ii.layout.size == 1 => text::PushS64(buf, Cast!(data)[s8.&].*)
+                    ii.layout.size == 2 => text::PushS64(buf, Cast!(data)[s16.&].*)
+                    ii.layout.size == 4 => text::PushS64(buf, Cast!(data)[s32.&].*)
+                    else => text::PushS64(buf, Cast!(data)[s64.&].*)
+                }
+                else => if {
+                    ii.layout.size == 1 => text::PushU64(buf, Cast!(data)[u8.&].*)
+                    ii.layout.size == 2 => text::PushU64(buf, Cast!(data)[u16.&].*)
+                    ii.layout.size == 4 => text::PushU64(buf, Cast!(data)[u32.&].*)
+                    else => text::PushU64(buf, Cast!(data)[u64.&].*)
+                }
+            }
+        }
+        { bool BoolInfo } => match Cast!(data)[Bool.&].* {
+            :true => text::Push(buf, "true")
+            :false => text::Push(buf, "false")
+        }
+        { string StringInfo } => JsonPushEscaped(buf, Cast!(data)[String.&].*)
+        { symbol SymbolInfo } => JsonPushEscaped(buf, ti.symbol.name)
+        { pointer PointerInfo } => {
+            match text::Push(buf, "\"") using err { Error[heap::HeapError] => return err else => :none }
+            match text::PushU64(buf, Cast!(data)[opaque.&.&].*.Cast!()[usize].Cast!()[u64]) using err { Error[heap::HeapError] => return err else => :none }
+            return text::Push(buf, "\"")
+        }
+        { array ArrayInfo } => {
+            ai = ti.array
+            match text::Push(buf, "[") using err { Error[heap::HeapError] => return err else => :none }
+            elem_size = JsonTypeSize(ai.element)
+            repeat ai.len using i {
+                if {
+                    i > 0 => match text::Push(buf, ",") using err { Error[heap::HeapError] => return err else => :none }
+                }
+                elem_ptr = PtrAdd(data, i, elem_size)
+                match JsonWriteInfo(buf, elem_ptr, ai.element) using err { Error[heap::HeapError] => return err else => :none }
+            }
+            return text::Push(buf, "]")
+        }
+        { struct StructInfo } => {
+            si = ti.struct
+            match text::Push(buf, "{") using err { Error[heap::HeapError] => return err else => :none }
+            repeat si.fields.len using i {
+                if {
+                    i > 0 => match text::Push(buf, ",") using err { Error[heap::HeapError] => return err else => :none }
+                }
+                field = si.fields[i]
+                match JsonPushEscaped(buf, field.name) using err { Error[heap::HeapError] => return err else => :none }
+                match text::Push(buf, ":") using err { Error[heap::HeapError] => return err else => :none }
+                val_ptr = PtrAddBytes(data, field.offset)
+                match JsonWriteInfo(buf, val_ptr, field.info) using err { Error[heap::HeapError] => return err else => :none }
+            }
+            return text::Push(buf, "}")
+        }
+        { tuple TupleInfo } => {
+            tpi = ti.tuple
+            match text::Push(buf, "[") using err { Error[heap::HeapError] => return err else => :none }
+            repeat tpi.fields.len using i {
+                if {
+                    i > 0 => match text::Push(buf, ",") using err { Error[heap::HeapError] => return err else => :none }
+                }
+                field = tpi.fields[i]
+                val_ptr = PtrAddBytes(data, field.offset)
+                match JsonWriteInfo(buf, val_ptr, field.info) using err { Error[heap::HeapError] => return err else => :none }
+            }
+            return text::Push(buf, "]")
+        }
+        { union UnionInfo } => {
+            ui = ti.union
+            tag = Cast!(data)[u8.&].*.Cast!()[usize]
+            return if {
+                tag < ui.variants.len => {
+                    var_info = ui.variants[tag]
+                    payload_off = if {
+                        ui.layout.align >= 8 => Cast!(8)[usize]
+                        else => Cast!(4)[usize]
+                    }
+                    payload_ptr = PtrAddBytes(data, payload_off)
+                    return JsonWriteInfo(buf, payload_ptr, var_info)
+                }
+                else => JsonPushEscaped(buf, ui.name)
+            }
+        }
+        { opaque_val OpaqueInfo } => text::Push(buf, "null")
+        { never_val NeverInfo } => text::Push(buf, "null")
+        { fun_val FunInfo } => text::Push(buf, "\"<fun>\"")
+    }
+}
+
+fun JsonLogger (@fs fs::Fs.&, @heap heap::Heap.&, data opaque.&, info TypeInfo.&) :none {
+    mut buf = text::EmptyMutDynamicString()
+    defer text::MutFree(buf.&mut)
+    match JsonWriteInfo(buf.&mut, data, info) using err {
+        Error[heap::HeapError] => return :none
+        else => :none
+    }
+    fs::WriteAll(fs::stdout, text::MutAsString(buf)).Discard()
+    fs::WriteAll(fs::stdout, "\n").Discard()
+    return :none
+}
+
