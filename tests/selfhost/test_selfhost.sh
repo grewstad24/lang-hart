@@ -623,6 +623,7 @@ timeout 15 "$TAG_UNION_DIR/out/tag_union"
 echo "  practical & regression tests passed!"
 
 echo "[4/5] Building Stage 3 (build/hart -> build/hart) under default 8 MB stack..."
+rm -rf build/cache
 (
     ulimit -s "$DEFAULT_STACK_KB"
     ulimit -v "$MAX_VMEM_KB"

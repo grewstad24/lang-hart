@@ -17,6 +17,10 @@ embed-assets:
     HOME=/tmp ./vendor/cosmocc/bin/x86_64-linux-cosmo-strip --strip-debug "$STAGE/cosmo/x86_64/ape-no-modify-self.o" "$STAGE/cosmo/x86_64/crt.o" "$STAGE/cosmo/x86_64/libcosmo.a"
     HOME=/tmp ./vendor/cosmocc/bin/aarch64-linux-cosmo-strip --strip-debug "$STAGE/cosmo/aarch64/crt.o" "$STAGE/cosmo/aarch64/libcosmo.a"
     find "$STAGE" -exec touch -d '2026-01-01 00:00:00 UTC' {} +
+    if ! head -c 2 build/hart | grep -q '^MZ'; then
+        HOME=/tmp ./vendor/cosmocc/bin/apelink -l ./vendor/cosmocc/bin/ape-x86_64.elf -o build/hart.ape build/hart
+        mv build/hart.ape build/hart
+    fi
     mv build/hart build/hart.zip
     TZ=UTC zip -rqX build/hart.zip std/core
     (cd "$STAGE" && TZ=UTC zip -rqX "$OLDPWD/build/hart.zip" cosmo)

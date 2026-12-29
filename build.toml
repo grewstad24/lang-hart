@@ -1,7 +1,7 @@
 binary = "hart"
 output_dir = "build"
 profile = "debug"
-target = "both"
+target = "native"
 sources = ["src", "std/provisional"]
 precomp = ["precomp"]
 

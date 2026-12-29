@@ -2,7 +2,14 @@ mod compiler
 
 pub {
     CacheStats
+    HashMixStr
+    HashMixU64
     FnFingerprint
+    FileContentHash
+    ProjectFingerprint
+    InterfaceFingerprint
+    SanitizeCacheName
+    FormatHexU64
     IsCacheHit
     SaveCacheFp
     UpdateSemaCache
@@ -54,6 +61,89 @@ fun FnSigHash (arena AstArena.&, df Definition) u64 {
         h = HashMixU64(h, Cast!(p.ty)[u64])
     }
     h = HashMixU64(h, Cast!(df.sig.return_type)[u64])
+    return h
+}
+
+fun FileContentHash (path String, content String) u64 {
+    mut h = HashMixStr(Cast!(1469598103934665603)[u64], path)
+    h = HashMixU64(h, Cast!(content.len)[u64])
+    h = HashMixStr(h, content)
+    return h
+}
+
+fun ProjectFingerprint (salt String, cfg BuildConfig, file_hashes heap::MutVec[u64]) u64 {
+    mut h = HashMixStr(Cast!(0)[u64], salt)
+    h = HashMixStr(h, cfg.binary_name)
+    match cfg.profile {
+        :debug => h = HashMixU64(h, 1)
+        :release => h = HashMixU64(h, 2)
+    }
+    match cfg.target {
+        :native => h = HashMixU64(h, 10)
+        :x86_64 => h = HashMixU64(h, 11)
+        :aarch64 => h = HashMixU64(h, 12)
+        :both => h = HashMixU64(h, 13)
+    }
+    match cfg.opt_level {
+        :none => h = HashMixU64(h, 100)
+        :less => h = HashMixU64(h, 101)
+        :default => h = HashMixU64(h, 102)
+        :aggressive => h = HashMixU64(h, 103)
+    }
+    for heap::VecAsSlice(cfg.source_dirs) using d {
+        h = HashMixStr(h, d)
+    }
+    for heap::VecAsSlice(cfg.precomp_dirs) using d {
+        h = HashMixStr(h, d)
+    }
+    h = HashMixU64(h, Cast!(file_hashes.len)[u64])
+    for heap::MutVecAsSlice(file_hashes) using fh {
+        h = HashMixU64(h, fh)
+    }
+    return h
+}
+
+fun InterfaceFingerprint (arena AstArena.&, files heap::MutVec[ParsedFile]) u64 {
+    mut h = HashMixStr(Cast!(0)[u64], "hart-iface-v1")
+    for heap::MutVecAsSlice(files) using pf {
+        h = HashMixStr(h, pf.module_name)
+        for heap::MutVecAsSlice(pf.uses) using u {
+            for heap::MutVecAsSlice(u.path) using seg {
+                h = HashMixStr(h, seg)
+            }
+            if { u.is_glob => h = HashMixU64(h, 1) }
+            if { u.is_pub => h = HashMixU64(h, 2) }
+        }
+        for heap::MutVecAsSlice(pf.extern_fns) using ef {
+            h = HashMixStr(h, ef.name)
+            h = HashMixStr(h, ef.link_name)
+            if { ef.is_pub => h = HashMixU64(h, 3) }
+            h = HashMixU64(h, Cast!(ef.sig.parameters.len)[u64])
+            for heap::MutVecAsSlice(ef.sig.parameters) using p {
+                h = HashMixU64(h, Cast!(p.ty)[u64])
+            }
+            h = HashMixU64(h, Cast!(ef.sig.return_type)[u64])
+        }
+        for heap::MutVecAsSlice(pf.type_aliases) using ta {
+            h = HashMixStr(h, ta.name)
+            if { ta.is_pub => h = HashMixU64(h, 4) }
+            h = HashMixU64(h, Cast!(ta.type_params.len)[u64])
+            h = HashMixU64(h, Cast!(ta.target)[u64])
+        }
+        for heap::MutVecAsSlice(pf.definitions) using df {
+            if {
+                df.has_sig => {
+                    h = HashMixU64(h, FnSigHash(arena, df))
+                }
+                else => {
+                    h = HashMixStr(h, df.name)
+                    if { df.is_pub => h = HashMixU64(h, 5) }
+                    if { df.has_const_ty => h = HashMixU64(h, Cast!(df.const_ty)[u64]) }
+                    h = HashMixU64(h, Cast!(df.value)[u64])
+                }
+            }
+        }
+    }
     return h
 }
 

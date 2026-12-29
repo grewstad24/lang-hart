@@ -159,28 +159,25 @@ fun EnsureCosmoRuntime (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, output
     return arch_dir
 }
 
-fun BuildAndLinkArch (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, sc SemaContext.&mut, all_files heap::MutVec[ParsedFile], source_dirs heap::Vec[String], precomp_dirs heap::Vec[String], output_dir String, opt_level OptLevel, triple String, arch String, cc_name String, out_path String) Result[:none, String] {
-    mut obj_path = text::EmptyMutDynamicString()
-    text::Push(obj_path.&mut, out_path).Must(@src Src!())
-    text::Push(obj_path.&mut, ".").Must(@src Src!())
-    text::Push(obj_path.&mut, arch).Must(@src Src!())
-    text::Push(obj_path.&mut, ".o").Must(@src Src!())
-
-    Log(.{ compile arch, out out_path })
-    match CompileFilesToObject(sc, all_files, triple, opt_level, text::MutAsString(obj_path)) using r {
-        :none => :none
-        Error[String] => {
-            Log(.{ error "CompileFilesToObject failed", triple triple, err r })
-            return r
-        }
+fun TargetCacheName (t BuildTarget) String {
+    match t {
+        :native => return "native"
+        :x86_64 => return "x86_64"
+        :aarch64 => return "aarch64"
+        :both => return "both"
     }
+}
 
+fun LinkObjectsForArch (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, obj_paths heap::MutVec[String], source_dirs heap::Vec[String], precomp_dirs heap::Vec[String], arch String, cc_name String, out_path String) Result[:none, String] {
     cc_bin = FindCosmoTool(cc_name).Must(@src Src!())
     mut link_args = heap::EmptyMutVec()[String]
     heap::VecPush(link_args.&mut, "-static").Must(@src Src!())
     heap::VecPush(link_args.&mut, "-Wl,--gc-sections").Must(@src Src!())
-    heap::VecPush(link_args.&mut, text::MutAsString(obj_path)).Must(@src Src!())
+    for heap::MutVecAsSlice(obj_paths) using op {
+        heap::VecPush(link_args.&mut, op).Must(@src Src!())
+    }
 
+    heap::VecPush(link_args.&mut, "-Wl,--start-group").Must(@src Src!())
     for heap::VecAsSlice(source_dirs) using src_dir {
         CollectPrecompObjects(src_dir, arch, link_args.&mut).Must(@src Src!())
     }
@@ -194,6 +191,7 @@ fun BuildAndLinkArch (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, sc SemaC
             Error[dir::DirError] => :none
         }
     }
+    heap::VecPush(link_args.&mut, "-Wl,--end-group").Must(@src Src!())
     heap::VecPush(link_args.&mut, "-o").Must(@src Src!())
     heap::VecPush(link_args.&mut, out_path).Must(@src Src!())
 
@@ -217,6 +215,98 @@ fun BuildAndLinkArch (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, sc SemaC
     return :none
 }
 
+fun BuildAndLinkArchIncremental (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, sc SemaContext.&mut, all_files heap::MutVec[ParsedFile], file_hashes heap::MutVec[u64], iface_fp u64, cache_dir String, source_dirs heap::Vec[String], precomp_dirs heap::Vec[String], opt_level OptLevel, triple String, arch String, cc_name String, out_path String) Result[:none, String] {
+    mut obj_dir = text::EmptyMutDynamicString()
+    text::Push(obj_dir.&mut, cache_dir).Must(@src Src!())
+    text::Push(obj_dir.&mut, "/obj.").Must(@src Src!())
+    text::Push(obj_dir.&mut, arch).Must(@src Src!())
+    obj_dir_s = text::MutAsString(obj_dir)
+    dir::MkdirAll(obj_dir_s).Discard()
+
+    mut salt = text::EmptyMutDynamicString()
+    text::Push(salt.&mut, "hart-obj-v1:").Must(@src Src!())
+    text::Push(salt.&mut, triple).Must(@src Src!())
+    salt_s = text::MutAsString(salt)
+    base_h = HashMixU64(HashMixStr(Cast!(0)[u64], salt_s), iface_fp)
+
+    files_sl = heap::MutVecAsSlice(all_files)
+    hashes_sl = heap::MutVecAsSlice(file_hashes)
+    mut obj_paths = heap::EmptyMutVec()[String]
+    mut hits = Cast!(0)[usize]
+
+    repeat files_sl.len using idx {
+        pf = files_sl[idx]
+        mut sf = SanitizeCacheName(pf.file_path).Must(@src Src!())
+        mut stem = text::EmptyMutDynamicString()
+        text::Push(stem.&mut, obj_dir_s).Must(@src Src!())
+        text::Push(stem.&mut, "/").Must(@src Src!())
+        text::Push(stem.&mut, text::MutAsString(sf)).Must(@src Src!())
+        text::Push(stem.&mut, ".").Must(@src Src!())
+        text::PushU64(stem.&mut, Cast!(idx)[u64]).Must(@src Src!())
+        text::MutFree(sf.&mut)
+
+        mut opath = text::EmptyMutDynamicString()
+        text::Push(opath.&mut, text::MutAsString(stem)).Must(@src Src!())
+        text::Push(opath.&mut, ".o").Must(@src Src!())
+        opath_s = text::MutAsString(opath)
+
+        mut fpath = text::EmptyMutDynamicString()
+        text::Push(fpath.&mut, text::MutAsString(stem)).Must(@src Src!())
+        text::Push(fpath.&mut, ".fp").Must(@src Src!())
+        fpath_s = text::MutAsString(fpath)
+
+        obj_fp = HashMixU64(base_h, hashes_sl[idx])
+        mut obj_fp_s = FormatHexU64(obj_fp).Must(@src Src!())
+        obj_fp_str = text::MutAsString(obj_fp_s)
+
+        obj_exists = match dir::Exists(opath_s) using r {
+            Bool => r
+            Error[dir::DirError] => Cast!(:false)[Bool]
+        }
+        if {
+            And(obj_exists, IsCacheHit(fpath_s, obj_fp_str)) => hits += 1
+            else => {
+                match CompileFilesToObjectUnit(sc, all_files, triple, opt_level, opath_s, Cast!(idx)[s64]) using r {
+                    :none => :none
+                    Error[String] => {
+                        Log(.{ error "CompileFilesToObjectUnit failed", file pf.file_path, triple triple, err r })
+                        return r
+                    }
+                }
+                SaveCacheFp(fpath_s, obj_fp_str)
+            }
+        }
+        text::MutFree(obj_fp_s.&mut)
+        text::MutFree(fpath.&mut)
+        text::MutFree(stem.&mut)
+        heap::VecPush(obj_paths.&mut, opath_s).Must(@src Src!())
+    }
+
+    Log(.{ cache arch, obj_hit hits, total files_sl.len })
+    return LinkObjectsForArch(obj_paths, source_dirs, precomp_dirs, arch, cc_name, out_path)
+}
+
+fun BuildAndLinkArch (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, sc SemaContext.&mut, all_files heap::MutVec[ParsedFile], source_dirs heap::Vec[String], precomp_dirs heap::Vec[String], output_dir String, opt_level OptLevel, triple String, arch String, cc_name String, out_path String) Result[:none, String] {
+    mut obj_path = text::EmptyMutDynamicString()
+    text::Push(obj_path.&mut, out_path).Must(@src Src!())
+    text::Push(obj_path.&mut, ".").Must(@src Src!())
+    text::Push(obj_path.&mut, arch).Must(@src Src!())
+    text::Push(obj_path.&mut, ".o").Must(@src Src!())
+
+    Log(.{ compile arch, out out_path })
+    match CompileFilesToObject(sc, all_files, triple, opt_level, text::MutAsString(obj_path)) using r {
+        :none => :none
+        Error[String] => {
+            Log(.{ error "CompileFilesToObject failed", triple triple, err r })
+            return r
+        }
+    }
+
+    mut obj_paths = heap::EmptyMutVec()[String]
+    heap::VecPush(obj_paths.&mut, text::MutAsString(obj_path)).Must(@src Src!())
+    return LinkObjectsForArch(obj_paths, source_dirs, precomp_dirs, arch, cc_name, out_path)
+}
+
 fun CompileProject (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, build_toml_path String, check_only Bool) Result[String, String] {
     Log(.{ config build_toml_path })
     cfg = match LoadBuildConfig(build_toml_path) using r {
@@ -237,12 +327,13 @@ fun CompileProject (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, build_toml
         }
     }
 
-    Log(.{ parse std_files.len, user user_paths.len })
-    empty_ar = EmptyArena()
-    arena_box = heap::New(empty_ar).Must(@src Src!())
-    arena = arena_box.ptr
-    mut diag = EmptyDiagnostics()
-    mut all_parsed = heap::EmptyMutVec()[ParsedFile]
+    cache_dir = path::JoinPath(cfg.output_dir, "cache").Must(@src Src!())
+    out_bin = path::JoinPath(cfg.output_dir, cfg.binary_name).Must(@src Src!())
+
+    # Read all source files once and compute content hashes for coarse-grained caching
+    mut all_paths = heap::EmptyMutVec()[String]
+    mut all_srcs = heap::EmptyMutVec()[String]
+    mut file_hashes = heap::EmptyMutVec()[u64]
     for heap::MutVecAsSlice(std_files) using fpath {
         src_res = fs::ReadFile(fpath)
         src = match src_res using m_val {
@@ -254,22 +345,9 @@ fun CompileProject (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, build_toml
             }
         }
         src_str = text::AsString(src)
-        toks = match Lex(src_str, fpath) using r {
-            heap::MutVec[Token] => r
-            Error[String] => {
-                msg = match r using ew {
-                    ErrorWithReason[String] => ew.error
-                    :error => "lex error"
-                }
-                RecordDiagnostic(diag.&mut, "lex error", fpath, 0, 0, 0, msg, "check for invalid characters or unterminated literals")
-                continue
-            }
-        }
-        pf = match ParseFile(arena, toks, fpath, diag.&mut) using r {
-            ParsedFile => r
-            Error[String] => continue
-        }
-        heap::VecPush(all_parsed.&mut, pf).Must(@src Src!())
+        heap::VecPush(all_paths.&mut, fpath).Must(@src Src!())
+        heap::VecPush(all_srcs.&mut, src_str).Must(@src Src!())
+        heap::VecPush(file_hashes.&mut, FileContentHash(fpath, src_str)).Must(@src Src!())
     }
     for heap::MutVecAsSlice(user_paths) using fpath {
         src_res = fs::ReadFile(fpath)
@@ -282,6 +360,58 @@ fun CompileProject (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, build_toml
             }
         }
         src_str = text::AsString(src)
+        heap::VecPush(all_paths.&mut, fpath).Must(@src Src!())
+        heap::VecPush(all_srcs.&mut, src_str).Must(@src Src!())
+        heap::VecPush(file_hashes.&mut, FileContentHash(fpath, src_str)).Must(@src Src!())
+    }
+
+    proj_fp = ProjectFingerprint("hart-proj-v2", cfg, file_hashes)
+    mut proj_fp_d = FormatHexU64(proj_fp).Must(@src Src!())
+    proj_fp_s = text::MutAsString(proj_fp_d)
+    check_fp_path = path::JoinPath(cache_dir, "check.fp").Must(@src Src!())
+    mut build_fp_name = text::EmptyMutDynamicString()
+    text::Push(build_fp_name.&mut, "build.").Must(@src Src!())
+    text::Push(build_fp_name.&mut, TargetCacheName(cfg.target)).Must(@src Src!())
+    text::Push(build_fp_name.&mut, ".fp").Must(@src Src!())
+    build_fp_path = path::JoinPath(cache_dir, text::MutAsString(build_fp_name)).Must(@src Src!())
+    text::MutFree(build_fp_name.&mut)
+
+    if {
+        check_only => {
+            if {
+                IsCacheHit(check_fp_path, proj_fp_s) => {
+                    Log(.{ cache "check", hit :true })
+                    return ""
+                }
+            }
+        }
+        else => {
+            out_exists = match dir::Exists(out_bin) using r {
+                Bool => r
+                Error[dir::DirError] => Cast!(:false)[Bool]
+            }
+            if {
+                And(out_exists, IsCacheHit(build_fp_path, proj_fp_s)) => {
+                    Log(.{ cache "build", hit :true, out out_bin })
+                    return out_bin
+                }
+            }
+        }
+    }
+
+    Log(.{ parse std_files.len, user user_paths.len })
+    empty_ar = EmptyArena()
+    arena_box = heap::New(empty_ar).Must(@src Src!())
+    arena = arena_box.ptr
+    mut diag = EmptyDiagnostics()
+    mut all_parsed = heap::EmptyMutVec()[ParsedFile]
+    mut parse_hashes = heap::EmptyMutVec()[u64]
+    paths_sl = heap::MutVecAsSlice(all_paths)
+    srcs_sl = heap::MutVecAsSlice(all_srcs)
+    hashes_sl = heap::MutVecAsSlice(file_hashes)
+    repeat paths_sl.len using pi {
+        fpath = paths_sl[pi]
+        src_str = srcs_sl[pi]
         toks = match Lex(src_str, fpath) using r {
             heap::MutVec[Token] => r
             Error[String] => {
@@ -298,6 +428,7 @@ fun CompileProject (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, build_toml
             Error[String] => continue
         }
         heap::VecPush(all_parsed.&mut, pf).Must(@src Src!())
+        heap::VecPush(parse_hashes.&mut, hashes_sl[pi]).Must(@src Src!())
     }
 
     if {
@@ -307,9 +438,6 @@ fun CompileProject (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, build_toml
         }
     }
 
-    cache_dir = path::JoinPath(cfg.output_dir, "cache").Must(@src Src!())
-    sema_stats = UpdateSemaCache(arena, all_parsed, cache_dir)
-    Log(.{ sema sema_stats.cached, total sema_stats.total })
     mut sc = match CheckFiles(arena, all_parsed, diag.&mut) using r {
         SemaContext => r
         Error[String] => {
@@ -323,22 +451,30 @@ fun CompileProject (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, build_toml
             return.{ error "type check failed" }
         }
     }
+    dir::MkdirAll(cache_dir).Discard()
+    SaveCacheFp(check_fp_path, proj_fp_s)
     if {
         check_only => return ""
     }
 
     dir::MkdirAll(cfg.output_dir).Must(@src Src!())
-    out_bin = path::JoinPath(cfg.output_dir, cfg.binary_name).Must(@src Src!())
+    is_debug_inc = match cfg.profile {
+        :debug => Cast!(:true)[Bool]
+        :release => Cast!(:false)[Bool]
+    }
+    iface_fp = InterfaceFingerprint(arena, all_parsed)
     match cfg.target {
         :x86_64 or :native => {
-            cg_stats = UpdateCodegenCache(arena, all_parsed, cache_dir, "x86_64", "x86_64-unknown-linux-gnu")
-            Log(.{ cache "x86_64", hit cg_stats.cached, total cg_stats.total })
-            sc.&mut.BuildAndLinkArch(all_parsed, cfg.source_dirs, cfg.precomp_dirs, cfg.output_dir, cfg.opt_level, "x86_64-unknown-linux-gnu", "x86_64", "x86_64-unknown-cosmo-cc", out_bin).Must(@src Src!())
+            if {
+                is_debug_inc => sc.&mut.BuildAndLinkArchIncremental(all_parsed, parse_hashes, iface_fp, cache_dir, cfg.source_dirs, cfg.precomp_dirs, cfg.opt_level, "x86_64-unknown-linux-gnu", "x86_64", "x86_64-unknown-cosmo-cc", out_bin).Must(@src Src!())
+                else => sc.&mut.BuildAndLinkArch(all_parsed, cfg.source_dirs, cfg.precomp_dirs, cfg.output_dir, cfg.opt_level, "x86_64-unknown-linux-gnu", "x86_64", "x86_64-unknown-cosmo-cc", out_bin).Must(@src Src!())
+            }
         }
         :aarch64 => {
-            cg_stats = UpdateCodegenCache(arena, all_parsed, cache_dir, "aarch64", "aarch64-unknown-linux-gnu")
-            Log(.{ cache "aarch64", hit cg_stats.cached, total cg_stats.total })
-            sc.&mut.BuildAndLinkArch(all_parsed, cfg.source_dirs, cfg.precomp_dirs, cfg.output_dir, cfg.opt_level, "aarch64-unknown-linux-gnu", "aarch64", "aarch64-unknown-cosmo-cc", out_bin).Must(@src Src!())
+            if {
+                is_debug_inc => sc.&mut.BuildAndLinkArchIncremental(all_parsed, parse_hashes, iface_fp, cache_dir, cfg.source_dirs, cfg.precomp_dirs, cfg.opt_level, "aarch64-unknown-linux-gnu", "aarch64", "aarch64-unknown-cosmo-cc", out_bin).Must(@src Src!())
+                else => sc.&mut.BuildAndLinkArch(all_parsed, cfg.source_dirs, cfg.precomp_dirs, cfg.output_dir, cfg.opt_level, "aarch64-unknown-linux-gnu", "aarch64", "aarch64-unknown-cosmo-cc", out_bin).Must(@src Src!())
+            }
         }
         :both => {
             mut x86_elf = text::EmptyMutDynamicString()
@@ -347,12 +483,16 @@ fun CompileProject (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, build_toml
             mut arm_elf = text::EmptyMutDynamicString()
             text::Push(arm_elf.&mut, out_bin).Must(@src Src!())
             text::Push(arm_elf.&mut, ".aarch64.elf").Must(@src Src!())
-            cg_x86 = UpdateCodegenCache(arena, all_parsed, cache_dir, "x86_64", "x86_64-unknown-linux-gnu")
-            Log(.{ cache "x86_64", hit cg_x86.cached, total cg_x86.total })
-            sc.&mut.BuildAndLinkArch(all_parsed, cfg.source_dirs, cfg.precomp_dirs, cfg.output_dir, cfg.opt_level, "x86_64-unknown-linux-gnu", "x86_64", "x86_64-unknown-cosmo-cc", text::MutAsString(x86_elf)).Must(@src Src!())
-            cg_arm = UpdateCodegenCache(arena, all_parsed, cache_dir, "aarch64", "aarch64-unknown-linux-gnu")
-            Log(.{ cache "aarch64", hit cg_arm.cached, total cg_arm.total })
-            sc.&mut.BuildAndLinkArch(all_parsed, cfg.source_dirs, cfg.precomp_dirs, cfg.output_dir, cfg.opt_level, "aarch64-unknown-linux-gnu", "aarch64", "aarch64-unknown-cosmo-cc", text::MutAsString(arm_elf)).Must(@src Src!())
+            if {
+                is_debug_inc => {
+                    sc.&mut.BuildAndLinkArchIncremental(all_parsed, parse_hashes, iface_fp, cache_dir, cfg.source_dirs, cfg.precomp_dirs, cfg.opt_level, "x86_64-unknown-linux-gnu", "x86_64", "x86_64-unknown-cosmo-cc", text::MutAsString(x86_elf)).Must(@src Src!())
+                    sc.&mut.BuildAndLinkArchIncremental(all_parsed, parse_hashes, iface_fp, cache_dir, cfg.source_dirs, cfg.precomp_dirs, cfg.opt_level, "aarch64-unknown-linux-gnu", "aarch64", "aarch64-unknown-cosmo-cc", text::MutAsString(arm_elf)).Must(@src Src!())
+                }
+                else => {
+                    sc.&mut.BuildAndLinkArch(all_parsed, cfg.source_dirs, cfg.precomp_dirs, cfg.output_dir, cfg.opt_level, "x86_64-unknown-linux-gnu", "x86_64", "x86_64-unknown-cosmo-cc", text::MutAsString(x86_elf)).Must(@src Src!())
+                    sc.&mut.BuildAndLinkArch(all_parsed, cfg.source_dirs, cfg.precomp_dirs, cfg.output_dir, cfg.opt_level, "aarch64-unknown-linux-gnu", "aarch64", "aarch64-unknown-cosmo-cc", text::MutAsString(arm_elf)).Must(@src Src!())
+                }
+            }
 
             apelink = FindCosmoTool("apelink").Must(@src Src!())
             ape_x86 = FindCosmoTool("ape-x86_64.elf").Must(@src Src!())
@@ -401,5 +541,6 @@ fun CompileProject (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, build_toml
             }
         }
     }
+    SaveCacheFp(build_fp_path, proj_fp_s)
     return out_bin
 }

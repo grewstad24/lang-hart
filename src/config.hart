@@ -185,6 +185,14 @@ fun LoadBuildConfig (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, toml_path
         :release => opt_level = :aggressive
     }
     if {
+        Not(target_explicit) => {
+            match profile {
+                :debug => target = :native
+                :release => target = :both
+            }
+        }
+    }
+    if {
         Not(has_native) => {
             match target {
                 :native => native = :true
