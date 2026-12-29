@@ -137,7 +137,7 @@ fun Main (args Slice[String]) s32 {
             }
         }
         else => {
-            Log(.{ error .{ unknown_command sub } })
+            Log(.{ error.{ unknown_command sub } })
             return 1
         }
     }

@@ -216,7 +216,7 @@ fun ParseSingleType (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, p Parser.
                         TypeId => r
                         Error[String] => return r
                     }
-                    base = AllocType(p.*.arena,.{ arr_ty .{ elem elem, size Cast!(size_tok.kind.int_val)[usize] } })
+                    base = AllocType(p.*.arena,.{ arr_ty.{ elem elem, size Cast!(size_tok.kind.int_val)[usize] } })
                 }
                 else => {
                     mut elems = heap::EmptyMutVec()[TypeId]
@@ -338,7 +338,7 @@ fun ParseSingleType (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, p Parser.
                 TypeId => r
                 Error[String] => return r
             }
-            base = AllocType(p.*.arena,.{ fn_ty .{ captured captured, params params, ret ret_ty, is_variadic is_var } })
+            base = AllocType(p.*.arena,.{ fn_ty.{ captured captured, params params, ret ret_ty, is_variadic is_var } })
         }
         TagEq(tag, :ident) => {
             tok = NextTok(p)
@@ -363,7 +363,7 @@ fun ParseSingleType (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, p Parser.
                                 heap::MutVec[TypeId] => r
                                 Error[String] => return r
                             }
-                            base = AllocType(p.*.arena,.{ generic_ty .{ name name_str, args targs } })
+                            base = AllocType(p.*.arena,.{ generic_ty.{ name name_str, args targs } })
                         }
                         else => base = AllocType(p.*.arena,.{ alias_ty name_str })
                     }
@@ -392,7 +392,7 @@ fun ParseSingleType (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, p Parser.
                 NextTok(p)
                 NextTok(p)
                 is_mut = MatchTag(p, :mut)
-                base = AllocType(p.*.arena,.{ ptr_ty .{ elem base, is_mut is_mut } })
+                base = AllocType(p.*.arena,.{ ptr_ty.{ elem base, is_mut is_mut } })
             }
             else => break
         }
@@ -514,7 +514,7 @@ fun ParsePattern (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, p Parser.&mu
                                 AtTag(p, :rparen).Not() => {
                                     ty = ParseType(p).Must(@src Src!())
                                     if {
-                                        MatchTag(p, :rparen) => return.{ typed_bind .{ name name, ty ty } }
+                                        MatchTag(p, :rparen) => return.{ typed_bind.{ name name, ty ty } }
                                     }
                                 }
                             }
@@ -670,7 +670,7 @@ fun ParsePrimary (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, p Parser.&mu
                 SkipNewlines(p)
             }
             ExpectTag(p, :rbrace).Must(@src Src!())
-            return AllocExpr(p.*.arena,.{ match_expr .{ target target, binding binding_name, arms arms } }, span)
+            return AllocExpr(p.*.arena,.{ match_expr.{ target target, binding binding_name, arms arms } }, span)
         }
         TagEq(tag, :while) => {
             NextTok(p)
@@ -684,7 +684,7 @@ fun ParsePrimary (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, p Parser.&mu
                 }
             }
             body = ParseBlock(p).Must(@src Src!())
-            return AllocExpr(p.*.arena,.{ while_expr .{ cond_or_iter cond, has_binder has_b, binder bname, body body } }, span)
+            return AllocExpr(p.*.arena,.{ while_expr.{ cond_or_iter cond, has_binder has_b, binder bname, body body } }, span)
         }
         TagEq(tag, :until) => {
             NextTok(p)
@@ -698,7 +698,7 @@ fun ParsePrimary (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, p Parser.&mu
                 }
             }
             body = ParseBlock(p).Must(@src Src!())
-            return AllocExpr(p.*.arena,.{ until_expr .{ cond_or_iter cond, has_binder has_b, binder bname, body body } }, span)
+            return AllocExpr(p.*.arena,.{ until_expr.{ cond_or_iter cond, has_binder has_b, binder bname, body body } }, span)
         }
         TagEq(tag, :repeat) => {
             NextTok(p)
@@ -712,7 +712,7 @@ fun ParsePrimary (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, p Parser.&mu
                 }
             }
             body = ParseBlock(p).Must(@src Src!())
-            return AllocExpr(p.*.arena,.{ repeat_expr .{ cond_or_iter cnt, has_binder has_b, binder bname, body body } }, span)
+            return AllocExpr(p.*.arena,.{ repeat_expr.{ cond_or_iter cnt, has_binder has_b, binder bname, body body } }, span)
         }
         TagEq(tag, :for) => {
             NextTok(p)
@@ -726,13 +726,13 @@ fun ParsePrimary (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, p Parser.&mu
                 }
             }
             body = ParseBlock(p).Must(@src Src!())
-            return AllocExpr(p.*.arena,.{ for_expr .{ cond_or_iter it, has_binder has_b, binder bname, body body } }, span)
+            return AllocExpr(p.*.arena,.{ for_expr.{ cond_or_iter it, has_binder has_b, binder bname, body body } }, span)
         }
         TagEq(tag, :fun) => {
             NextTok(p)
             sig = ParseSignature(p).Must(@src Src!())
             body = ParseBlock(p).Must(@src Src!())
-            return AllocExpr(p.*.arena,.{ fn_expr .{ sig sig, body body } }, span)
+            return AllocExpr(p.*.arena,.{ fn_expr.{ sig sig, body body } }, span)
         }
         TagEq(tag, :at) => {
             NextTok(p)
@@ -811,7 +811,7 @@ fun ParsePrimary (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, p Parser.&mu
                     ExpectTag(p, :lbracket).Must(@src Src!())
                     target_ty = ParseType(p).Must(@src Src!())
                     ExpectTag(p, :rbracket).Must(@src Src!())
-                    return AllocExpr(p.*.arena,.{ cast_call_expr .{ expr inner, target target_ty, has_source Cast!(:false)[Bool], source Cast!(0)[usize], is_ufcs Cast!(:false)[Bool] } }, span)
+                    return AllocExpr(p.*.arena,.{ cast_call_expr.{ expr inner, target target_ty, has_source Cast!(:false)[Bool], source Cast!(0)[usize], is_ufcs Cast!(:false)[Bool] } }, span)
                 }
                 text::Eq(name, "AsTypeOf!") => {
                     ExpectTag(p, :lparen).Must(@src Src!())
@@ -819,7 +819,7 @@ fun ParsePrimary (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, p Parser.&mu
                     ExpectTag(p, :comma).Must(@src Src!())
                     e2 = ParseExpr(p).Must(@src Src!())
                     ExpectTag(p, :rparen).Must(@src Src!())
-                    return AllocExpr(p.*.arena,.{ as_type_of_expr .{ expr e1, target e2 } }, span)
+                    return AllocExpr(p.*.arena,.{ as_type_of_expr.{ expr e1, target e2 } }, span)
                 }
                 text::Eq(name, "LayoutOf!") => {
                     ExpectTag(p, :lparen).Must(@src Src!())
@@ -856,7 +856,7 @@ fun ParsePrimary (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, p Parser.&mu
                 text::Eq(name, "Src!") => {
                     ExpectTag(p, :lparen).Must(@src Src!())
                     ExpectTag(p, :rparen).Must(@src Src!())
-                    return AllocExpr(p.*.arena,.{ src_expr .{ line Cast!(span.line)[u64], file span.file } }, span)
+                    return AllocExpr(p.*.arena,.{ src_expr.{ line Cast!(span.line)[u64], file span.file } }, span)
                 }
                 else => {
                     mut full = text::EmptyMutDynamicString()
@@ -895,7 +895,7 @@ fun ParsePostfix (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, p Parser.&mu
                         NextTok(p)
                         NextTok(p)
                         is_mut = MatchTag(p, :mut)
-                        expr = AllocExpr(p.*.arena,.{ addr_expr .{ expr expr, is_mut is_mut } }, span)
+                        expr = AllocExpr(p.*.arena,.{ addr_expr.{ expr expr, is_mut is_mut } }, span)
                     }
                     AtOffsetTag(p, 1, :star) => {
                         NextTok(p)
@@ -907,7 +907,7 @@ fun ParsePostfix (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, p Parser.&mu
                         itok = NextTok(p)
                         dyn_f = text::S64ToString(itok.kind.int_val).Must(@src Src!())
                         field = text::AsString(dyn_f)
-                        expr = AllocExpr(p.*.arena,.{ member_expr .{ expr expr, field field } }, span)
+                        expr = AllocExpr(p.*.arena,.{ member_expr.{ expr expr, field field } }, span)
                     }
                     else => {
                         NextTok(p)
@@ -919,7 +919,7 @@ fun ParsePostfix (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, p Parser.&mu
                                 ExpectTag(p, :lbracket).Must(@src Src!())
                                 tty = ParseType(p).Must(@src Src!())
                                 ExpectTag(p, :rbracket).Must(@src Src!())
-                                expr = AllocExpr(p.*.arena,.{ cast_call_expr .{ expr expr, target tty, has_source Cast!(:false)[Bool], source Cast!(0)[usize], is_ufcs Cast!(:true)[Bool] } }, span)
+                                expr = AllocExpr(p.*.arena,.{ cast_call_expr.{ expr expr, target tty, has_source Cast!(:false)[Bool], source Cast!(0)[usize], is_ufcs Cast!(:true)[Bool] } }, span)
                             }
                             AtTag(p, :lparen) => {
                                 call_info = ParseCallArgs(p).Must(@src Src!())
@@ -929,14 +929,14 @@ fun ParsePostfix (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, p Parser.&mu
                                     heap::VecPush(all_args.&mut, arg).Must(@src Src!())
                                 }
                                 callee = AllocExpr(p.*.arena,.{ ident_expr field }, span)
-                                expr = AllocExpr(p.*.arena,.{ call_expr .{
-                                    target callee,
-                                    type_args heap::EmptyMutVec()[TypeId],
-                                    args all_args,
-                                    overrides call_info.overrides,
-                                } }, span).Must(@src Src!())
+                                expr = AllocExpr(p.*.arena,.{ call_expr.{
+                                        target callee,
+                                        type_args heap::EmptyMutVec()[TypeId],
+                                        args all_args,
+                                        overrides call_info.overrides,
+                                    } }, span).Must(@src Src!())
                             }
-                            else => expr = AllocExpr(p.*.arena,.{ member_expr .{ expr expr, field field } }, span)
+                            else => expr = AllocExpr(p.*.arena,.{ member_expr.{ expr expr, field field } }, span)
                         }
                     }
                 }
@@ -953,12 +953,12 @@ fun ParsePostfix (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, p Parser.&mu
                         if {
                             AtTag(p, :lparen) => {
                                 call_info = ParseCallArgs(p).Must(@src Src!())
-                                expr = AllocExpr(p.*.arena,.{ call_expr .{
-                                    target expr,
-                                    type_args targs,
-                                    args call_info.args,
-                                    overrides call_info.overrides,
-                                } }, span)
+                                expr = AllocExpr(p.*.arena,.{ call_expr.{
+                                        target expr,
+                                        type_args targs,
+                                        args call_info.args,
+                                        overrides call_info.overrides,
+                                    } }, span)
                             }
                             else => {
                                 mut is_type_app = Cast!(:false)[Bool]
@@ -1000,12 +1000,12 @@ fun ParsePostfix (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, p Parser.&mu
                                                         esl = heap::VecAsMutSlice(p.*.arena.*.exprs)
                                                         old_span = esl[expr].span
                                                         esl[expr] =.{
-                                                            node.{ call_expr .{
-                                                                target em.call_expr.target,
-                                                                type_args targs,
-                                                                args em.call_expr.args,
-                                                                overrides em.call_expr.overrides,
-                                                            } },
+                                                            node.{ call_expr.{
+                                                                    target em.call_expr.target,
+                                                                    type_args targs,
+                                                                    args em.call_expr.args,
+                                                                    overrides em.call_expr.overrides,
+                                                                } },
                                                             span old_span,
                                                         }
                                                         merged = :true
@@ -1016,12 +1016,12 @@ fun ParsePostfix (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, p Parser.&mu
                                         }
                                         if {
                                             Not(merged) => {
-                                                expr = AllocExpr(p.*.arena,.{ call_expr .{
-                                                    target expr,
-                                                    type_args targs,
-                                                    args heap::EmptyMutVec()[ExprId],
-                                                    overrides heap::EmptyMutVec()[CallOverride],
-                                                } }, span)
+                                                expr = AllocExpr(p.*.arena,.{ call_expr.{
+                                                        target expr,
+                                                        type_args targs,
+                                                        args heap::EmptyMutVec()[ExprId],
+                                                        overrides heap::EmptyMutVec()[CallOverride],
+                                                    } }, span)
                                             }
                                         }
                                     }
@@ -1029,7 +1029,7 @@ fun ParsePostfix (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, p Parser.&mu
                                         p.*.cursor = saved + 1
                                         idx_expr = ParseExpr(p).Must(@src Src!())
                                         ExpectTag(p, :rbracket).Must(@src Src!())
-                                        expr = AllocExpr(p.*.arena,.{ index_expr .{ expr expr, idx idx_expr } }, span)
+                                        expr = AllocExpr(p.*.arena,.{ index_expr.{ expr expr, idx idx_expr } }, span)
                                     }
                                 }
                             }
@@ -1039,18 +1039,18 @@ fun ParsePostfix (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, p Parser.&mu
                         p.*.cursor = saved + 1
                         idx_expr = ParseExpr(p).Must(@src Src!())
                         ExpectTag(p, :rbracket).Must(@src Src!())
-                        expr = AllocExpr(p.*.arena,.{ index_expr .{ expr expr, idx idx_expr } }, span)
+                        expr = AllocExpr(p.*.arena,.{ index_expr.{ expr expr, idx idx_expr } }, span)
                     }
                 }
             }
             TagEq(tag, :lparen) => {
                 call_info = ParseCallArgs(p).Must(@src Src!())
-                expr = AllocExpr(p.*.arena,.{ call_expr .{
-                    target expr,
-                    type_args heap::EmptyMutVec()[TypeId],
-                    args call_info.args,
-                    overrides call_info.overrides,
-                } }, span).Must(@src Src!())
+                expr = AllocExpr(p.*.arena,.{ call_expr.{
+                        target expr,
+                        type_args heap::EmptyMutVec()[TypeId],
+                        args call_info.args,
+                        overrides call_info.overrides,
+                    } }, span).Must(@src Src!())
             }
             else => break
         }
@@ -1067,17 +1067,17 @@ fun ParseMul (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, p Parser.&mut) R
             TagEq(tag, :star) => {
                 NextTok(p)
                 right = ParsePostfix(p).Must(@src Src!())
-                left = AllocExpr(p.*.arena,.{ bin_expr .{ left left, op Cast!(:mul)[BinOp], right right } }, span)
+                left = AllocExpr(p.*.arena,.{ bin_expr.{ left left, op Cast!(:mul)[BinOp], right right } }, span)
             }
             TagEq(tag, :slash) => {
                 NextTok(p)
                 right = ParsePostfix(p).Must(@src Src!())
-                left = AllocExpr(p.*.arena,.{ bin_expr .{ left left, op Cast!(:div)[BinOp], right right } }, span)
+                left = AllocExpr(p.*.arena,.{ bin_expr.{ left left, op Cast!(:div)[BinOp], right right } }, span)
             }
             TagEq(tag, :percent) => {
                 NextTok(p)
                 right = ParsePostfix(p).Must(@src Src!())
-                left = AllocExpr(p.*.arena,.{ bin_expr .{ left left, op Cast!(:mod)[BinOp], right right } }, span)
+                left = AllocExpr(p.*.arena,.{ bin_expr.{ left left, op Cast!(:mod)[BinOp], right right } }, span)
             }
             else => break
         }
@@ -1094,12 +1094,12 @@ fun ParseAdd (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, p Parser.&mut) R
             TagEq(tag, :plus) => {
                 NextTok(p)
                 right = ParseMul(p).Must(@src Src!())
-                left = AllocExpr(p.*.arena,.{ bin_expr .{ left left, op Cast!(:add)[BinOp], right right } }, span)
+                left = AllocExpr(p.*.arena,.{ bin_expr.{ left left, op Cast!(:add)[BinOp], right right } }, span)
             }
             TagEq(tag, :minus) => {
                 NextTok(p)
                 right = ParseMul(p).Must(@src Src!())
-                left = AllocExpr(p.*.arena,.{ bin_expr .{ left left, op Cast!(:sub)[BinOp], right right } }, span)
+                left = AllocExpr(p.*.arena,.{ bin_expr.{ left left, op Cast!(:sub)[BinOp], right right } }, span)
             }
             else => break
         }
@@ -1115,32 +1115,32 @@ fun ParseCmp (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, p Parser.&mut) R
         TagEq(tag, :equal_equal) => {
             NextTok(p)
             right = ParseAdd(p).Must(@src Src!())
-            left = AllocExpr(p.*.arena,.{ cmp_expr .{ left left, op Cast!(:eq)[CmpOp], right right } }, span)
+            left = AllocExpr(p.*.arena,.{ cmp_expr.{ left left, op Cast!(:eq)[CmpOp], right right } }, span)
         }
         TagEq(tag, :not_equal) => {
             NextTok(p)
             right = ParseAdd(p).Must(@src Src!())
-            left = AllocExpr(p.*.arena,.{ cmp_expr .{ left left, op Cast!(:ne)[CmpOp], right right } }, span)
+            left = AllocExpr(p.*.arena,.{ cmp_expr.{ left left, op Cast!(:ne)[CmpOp], right right } }, span)
         }
         TagEq(tag, :less) => {
             NextTok(p)
             right = ParseAdd(p).Must(@src Src!())
-            left = AllocExpr(p.*.arena,.{ cmp_expr .{ left left, op Cast!(:lt)[CmpOp], right right } }, span)
+            left = AllocExpr(p.*.arena,.{ cmp_expr.{ left left, op Cast!(:lt)[CmpOp], right right } }, span)
         }
         TagEq(tag, :less_equal) => {
             NextTok(p)
             right = ParseAdd(p).Must(@src Src!())
-            left = AllocExpr(p.*.arena,.{ cmp_expr .{ left left, op Cast!(:le)[CmpOp], right right } }, span)
+            left = AllocExpr(p.*.arena,.{ cmp_expr.{ left left, op Cast!(:le)[CmpOp], right right } }, span)
         }
         TagEq(tag, :greater) => {
             NextTok(p)
             right = ParseAdd(p).Must(@src Src!())
-            left = AllocExpr(p.*.arena,.{ cmp_expr .{ left left, op Cast!(:gt)[CmpOp], right right } }, span)
+            left = AllocExpr(p.*.arena,.{ cmp_expr.{ left left, op Cast!(:gt)[CmpOp], right right } }, span)
         }
         TagEq(tag, :greater_equal) => {
             NextTok(p)
             right = ParseAdd(p).Must(@src Src!())
-            left = AllocExpr(p.*.arena,.{ cmp_expr .{ left left, op Cast!(:ge)[CmpOp], right right } }, span)
+            left = AllocExpr(p.*.arena,.{ cmp_expr.{ left left, op Cast!(:ge)[CmpOp], right right } }, span)
         }
     }
     return left
@@ -1157,7 +1157,7 @@ fun ParseStmtExpr (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, p Parser.&m
             name = ExpectIdent(p).Must(@src Src!())
             ExpectTag(p, :equal).Must(@src Src!())
             val_expr = ParseExpr(p).Must(@src Src!())
-            return AllocExpr(p.*.arena,.{ var_expr .{ name name, has_ty Cast!(:false)[Bool], ty Cast!(0)[usize], has_val Cast!(:true)[Bool], val val_expr } }, span)
+            return AllocExpr(p.*.arena,.{ var_expr.{ name name, has_ty Cast!(:false)[Bool], ty Cast!(0)[usize], has_val Cast!(:true)[Bool], val val_expr } }, span)
         }
     }
     lhs = ParseExpr(p).Must(@src Src!())
@@ -1166,31 +1166,31 @@ fun ParseStmtExpr (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, p Parser.&m
         TagEq(tag, :equal) => {
             NextTok(p)
             rhs = ParseExpr(p).Must(@src Src!())
-            return AllocExpr(p.*.arena,.{ assign_expr .{ target lhs, val rhs } }, span)
+            return AllocExpr(p.*.arena,.{ assign_expr.{ target lhs, val rhs } }, span)
         }
         TagEq(tag, :plus_equal) => {
             NextTok(p)
             rhs = ParseExpr(p).Must(@src Src!())
-            sum = AllocExpr(p.*.arena,.{ bin_expr .{ left lhs, op Cast!(:add)[BinOp], right rhs } }, span)
-            return AllocExpr(p.*.arena,.{ assign_expr .{ target lhs, val sum } }, span)
+            sum = AllocExpr(p.*.arena,.{ bin_expr.{ left lhs, op Cast!(:add)[BinOp], right rhs } }, span)
+            return AllocExpr(p.*.arena,.{ assign_expr.{ target lhs, val sum } }, span)
         }
         TagEq(tag, :minus_equal) => {
             NextTok(p)
             rhs = ParseExpr(p).Must(@src Src!())
-            diff = AllocExpr(p.*.arena,.{ bin_expr .{ left lhs, op Cast!(:sub)[BinOp], right rhs } }, span)
-            return AllocExpr(p.*.arena,.{ assign_expr .{ target lhs, val diff } }, span)
+            diff = AllocExpr(p.*.arena,.{ bin_expr.{ left lhs, op Cast!(:sub)[BinOp], right rhs } }, span)
+            return AllocExpr(p.*.arena,.{ assign_expr.{ target lhs, val diff } }, span)
         }
         TagEq(tag, :star_equal) => {
             NextTok(p)
             rhs = ParseExpr(p).Must(@src Src!())
-            prod = AllocExpr(p.*.arena,.{ bin_expr .{ left lhs, op Cast!(:mul)[BinOp], right rhs } }, span)
-            return AllocExpr(p.*.arena,.{ assign_expr .{ target lhs, val prod } }, span)
+            prod = AllocExpr(p.*.arena,.{ bin_expr.{ left lhs, op Cast!(:mul)[BinOp], right rhs } }, span)
+            return AllocExpr(p.*.arena,.{ assign_expr.{ target lhs, val prod } }, span)
         }
         TagEq(tag, :slash_equal) => {
             NextTok(p)
             rhs = ParseExpr(p).Must(@src Src!())
-            quot = AllocExpr(p.*.arena,.{ bin_expr .{ left lhs, op Cast!(:div)[BinOp], right rhs } }, span)
-            return AllocExpr(p.*.arena,.{ assign_expr .{ target lhs, val quot } }, span)
+            quot = AllocExpr(p.*.arena,.{ bin_expr.{ left lhs, op Cast!(:div)[BinOp], right rhs } }, span)
+            return AllocExpr(p.*.arena,.{ assign_expr.{ target lhs, val quot } }, span)
         }
         else => return lhs
     }
@@ -1270,7 +1270,7 @@ fun ParseTopLevelItem (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, p Parse
                 }
                 else => {
                     body = ParseBlock(p).Must(@src Src!())
-                    fn_expr = AllocExpr(p.*.arena,.{ fn_expr .{ sig sig, body body } }, span)
+                    fn_expr = AllocExpr(p.*.arena,.{ fn_expr.{ sig sig, body body } }, span)
                     heap::VecPush(defs,.{
                         name fname,
                         has_sig :true,

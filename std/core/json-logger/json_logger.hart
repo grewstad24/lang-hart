@@ -143,4 +143,3 @@ fun JsonLogger (@fs fs::Fs.&, @heap heap::Heap.&, data opaque.&, info TypeInfo.&
     fs::WriteAll(fs::stdout, "\n").Discard()
     return :none
 }
-

@@ -46,7 +46,7 @@ fun InitContext (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, arena AstAren
     heap::VecPush(b_vars.&mut, false_ty).Must(@src Src!())
     bool_ty = AllocType(arena,.{ union_ty b_vars })
 
-    u8_ptr = AllocType(arena,.{ ptr_ty .{ elem u8_ty, is_mut Cast!(:false)[Bool] } })
+    u8_ptr = AllocType(arena,.{ ptr_ty.{ elem u8_ty, is_mut Cast!(:false)[Bool] } })
     mut str_fields = heap::EmptyMutVec()[StructFieldType]
     heap::VecPush(str_fields.&mut,.{ name "ptr", ty u8_ptr }).Must(@src Src!())
     heap::VecPush(str_fields.&mut,.{ name "len", ty usize_ty }).Must(@src Src!())
@@ -134,14 +134,14 @@ fun SubstTypeDepth (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, ctx SemaCo
             ne = SubstTypeDepth(ctx, m.ptr_ty.elem, tparams, targs, depth + 1)
             if {
                 ne == m.ptr_ty.elem => return ty
-                else => return AllocType(ctx.*.arena,.{ ptr_ty .{ elem ne, is_mut m.ptr_ty.is_mut } })
+                else => return AllocType(ctx.*.arena,.{ ptr_ty.{ elem ne, is_mut m.ptr_ty.is_mut } })
             }
         }
         { arr_ty ArrType } => {
             ne = SubstTypeDepth(ctx, m.arr_ty.elem, tparams, targs, depth + 1)
             if {
                 ne == m.arr_ty.elem => return ty
-                else => return AllocType(ctx.*.arena,.{ arr_ty .{ elem ne, size m.arr_ty.size } })
+                else => return AllocType(ctx.*.arena,.{ arr_ty.{ elem ne, size m.arr_ty.size } })
             }
         }
         { tuple_ty heap::MutVec[TypeId] } => {
@@ -192,7 +192,7 @@ fun SubstTypeDepth (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, ctx SemaCo
                 heap::VecPush(gargs.&mut, nga).Must(@src Src!())
             }
             if {
-                changed => return AllocType(ctx.*.arena,.{ generic_ty .{ name m.generic_ty.name, args gargs } })
+                changed => return AllocType(ctx.*.arena,.{ generic_ty.{ name m.generic_ty.name, args gargs } })
                 else => return ty
             }
         }
@@ -359,7 +359,7 @@ fun ResolveTypeUncached (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, ctx S
             re = ResolveType(ctx, pt.elem).Must(@src Src!())
             if {
                 re == pt.elem => return ty
-                else => return AllocType(ctx.*.arena,.{ ptr_ty .{ elem re, is_mut pt.is_mut } })
+                else => return AllocType(ctx.*.arena,.{ ptr_ty.{ elem re, is_mut pt.is_mut } })
             }
         }
         { arr_ty ArrType } => {
@@ -367,7 +367,7 @@ fun ResolveTypeUncached (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, ctx S
             re = ResolveType(ctx, at.elem).Must(@src Src!())
             if {
                 re == at.elem => return ty
-                else => return AllocType(ctx.*.arena,.{ arr_ty .{ elem re, size at.size } })
+                else => return AllocType(ctx.*.arena,.{ arr_ty.{ elem re, size at.size } })
             }
         }
         { tuple_ty heap::MutVec[TypeId] } => {
@@ -702,16 +702,16 @@ fun CheckCallExpr (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, ctx SemaCon
                                                                 else => CheckExpr(ctx, rargs_sl[ai], :false, Cast!(0)[TypeId]).Must(@src Src!())
                                                             }
                                                         }
-                                                        new_tgt = AllocExpr(ctx.*.arena,.{ member_expr .{ expr recv_eid, field fn_name } }, entry.span)
+                                                        new_tgt = AllocExpr(ctx.*.arena,.{ member_expr.{ expr recv_eid, field fn_name } }, entry.span)
                                                         heap::VecPush(ctx.*.expr_types.&mut, rft).Must(@src Src!())
                                                         esl = heap::VecAsMutSlice(ctx.*.arena.*.exprs)
                                                         esl[eid] =.{
-                                                            node.{ call_expr .{
-                                                                target new_tgt,
-                                                                type_args cl.type_args,
-                                                                args rest_args,
-                                                                overrides cl.overrides,
-                                                            } },
+                                                            node.{ call_expr.{
+                                                                    target new_tgt,
+                                                                    type_args cl.type_args,
+                                                                    args rest_args,
+                                                                    overrides cl.overrides,
+                                                                } },
                                                             span entry.span,
                                                         }
                                                         res_ty = ResolveType(ctx, ft_v.ret).Must(@src Src!())
@@ -950,7 +950,7 @@ fun CheckExpr (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, ctx SemaContext
                                         heap::VecPush(p_tys.&mut, resolved_pty).Must(@src Src!())
                                     }
                                     r_ty = ResolveType(ctx, fsig.return_type).Must(@src Src!())
-                                    res_ty = AllocType(ctx.*.arena,.{ fn_ty .{ captured fsig.captured, params p_tys, ret r_ty, is_variadic fsig.is_variadic } })
+                                    res_ty = AllocType(ctx.*.arena,.{ fn_ty.{ captured fsig.captured, params p_tys, ret r_ty, is_variadic fsig.is_variadic } })
                                 }
                                 :none => {
                                     snippet = FormatExpr(ctx.*.arena, eid)
@@ -1194,7 +1194,7 @@ fun CheckExpr (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, ctx SemaContext
             }
             if {
                 Or(els.len == 0, all_same) => {
-                    res_ty = AllocType(ctx.*.arena,.{ arr_ty .{ elem first_ty, size els.len } })
+                    res_ty = AllocType(ctx.*.arena,.{ arr_ty.{ elem first_ty, size els.len } })
                 }
                 else => {
                     res_ty = AllocType(ctx.*.arena,.{ tuple_ty tys })
@@ -1346,7 +1346,7 @@ fun CheckExpr (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, ctx SemaContext
         { addr_expr AddrExpr } => {
             ad = m.addr_expr
             et = CheckExpr(ctx, ad.expr, :false, Cast!(0)[TypeId]).Must(@src Src!())
-            res_ty = AllocType(ctx.*.arena,.{ ptr_ty .{ elem et, is_mut ad.is_mut } })
+            res_ty = AllocType(ctx.*.arena,.{ ptr_ty.{ elem et, is_mut ad.is_mut } })
         }
         { deref_expr ExprId } => {
             raw_pt = CheckExpr(ctx, m.deref_expr, :false, Cast!(0)[TypeId]).Must(@src Src!())
