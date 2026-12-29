@@ -6,10 +6,28 @@ default:
 run: build
     ./build/hart
 
+embed-assets:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    STAGE="$(mktemp -d /tmp/hart-embed.XXXXXX)"
+    trap 'rm -rf "$STAGE"' EXIT
+    mkdir -p "$STAGE/cosmo/x86_64" "$STAGE/cosmo/aarch64"
+    cp vendor/cosmocc/x86_64-linux-cosmo/lib/{ape-no-modify-self.o,crt.o,ape.lds,libcosmo.a} "$STAGE/cosmo/x86_64/"
+    cp vendor/cosmocc/aarch64-linux-cosmo/lib/{crt.o,aarch64.lds,libcosmo.a} "$STAGE/cosmo/aarch64/"
+    HOME=/tmp ./vendor/cosmocc/bin/x86_64-linux-cosmo-strip --strip-debug "$STAGE/cosmo/x86_64/ape-no-modify-self.o" "$STAGE/cosmo/x86_64/crt.o" "$STAGE/cosmo/x86_64/libcosmo.a"
+    HOME=/tmp ./vendor/cosmocc/bin/aarch64-linux-cosmo-strip --strip-debug "$STAGE/cosmo/aarch64/crt.o" "$STAGE/cosmo/aarch64/libcosmo.a"
+    find "$STAGE" -exec touch -d '2026-01-01 00:00:00 UTC' {} +
+    mv build/hart build/hart.zip
+    TZ=UTC zip -rqX build/hart.zip std/core
+    (cd "$STAGE" && TZ=UTC zip -rqX "$OLDPWD/build/hart.zip" cosmo)
+    mv build/hart.zip build/hart
+
 bootstrap:
     cargo build --manifest-path bootstrap/Cargo.toml
     ./bootstrap/target/debug/hart build build.toml
+    just embed-assets
     ./build/hart build build.toml
+    just embed-assets
 
 build:
     #!/usr/bin/env bash
@@ -18,10 +36,12 @@ build:
         just bootstrap
     else
         ./build/hart build build.toml
+        just embed-assets
     fi
 
 selfhost:
     ./build/hart build build.toml
+    just embed-assets
 
 test: test-grammar test-selfhost
     @echo "All tests passed!"
