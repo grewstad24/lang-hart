@@ -34,8 +34,10 @@
 #include "mlir/Target/LLVMIR/Export.h"
 #include "mlir/Target/LLVMIR/TypeToLLVM.h"
 
-#include "llvm/Bitcode/BitcodeWriter.h"
+#include "llvm/IR/Attributes.h"
 #include "llvm/IR/DataLayout.h"
+#include "llvm/TargetParser/Host.h"
+#include "llvm/TargetParser/SubtargetFeature.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/LegacyPassManager.h"
 #include "llvm/IR/Module.h"
@@ -66,6 +68,8 @@ struct HartMlirContext {
   HartMlirContext()
       : builder(&mlirCtx),
         dataLayout("") {
+    mlirCtx.disableMultithreading();
+    mlirCtx.printOpOnDiagnostic(false);
     mlirCtx.getOrLoadDialect<func::FuncDialect>();
     mlirCtx.getOrLoadDialect<arith::ArithDialect>();
     mlirCtx.getOrLoadDialect<scf::SCFDialect>();
@@ -222,14 +226,34 @@ int32_t HartMlirSetTarget(void *ctx_p, const char *triple_c, int32_t opt_level,
     cgOpt = llvm::CodeGenOptLevel::Aggressive;
 
   llvm::TargetOptions opt;
+  opt.MCOptions.AsmVerbose = false;
+  if (opt_level == 0) {
+    opt.EnableFastISel = true;
+    opt.NoTrapAfterNoreturn = true;
+  }
+  std::string cpu = "generic";
+  std::string features;
+  if (opt_level >= 3) {
+    cpu = llvm::sys::getHostCPUName().str();
+    if (cpu.empty())
+      cpu = "generic";
+    llvm::StringMap<bool> featMap = llvm::sys::getHostCPUFeatures();
+    llvm::SubtargetFeatures subFeats;
+    for (auto &kv : featMap)
+      subFeats.AddFeature(kv.first(), kv.second);
+    features = subFeats.getString();
+  }
   delete ctx->tm;
-  ctx->tm = target->createTargetMachine(llvm::Triple(tripleStr), "generic", "",
-                                        opt, llvm::Reloc::PIC_, std::nullopt,
-                                        cgOpt);
+  ctx->tm = target->createTargetMachine(llvm::Triple(tripleStr), cpu, features,
+                                        opt, llvm::Reloc::Static,
+                                        llvm::CodeModel::Small, cgOpt);
   if (!ctx->tm) {
     if (err_out)
       *err_out = dupCStr("failed to create TargetMachine");
     return 1;
+  }
+  if (opt_level == 0) {
+    ctx->tm->setFastISel(true);
   }
   ctx->dataLayout = ctx->tm->createDataLayout();
   return 0;
@@ -1128,6 +1152,7 @@ int32_t HartMlirLowerAndEmitObject(void *ctx_p, void *mod_p, int32_t opt_level,
   // 1. Lower scf -> cf first
   {
     PassManager pm(&ctx->mlirCtx);
+    pm.enableVerifier(false);
     pm.addPass(createSCFToControlFlowPass());
     if (failed(pm.run(mod))) {
       if (err_out)
@@ -1168,14 +1193,22 @@ int32_t HartMlirLowerAndEmitObject(void *ctx_p, void *mod_p, int32_t opt_level,
     }
   }
 
-  // 2b. Reconcile any unrealized conversion casts (e.g. func.constant -> !llvm.ptr)
+  // 2b. Reconcile any unrealized conversion casts (only run pass if present)
   {
-    PassManager pm(&ctx->mlirCtx);
-    pm.addPass(createReconcileUnrealizedCastsPass());
-    if (failed(pm.run(mod))) {
-      if (err_out)
-        *err_out = dupCStr("MLIR reconcile-unrealized-casts pass failed");
-      return 1;
+    bool hasUnrealized = false;
+    mod.walk([&](UnrealizedConversionCastOp) {
+      hasUnrealized = true;
+      return WalkResult::interrupt();
+    });
+    if (hasUnrealized) {
+      PassManager pm(&ctx->mlirCtx);
+      pm.enableVerifier(false);
+      pm.addPass(createReconcileUnrealizedCastsPass());
+      if (failed(pm.run(mod))) {
+        if (err_out)
+          *err_out = dupCStr("MLIR reconcile-unrealized-casts pass failed");
+        return 1;
+      }
     }
   }
 
@@ -1191,34 +1224,45 @@ int32_t HartMlirLowerAndEmitObject(void *ctx_p, void *mod_p, int32_t opt_level,
   llvmMod->setDataLayout(ctx->dataLayout);
   llvmMod->setTargetTriple(ctx->tm->getTargetTriple());
 
-  // 3. Verify LLVM IR module
-  std::string verifyErr;
-  llvm::raw_string_ostream vos(verifyErr);
-  if (llvm::verifyModule(*llvmMod, &vos)) {
-    if (err_out)
-      *err_out = dupCStr("LLVM module verification failed: " + verifyErr);
-    return 1;
+  // 3. Verify LLVM IR module (skip at -O0 for faster debug builds)
+  if (opt_level > 0) {
+    std::string verifyErr;
+    llvm::raw_string_ostream vos(verifyErr);
+    if (llvm::verifyModule(*llvmMod, &vos)) {
+      if (err_out)
+        *err_out = dupCStr("LLVM module verification failed: " + verifyErr);
+      return 1;
+    }
   }
 
-  // 4. Optional optimization passes & ThinLTO bitcode emission
-  std::string outPathStr = out_obj_path ? out_obj_path : "";
-  bool emitBitcode = outPathStr.size() >= 3 &&
-                     outPathStr.compare(outPathStr.size() - 3, 3, ".bc") == 0;
-  if (opt_level > 0) {
-    // Internalize non-main functions for whole-program / ThinLTO inlining
-    if (opt_level >= 3) {
-      for (llvm::Function &F : *llvmMod) {
-        if (!F.isDeclaration() && F.getName() != "main" &&
-            F.hasExternalLinkage()) {
+  // 4. Optional optimization passes
+  // Hart has no exceptions or stack unwinding; strip unwind tables and mark nounwind.
+  for (llvm::Function &F : *llvmMod) {
+    if (!F.isDeclaration()) {
+      F.setUWTableKind(llvm::UWTableKind::None);
+      if (opt_level > 0) {
+        F.addFnAttr(llvm::Attribute::NoUnwind);
+        if (opt_level >= 3 && F.getName() != "main" && F.hasExternalLinkage()) {
           F.setLinkage(llvm::GlobalValue::InternalLinkage);
         }
       }
     }
+  }
+  if (opt_level > 0) {
     llvm::LoopAnalysisManager lam;
     llvm::FunctionAnalysisManager fam;
     llvm::CGSCCAnalysisManager cgam;
     llvm::ModuleAnalysisManager mam;
-    llvm::PassBuilder pb(ctx->tm);
+    llvm::PipelineTuningOptions pto;
+    if (opt_level >= 3) {
+      pto.LoopInterleaving = true;
+      pto.LoopVectorization = true;
+      pto.SLPVectorization = true;
+      pto.LoopUnrolling = true;
+      pto.MergeFunctions = true;
+      pto.InlinerThreshold = 1000;
+    }
+    llvm::PassBuilder pb(ctx->tm, pto);
     pb.registerModuleAnalyses(mam);
     pb.registerCGSCCAnalyses(cgam);
     pb.registerFunctionAnalyses(fam);
@@ -1228,13 +1272,11 @@ int32_t HartMlirLowerAndEmitObject(void *ctx_p, void *mod_p, int32_t opt_level,
                                      ? llvm::OptimizationLevel::O1
                                      : (opt_level == 2 ? llvm::OptimizationLevel::O2
                                                        : llvm::OptimizationLevel::O3);
-    llvm::ModulePassManager mpm =
-        emitBitcode ? pb.buildThinLTOPreLinkDefaultPipeline(ol)
-                    : pb.buildPerModuleDefaultPipeline(ol);
+    llvm::ModulePassManager mpm = pb.buildPerModuleDefaultPipeline(ol);
     mpm.run(*llvmMod, mam);
   }
 
-  // 5. Emit ThinLTO bitcode (.bc) or object file (.o)
+  // 5. Emit object file (.o)
   std::error_code ec;
   llvm::raw_fd_ostream dest(out_obj_path, ec, llvm::sys::fs::OF_None);
   if (ec) {
@@ -1242,12 +1284,7 @@ int32_t HartMlirLowerAndEmitObject(void *ctx_p, void *mod_p, int32_t opt_level,
       *err_out = dupCStr("failed to open output object file: " + ec.message());
     return 1;
   }
-
-  if (emitBitcode) {
-    llvm::WriteBitcodeToFile(*llvmMod, dest);
-    dest.flush();
-    return 0;
-  }
+  dest.SetBufferSize(1 << 20);
 
   llvm::legacy::PassManager cgPm;
   if (ctx->tm->addPassesToEmitFile(cgPm, dest, nullptr,
