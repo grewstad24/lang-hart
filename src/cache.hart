@@ -19,21 +19,21 @@ fun HashMixStr (seed u64, s String) u64 {
 }
 
 fun HashMixU64 (seed u64, v u64) u64 {
-    return hash::Wyhash(v.&.Cast!()[u8.&], Cast!(8)[usize], seed)
+    return hash::Wyhash(v.&.Cast!()[usize].Cast!()[u8.&], Cast!(8)[usize], seed)
 }
 
-fun SanitizeCacheName (@heap heap::Heap.&, name String) Result[text::MutDynamicString, heap::HeapError] {
+fun SanitizeCacheName (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, name String) Result[text::MutDynamicString, heap::HeapError] {
     mut out = text::EmptyMutDynamicString()
     repeat name.len using i {
         b = name[i]
         ok = IsFmtAlnum(b).Or(b == 95).Or(b == 45)
         if {
-            ok => text::PushByte(out.&mut, b).Must()
-            else => text::PushByte(out.&mut, 95).Must()
+            ok => text::PushByte(out.&mut, b).Must(@src Src!())
+            else => text::PushByte(out.&mut, 95).Must(@src Src!())
         }
     }
     if {
-        out.len == 0 => text::Push(out.&mut, "anon").Must()
+        out.len == 0 => text::Push(out.&mut, "anon").Must(@src Src!())
     }
     return out
 }
@@ -66,13 +66,13 @@ fun FnFingerprint (arena AstArena.&, mod_name String, df Definition, file_hash u
     return h
 }
 
-fun FormatHexU64 (@heap heap::Heap.&, v u64) Result[text::MutDynamicString, heap::HeapError] {
+fun FormatHexU64 (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, v u64) Result[text::MutDynamicString, heap::HeapError] {
     mut out = text::EmptyMutDynamicString()
-    text::PushU64(out.&mut, v).Must()
+    text::PushU64(out.&mut, v).Must(@src Src!())
     return out
 }
 
-fun IsCacheHit (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, fp_path String, expected String) Bool {
+fun IsCacheHit (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, fp_path String, expected String) Bool {
     res = fs::ReadFile(fp_path)
     match res using m {
         text::DynamicString => {
@@ -84,55 +84,55 @@ fun IsCacheHit (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLoc
     }
 }
 
-fun SaveCacheFp (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, fp_path String, value String) :none {
+fun SaveCacheFp (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, fp_path String, value String) :none {
     fs::WriteFile(fp_path, value).Discard()
     return :none
 }
 
-fun BuildFnFpPath (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, fns_dir String, fn_name String, suffix String) Result[text::MutDynamicString, String] {
-    mut sfn = SanitizeCacheName(fn_name).Must()
+fun BuildFnFpPath (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, fns_dir String, fn_name String, suffix String) Result[text::MutDynamicString, String] {
+    mut sfn = SanitizeCacheName(fn_name).Must(@src Src!())
     defer text::MutFree(sfn.&mut)
 
     mut p = text::EmptyMutDynamicString()
-    text::Push(p.&mut, fns_dir).Must()
-    text::Push(p.&mut, "/").Must()
-    text::Push(p.&mut, text::MutAsString(sfn)).Must()
-    text::Push(p.&mut, suffix).Must()
+    text::Push(p.&mut, fns_dir).Must(@src Src!())
+    text::Push(p.&mut, "/").Must(@src Src!())
+    text::Push(p.&mut, text::MutAsString(sfn)).Must(@src Src!())
+    text::Push(p.&mut, suffix).Must(@src Src!())
     return p
 }
 
-fun MakeModFnsDir (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, cache_dir String, mod_name String) Result[text::MutDynamicString, String] {
-    mut smod = SanitizeCacheName(mod_name).Must()
+fun MakeModFnsDir (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, cache_dir String, mod_name String) Result[text::MutDynamicString, String] {
+    mut smod = SanitizeCacheName(mod_name).Must(@src Src!())
     defer text::MutFree(smod.&mut)
     mut fns_dir = text::EmptyMutDynamicString()
-    text::Push(fns_dir.&mut, cache_dir).Must()
-    text::Push(fns_dir.&mut, "/").Must()
-    text::Push(fns_dir.&mut, text::MutAsString(smod)).Must()
-    text::Push(fns_dir.&mut, ".fns").Must()
+    text::Push(fns_dir.&mut, cache_dir).Must(@src Src!())
+    text::Push(fns_dir.&mut, "/").Must(@src Src!())
+    text::Push(fns_dir.&mut, text::MutAsString(smod)).Must(@src Src!())
+    text::Push(fns_dir.&mut, ".fns").Must(@src Src!())
     dir::MkdirAll(text::MutAsString(fns_dir)).Discard()
     return fns_dir
 }
 
-fun UpdateSemaCache (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, arena AstArena.&, files heap::MutVec[ParsedFile], cache_dir String) CacheStats {
+fun UpdateSemaCache (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, arena AstArena.&, files heap::MutVec[ParsedFile], cache_dir String) CacheStats {
     dir::MkdirAll(cache_dir).Discard()
     mut cached = Cast!(0)[usize]
     mut total = Cast!(0)[usize]
 
     mut global_salt = text::EmptyMutDynamicString()
-    text::Push(global_salt.&mut, "hart-sema-v1").Must()
+    text::Push(global_salt.&mut, "hart-sema-v1").Must(@src Src!())
     defer text::MutFree(global_salt.&mut)
 
     for heap::MutVecAsSlice(files) using pf {
         file_h = HashMixStr(Cast!(0)[u64], pf.file_path)
-        mut fns_dir = MakeModFnsDir(cache_dir, pf.module_name).Must()
+        mut fns_dir = MakeModFnsDir(cache_dir, pf.module_name).Must(@src Src!())
         fns_dir_s = text::MutAsString(fns_dir)
         for heap::MutVecAsSlice(pf.definitions) using df {
             if {
                 df.has_sig => {
                     total += 1
                     fp = FnFingerprint(arena, pf.module_name, df, file_h, text::MutAsString(global_salt))
-                    mut fp_s = FormatHexU64(fp).Must()
-                    mut fp_path = BuildFnFpPath(fns_dir_s, df.name, ".sema.fp").Must()
+                    mut fp_s = FormatHexU64(fp).Must(@src Src!())
+                    mut fp_path = BuildFnFpPath(fns_dir_s, df.name, ".sema.fp").Must(@src Src!())
                     if {
                         IsCacheHit(text::MutAsString(fp_path), text::MutAsString(fp_s)) => cached += 1
                         else => SaveCacheFp(text::MutAsString(fp_path), text::MutAsString(fp_s))
@@ -147,33 +147,33 @@ fun UpdateSemaCache (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src Sour
     return.{ cached cached, total total }
 }
 
-fun UpdateCodegenCache (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, arena AstArena.&, files heap::MutVec[ParsedFile], cache_dir String, arch String, triple String) CacheStats {
+fun UpdateCodegenCache (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, arena AstArena.&, files heap::MutVec[ParsedFile], cache_dir String, arch String, triple String) CacheStats {
     dir::MkdirAll(cache_dir).Discard()
     mut cached = Cast!(0)[usize]
     mut total = Cast!(0)[usize]
 
     mut salt = text::EmptyMutDynamicString()
-    text::Push(salt.&mut, "hart-cg-v1:").Must()
-    text::Push(salt.&mut, triple).Must()
+    text::Push(salt.&mut, "hart-cg-v1:").Must(@src Src!())
+    text::Push(salt.&mut, triple).Must(@src Src!())
     defer text::MutFree(salt.&mut)
 
     mut suffix = text::EmptyMutDynamicString()
-    text::Push(suffix.&mut, ".").Must()
-    text::Push(suffix.&mut, arch).Must()
-    text::Push(suffix.&mut, ".fp").Must()
+    text::Push(suffix.&mut, ".").Must(@src Src!())
+    text::Push(suffix.&mut, arch).Must(@src Src!())
+    text::Push(suffix.&mut, ".fp").Must(@src Src!())
     defer text::MutFree(suffix.&mut)
 
     for heap::MutVecAsSlice(files) using pf {
         file_h = HashMixStr(Cast!(0)[u64], pf.file_path)
-        mut fns_dir = MakeModFnsDir(cache_dir, pf.module_name).Must()
+        mut fns_dir = MakeModFnsDir(cache_dir, pf.module_name).Must(@src Src!())
         fns_dir_s = text::MutAsString(fns_dir)
         for heap::MutVecAsSlice(pf.definitions) using df {
             if {
                 df.has_sig => {
                     total += 1
                     fp = FnFingerprint(arena, pf.module_name, df, file_h, text::MutAsString(salt))
-                    mut fp_s = FormatHexU64(fp).Must()
-                    mut fp_path = BuildFnFpPath(fns_dir_s, df.name, text::MutAsString(suffix)).Must()
+                    mut fp_s = FormatHexU64(fp).Must(@src Src!())
+                    mut fp_path = BuildFnFpPath(fns_dir_s, df.name, text::MutAsString(suffix)).Must(@src Src!())
                     if {
                         IsCacheHit(text::MutAsString(fp_path), text::MutAsString(fp_s)) => cached += 1
                         else => SaveCacheFp(text::MutAsString(fp_path), text::MutAsString(fp_s))

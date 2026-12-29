@@ -7,11 +7,10 @@ fun Main (args Slice[String]) s32 {
     @fs = fs::default_fs.&
     @heap = heap::default_heap.&
     @logger = default_logger
-    @src = Src!()
 
     if {
         args.len < 2 => {
-            Log(.(:usage, "hart <build|check|run|fmt|version> [args]"))
+            Log(.{ usage "hart <build|check|run|fmt|version> [args]" })
             return 1
         }
     }
@@ -20,7 +19,7 @@ fun Main (args Slice[String]) s32 {
 
     if {
         text::Eq(sub, "version") => {
-            Log(.(:hart, "0.1.0"))
+            Log(.{ hart "0.1.0" })
             return 0
         }
         text::Eq(sub, "fmt") => {
@@ -43,8 +42,8 @@ fun Main (args Slice[String]) s32 {
                             }
                             Error[String] => {
                                 match m_val using ew {
-                                    (:error, String) => Log(.(:error, ew.1))
-                                    :error => Log(.(:error, "fmt failed"))
+                                    ErrorWithReason[String] => Log(.{ error ew.error })
+                                    :error => Log(.{ error "fmt failed" })
                                 }
                                 return 1
                             }
@@ -64,8 +63,8 @@ fun Main (args Slice[String]) s32 {
                         }
                         Error[String] => {
                             match m_val using ew {
-                                (:error, String) => Log(.(:error, ew.1))
-                                :error => Log(.(:error, "fmt failed"))
+                                ErrorWithReason[String] => Log(.{ error ew.error })
+                                :error => Log(.{ error "fmt failed" })
                             }
                             return 1
                         }
@@ -89,13 +88,13 @@ fun Main (args Slice[String]) s32 {
             res = compiler::CompileProject(toml_path, :true)
             match res using m_val {
                 String => {
-                    Log(.(:check_ok, toml_path))
+                    Log(.{ check_ok toml_path })
                     return 0
                 }
                 Error[String] => {
                     match m_val using ew {
-                        (:error, String) => Log(.(:error, ew.1))
-                        :error => Log(.(:error, "check failed"))
+                        ErrorWithReason[String] => Log(.{ error ew.error })
+                        :error => Log(.{ error "check failed" })
                     }
                     return 1
                 }
@@ -105,13 +104,13 @@ fun Main (args Slice[String]) s32 {
             res = compiler::CompileProject(toml_path, :false)
             match res using m_val {
                 String => {
-                    Log(.(:build_ok, m_val))
+                    Log(.{ build_ok m_val })
                     return 0
                 }
                 Error[String] => {
                     match m_val using ew {
-                        (:error, String) => Log(.(:error, ew.1))
-                        :error => Log(.(:error, "build failed"))
+                        ErrorWithReason[String] => Log(.{ error ew.error })
+                        :error => Log(.{ error "build failed" })
                     }
                     return 1
                 }
@@ -130,15 +129,15 @@ fun Main (args Slice[String]) s32 {
                 }
                 Error[String] => {
                     match m_val using ew {
-                        (:error, String) => Log(.(:error, ew.1))
-                        :error => Log(.(:error, "build failed"))
+                        ErrorWithReason[String] => Log(.{ error ew.error })
+                        :error => Log(.{ error "build failed" })
                     }
                     return 1
                 }
             }
         }
         else => {
-            Log(.(:error,.{ unknown_command sub }))
+            Log(.{ error .{ unknown_command sub } })
             return 1
         }
     }

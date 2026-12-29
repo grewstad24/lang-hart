@@ -16,6 +16,7 @@ type BuildConfig {
     native Bool
     opt_level OptLevel
     source_dirs heap::Vec[String]
+    precomp_dirs heap::Vec[String]
 }
 
 fun ParseBuildTarget (s String) Result[BuildTarget, String] {
@@ -24,15 +25,19 @@ fun ParseBuildTarget (s String) Result[BuildTarget, String] {
         text::Eq(s, "x86_64").Or(text::Eq(s, "x64").Or(text::Eq(s, "amd64"))) => return :x86_64
         text::Eq(s, "aarch64").Or(text::Eq(s, "arm64")) => return :aarch64
         text::Eq(s, "both").Or(text::Eq(s, "all")) => return :both
-        else => return.(:error, "unknown target in build.toml")
+        else => return.{ error "unknown target in build.toml" }
     }
 }
 
-fun LoadBuildConfig (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, toml_path String) Result[BuildConfig, String] {
+fun LoadBuildConfig (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, toml_path String) Result[BuildConfig, String] {
     content_res = fs::ReadFile(toml_path)
     mut content = match content_res using m_val {
         text::DynamicString => m_val
-        Error[fs::FsError] => return.(:error, "failed to read build.toml")
+        Error[fs::FsError] => {
+            loc = Src!()
+            Log(.{ error m_val, path toml_path, file loc.file, line loc.line })
+            return.{ error "failed to read build.toml" }
+        }
     }
     defer text::Free(content.&mut)
 
@@ -40,7 +45,11 @@ fun LoadBuildConfig (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src Sour
     table_res = toml::Parse(content_str)
     mut table = match table_res using m_val {
         toml::TomlTable => m_val
-        Error[toml::TomlError] => return.(:error, "failed to parse build.toml")
+        Error[toml::TomlError] => {
+            loc = Src!()
+            Log(.{ error m_val, path toml_path, file loc.file, line loc.line })
+            return.{ error "failed to parse build.toml" }
+        }
     }
     defer toml::Free(table.&mut)
 
@@ -53,13 +62,13 @@ fun LoadBuildConfig (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src Sour
     mut native = Cast!(:false)[Bool]
     mut has_native = Cast!(:false)[Bool]
     mut opt_level = Cast!(:none)[OptLevel]
-    mut has_opt = Cast!(:false)[Bool]
     mut source_dirs = heap::EmptyMutVec()[String]
+    mut precomp_dirs = heap::EmptyMutVec()[String]
 
     entries_res = hash::MapEntries(table)
     mut entries = match entries_res using m_val {
         heap::Vec[{ key String, val toml::TomlValue }] => m_val
-        Error[heap::HeapError] => return.(:error, "out of memory")
+        Error[heap::HeapError] => return.{ error "out of memory" }
     }
     defer heap::VecFree(entries.&mut)
 
@@ -73,10 +82,10 @@ fun LoadBuildConfig (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src Sour
                         joined = path::JoinPath(root_dir, text::AsString(m_val))
                         match joined using j_val {
                             String => output_dir = j_val
-                            Error[heap::HeapError] => return.(:error, "out of memory")
+                            Error[heap::HeapError] => return.{ error "out of memory" }
                         }
                     }
-                    else => return.(:error, "output_dir must be a string")
+                    else => return.{ error "output_dir must be a string" }
                 }
             }
             text::Eq(k, "binary") => {
@@ -86,10 +95,10 @@ fun LoadBuildConfig (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src Sour
                         dup = text::FromString(s)
                         match dup using d_val {
                             text::DynamicString => binary_name = text::AsString(d_val)
-                            Error[heap::HeapError] => return.(:error, "out of memory")
+                            Error[heap::HeapError] => return.{ error "out of memory" }
                         }
                     }
-                    else => return.(:error, "binary must be a string")
+                    else => return.{ error "binary must be a string" }
                 }
             }
             text::Eq(k, "profile") => {
@@ -99,10 +108,10 @@ fun LoadBuildConfig (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src Sour
                         if {
                             text::Eq(s, "debug") => profile = :debug
                             text::Eq(s, "release") => profile = :release
-                            else => return.(:error, "unknown profile")
+                            else => return.{ error "unknown profile" }
                         }
                     }
-                    else => return.(:error, "profile must be a string")
+                    else => return.{ error "profile must be a string" }
                 }
             }
             text::Eq(k, "native") => {
@@ -111,34 +120,18 @@ fun LoadBuildConfig (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src Sour
                         native = m_val
                         has_native = :true
                     }
-                    else => return.(:error, "native must be a bool")
+                    else => return.{ error "native must be a bool" }
                 }
             }
             text::Eq(k, "target").Or(text::Eq(k, "targets")) => {
                 match v using m_val {
                     text::DynamicString => {
                         s = text::AsString(m_val)
-                        t = ParseBuildTarget(s).Must()
+                        t = ParseBuildTarget(s).Must(@src Src!())
                         target = t
                         target_explicit = :true
                     }
-                    else => return.(:error, "target must be a string")
-                }
-            }
-            text::Eq(k, "opt_level") => {
-                match v using m_val {
-                    text::DynamicString => {
-                        has_opt = :true
-                        s = text::AsString(m_val)
-                        if {
-                            text::Eq(s, "none").Or(text::Eq(s, "0")) => opt_level = :none
-                            text::Eq(s, "less").Or(text::Eq(s, "1")) => opt_level = :less
-                            text::Eq(s, "default").Or(text::Eq(s, "2")) => opt_level = :default
-                            text::Eq(s, "aggressive").Or(text::Eq(s, "3")) => opt_level = :aggressive
-                            else => return.(:error, "unknown opt_level")
-                        }
-                    }
-                    else => return.(:error, "opt_level must be a string")
+                    else => return.{ error "target must be a string" }
                 }
             }
             text::Eq(k, "sources").Or(text::Eq(k, "paths").Or(text::Eq(k, "dirs"))) => {
@@ -151,28 +144,45 @@ fun LoadBuildConfig (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src Sour
                                     s_str = text::AsString(s_val)
                                     joined = path::JoinPath(root_dir, s_str)
                                     match joined using jp {
-                                        String => heap::VecPush(source_dirs.&mut, jp).Must()
-                                        Error[heap::HeapError] => return.(:error, "out of memory")
+                                        String => heap::VecPush(source_dirs.&mut, jp).Must(@src Src!())
+                                        Error[heap::HeapError] => return.{ error "out of memory" }
                                     }
                                 }
-                                else => return.(:error, "sources must contain strings")
+                                else => return.{ error "sources must contain strings" }
                             }
                         }
                     }
-                    else => return.(:error, "sources must be an array")
+                    else => return.{ error "sources must be an array" }
                 }
             }
-            else => return.(:error, "unknown build.toml key")
+            text::Eq(k, "precomp") => {
+                match v using m_val {
+                    heap::MutHeapPtr[toml::TomlArray] => {
+                        arr_val = m_val.ptr.*
+                        for heap::VecAsSlice(arr_val) using item {
+                            match item using s_val {
+                                text::DynamicString => {
+                                    s_str = text::AsString(s_val)
+                                    joined = path::JoinPath(root_dir, s_str)
+                                    match joined using jp {
+                                        String => heap::VecPush(precomp_dirs.&mut, jp).Must(@src Src!())
+                                        Error[heap::HeapError] => return.{ error "out of memory" }
+                                    }
+                                }
+                                else => return.{ error "precomp must contain strings" }
+                            }
+                        }
+                    }
+                    else => return.{ error "precomp must be an array" }
+                }
+            }
+            else => return.{ error "unknown build.toml key" }
         }
     }
 
-    if {
-        Not(has_opt) => {
-            match profile {
-                :debug => opt_level = :none
-                :release => opt_level = :default
-            }
-        }
+    match profile {
+        :debug => opt_level = :none
+        :release => opt_level = :aggressive
     }
     if {
         Not(has_native) => {
@@ -186,8 +196,8 @@ fun LoadBuildConfig (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src Sour
         source_dirs.len == 0 => {
             dup = text::FromString(root_dir)
             match dup using m_val {
-                text::DynamicString => heap::VecPush(source_dirs.&mut, text::AsString(m_val)).Must()
-                Error[heap::HeapError] => return.(:error, "out of memory")
+                text::DynamicString => heap::VecPush(source_dirs.&mut, text::AsString(m_val)).Must(@src Src!())
+                Error[heap::HeapError] => return.{ error "out of memory" }
             }
         }
     }
@@ -202,5 +212,6 @@ fun LoadBuildConfig (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src Sour
         native native,
         opt_level opt_level,
         source_dirs Cast!(source_dirs)[heap::Vec[String]],
+        precomp_dirs Cast!(precomp_dirs)[heap::Vec[String]],
     }
 }
