@@ -1,0 +1,269 @@
+mod zip
+use core::*
+
+pub {
+    ZipEntry
+    ZipArchive
+    OpenSelfZip
+    ListPrefix
+    ReadEntry
+    FreeArchive
+}
+
+type ZipEntry {
+    name text::DynamicString
+    local_offset u64
+    comp_size u64
+    uncomp_size u64
+    method u16
+}
+
+type ZipArchive {
+    file fs::File
+    entries heap::MutVec[ZipEntry]
+}
+
+fun ReadU16LE (bs Slice[u8], off usize) u16 {
+    b0 = Cast!(bs[off])[u16]
+    b1 = Cast!(bs[off + 1])[u16]
+    return b0 + (b1 * 256)
+}
+
+fun ReadU32LE (bs Slice[u8], off usize) u32 {
+    b0 = Cast!(bs[off])[u32]
+    b1 = Cast!(bs[off + 1])[u32]
+    b2 = Cast!(bs[off + 2])[u32]
+    b3 = Cast!(bs[off + 3])[u32]
+    return b0 + (b1 * 256) + (b2 * 65536) + (b3 * 16777216)
+}
+
+fun FindEocd (bs Slice[u8]) Option[usize] {
+    if {
+        bs.len < 22 => return :none
+    }
+    mut i = bs.len - 22
+    while :true {
+        if {
+            And(bs[i] == 80, And(bs[i + 1] == 75, And(bs[i + 2] == 5, bs[i + 3] == 6))) => return i
+        }
+        if {
+            i == 0 => break
+        }
+        i -= 1
+    }
+    return :none
+}
+
+fun ReadExactAt (@fs fs::Fs.&, file fs::File, offset u64, buf u8.&mut, count usize) Result[:none, String] {
+    match fs::Seek(file, Cast!(offset)[s64], Cast!(:start)[fs::SeekWhence]) {
+        Error[fs::FsError] => return.{ error "zip seek failed" }
+        else => :none
+    }
+    mut got = Cast!(0)[usize]
+    while got < count {
+        dst = (Cast!(buf)[usize] + got).Cast!()[u8.&mut]
+        match fs::Read(file, dst, count - got) using r {
+            { bytes_read usize } => {
+                if {
+                    r.bytes_read == 0 => return.{ error "unexpected EOF in zip" }
+                }
+                got += r.bytes_read
+            }
+            Error[fs::FsError] => return.{ error "zip read failed" }
+        }
+    }
+    return :none
+}
+
+fun OpenSelfZip (@fs fs::Fs.&, @heap heap::Heap.&, out ZipArchive.&mut) Result[:none, String] {
+    file = match fs::Open("/proc/self/exe", Cast!(:read)[fs::OpenMode]) using r {
+        fs::File => r
+        Error[fs::FsError] => return.{ error "failed to open /proc/self/exe" }
+    }
+    file_size = match fs::Seek(file, 0, Cast!(:end)[fs::SeekWhence]) using r {
+        { position u64 } => r.position
+        Error[fs::FsError] => {
+            fs::Close(file).Discard()
+            return.{ error "failed to seek /proc/self/exe" }
+        }
+    }
+    if {
+        file_size < 22 => {
+            fs::Close(file).Discard()
+            return.{ error "file too small for zip" }
+        }
+    }
+    mut tail_len = Cast!(65557)[usize]
+    if {
+        file_size < Cast!(tail_len)[u64] => tail_len = Cast!(file_size)[usize]
+    }
+    tail_off = file_size - Cast!(tail_len)[u64]
+    tail_raw = match heap::Alloc(.{ size tail_len, align Cast!(1)[usize] }) using r {
+        heap::MutHeapPtr[opaque] => r
+        Error[heap::HeapError] => {
+            fs::Close(file).Discard()
+            return.{ error "oom allocating zip tail buffer" }
+        }
+    }
+    defer heap::Dealloc(tail_raw).Discard()
+    tail_ptr = tail_raw.ptr.Cast!()[u8.&mut]
+    match ReadExactAt(file, tail_off, tail_ptr, tail_len) {
+        Error[String] => {
+            fs::Close(file).Discard()
+            return.{ error "failed to read zip tail" }
+        }
+        else => :none
+    }
+    tail_bs =.{ ptr Cast!(tail_ptr)[u8.&], len tail_len }
+    eocd_rel = match FindEocd(tail_bs) using r {
+        usize => r
+        :none => {
+            fs::Close(file).Discard()
+            return.{ error "embedded zip directory not found" }
+        }
+    }
+    eocd_abs = tail_off + Cast!(eocd_rel)[u64]
+    total_entries = Cast!(ReadU16LE(tail_bs, eocd_rel + 10))[usize]
+    cd_size = Cast!(ReadU32LE(tail_bs, eocd_rel + 12))[usize]
+    cd_off_raw = Cast!(ReadU32LE(tail_bs, eocd_rel + 16))[u64]
+    mut cd_off = cd_off_raw
+    mut base_off = Cast!(0)[u64]
+    if {
+        (cd_off_raw + Cast!(cd_size)[u64]) != eocd_abs => {
+            if {
+                eocd_abs >= (cd_off_raw + Cast!(cd_size)[u64]) => {
+                    base_off = eocd_abs - (cd_off_raw + Cast!(cd_size)[u64])
+                    cd_off = eocd_abs - Cast!(cd_size)[u64]
+                }
+            }
+        }
+    }
+    cd_raw = match heap::Alloc(.{ size cd_size, align Cast!(1)[usize] }) using r {
+        heap::MutHeapPtr[opaque] => r
+        Error[heap::HeapError] => {
+            fs::Close(file).Discard()
+            return.{ error "oom allocating zip central dir" }
+        }
+    }
+    defer heap::Dealloc(cd_raw).Discard()
+    cd_ptr = cd_raw.ptr.Cast!()[u8.&mut]
+    match ReadExactAt(file, cd_off, cd_ptr, cd_size) {
+        Error[String] => {
+            fs::Close(file).Discard()
+            return.{ error "failed to read zip central dir" }
+        }
+        else => :none
+    }
+    bs =.{ ptr Cast!(cd_ptr)[u8.&], len cd_size }
+    mut entries = heap::EmptyMutVec()[ZipEntry]
+    mut pos = Cast!(0)[usize]
+    repeat total_entries {
+        if {
+            (pos + 46) > bs.len => break
+        }
+        if {
+            Not(And(bs[pos] == 80, And(bs[pos + 1] == 75, And(bs[pos + 2] == 1, bs[pos + 3] == 2)))) => break
+        }
+        method = ReadU16LE(bs, pos + 10)
+        comp_size = Cast!(ReadU32LE(bs, pos + 20))[u64]
+        uncomp_size = Cast!(ReadU32LE(bs, pos + 24))[u64]
+        name_len = Cast!(ReadU16LE(bs, pos + 28))[usize]
+        extra_len = Cast!(ReadU16LE(bs, pos + 30))[usize]
+        comment_len = Cast!(ReadU16LE(bs, pos + 32))[usize]
+        local_off = Cast!(ReadU32LE(bs, pos + 42))[u64] + base_off
+        if {
+            (pos + 46 + name_len) > bs.len => break
+        }
+        name_slice = text::SliceRange(.{ ptr bs.ptr, len bs.len }, pos + 46, pos + 46 + name_len)
+        name_own = match text::FromString(name_slice) using nr {
+            text::DynamicString => nr
+            Error[heap::HeapError] => return.{ error "out of memory reading zip entry" }
+        }
+        heap::VecPush(entries.&mut,.{
+            name name_own,
+            local_offset local_off,
+            comp_size comp_size,
+            uncomp_size uncomp_size,
+            method method,
+        }).Discard()
+        pos += 46 + name_len + extra_len + comment_len
+    }
+    out.* =.{
+        file file,
+        entries entries,
+    }
+    return :none
+}
+
+fun ListPrefix (@heap heap::Heap.&, z ZipArchive.&, prefix String, suffix String) Result[heap::Vec[String], String] {
+    mut out = heap::EmptyMutVec()[String]
+    es = heap::MutVecAsSlice(z.*.entries)
+    repeat es.len using i {
+        ns = text::AsString(es[i].name)
+        if {
+            And(text::StartsWith(ns, prefix), text::EndsWith(ns, suffix)) => {
+                heap::VecPush(out.&mut, ns).Discard()
+            }
+        }
+    }
+    return Cast!(out)[heap::Vec[String]]
+}
+
+fun ReadEntry (@fs fs::Fs.&, @heap heap::Heap.&, z ZipArchive.&, name String) Result[text::DynamicString, String] {
+    es = heap::MutVecAsSlice(z.*.entries)
+    repeat es.len using i {
+        e = es[i]
+        if {
+            text::Eq(text::AsString(e.name), name) => {
+                if {
+                    e.method != 0 => return.{ error "compressed zip entry not supported (use zip -0)" }
+                }
+                lh_raw = match heap::Alloc(.{ size Cast!(30)[usize], align Cast!(1)[usize] }) using r {
+                    heap::MutHeapPtr[opaque] => r
+                    Error[heap::HeapError] => return.{ error "oom reading zip header" }
+                }
+                defer heap::Dealloc(lh_raw).Discard()
+                lh_ptr = lh_raw.ptr.Cast!()[u8.&mut]
+                match ReadExactAt(z.*.file, e.local_offset, lh_ptr, 30) {
+                    Error[String] => return.{ error "failed to read zip local header" }
+                    else => :none
+                }
+                lbs =.{ ptr Cast!(lh_ptr)[u8.&], len Cast!(30)[usize] }
+                if {
+                    Not(And(lbs[0] == 80, And(lbs[1] == 75, And(lbs[2] == 3, lbs[3] == 4)))) => return.{ error "bad zip local header signature" }
+                }
+                fname_len = Cast!(ReadU16LE(lbs, 26))[u64]
+                extra_len = Cast!(ReadU16LE(lbs, 28))[u64]
+                data_off = e.local_offset + 30 + fname_len + extra_len
+                data_len = Cast!(e.uncomp_size)[usize]
+                data_raw = match heap::Alloc(.{ size data_len + 1, align Cast!(1)[usize] }) using r {
+                    heap::MutHeapPtr[opaque] => r
+                    Error[heap::HeapError] => return.{ error "oom reading zip entry data" }
+                }
+                defer heap::Dealloc(data_raw).Discard()
+                dptr = data_raw.ptr.Cast!()[u8.&mut]
+                match ReadExactAt(z.*.file, data_off, dptr, data_len) {
+                    Error[String] => return.{ error "failed to read zip entry data" }
+                    else => :none
+                }
+                sl =.{ ptr Cast!(dptr)[u8.&], len data_len }
+                match text::FromString(sl) using r {
+                    text::DynamicString => return r
+                    Error[heap::HeapError] => return.{ error "out of memory copying zip data" }
+                }
+            }
+        }
+    }
+    return.{ error "zip entry not found" }
+}
+
+fun FreeArchive (@fs fs::Fs.&, @heap heap::Heap.&, z ZipArchive.&mut) :none {
+    es = heap::MutVecAsSlice(z.*.entries)
+    repeat es.len using i {
+        mut n = es[i].name
+        text::Free(n.&mut)
+    }
+    heap::MutVecFree(z.*.entries.&mut)
+    fs::Close(z.*.file).Discard()
+    return :none
+}
