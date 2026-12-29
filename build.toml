@@ -3,5 +3,4 @@ output_dir = "build"
 profile = "debug"
 target = "native"
 sources = ["src", "std/provisional"]
-precomp = ["precomp"]
 

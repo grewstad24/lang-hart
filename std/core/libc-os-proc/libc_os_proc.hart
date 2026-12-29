@@ -1,0 +1,163 @@
+mod core::proc
+use core::*
+
+pub {
+    default_proc
+    Exit
+    Pid
+    GetEnv
+}
+
+const libc_os_proc_impl_id Cast!(1886547811)[u32]
+
+fun LibcExit (status s32) never from "exit"
+fun LibcUnderscoreExit (status s32) never from "_exit"
+fun LibcGetpid () s32 from "getpid"
+fun LibcGetenv (name u8.&) u8.& from "getenv"
+fun LibcVfork () s32 from "vfork"
+fun LibcExecvp (file u8.&, argv u8.&.&) s32 from "execvp"
+fun LibcWaitpid (pid s32, status s32.&mut, options s32) s32 from "waitpid"
+fun LibcKill (pid s32, sig s32) s32 from "kill"
+
+fun CStrLen (ptr u8.&) usize {
+    mut len = Cast!(0)[usize]
+    while (Cast!(ptr)[usize] + len).Cast!()[u8.&].* != 0 {
+        len += 1
+    }
+    return len
+}
+
+fun CopyBytes (dst u8.&mut, src u8.&, len usize) :none {
+    mut i = Cast!(0)[usize]
+    while i < len {
+        (Cast!(dst)[usize] + i).Cast!()[u8.&mut].* = (Cast!(src)[usize] + i).Cast!()[u8.&].*
+        i += 1
+    }
+    return :none
+}
+
+fun Exit (code s32) never {
+    LibcExit(code)
+}
+
+fun Pid () s32 {
+    return LibcGetpid()
+}
+
+fun GetEnv (@heap heap::Heap.&, name String) Result[Option[String], heap::HeapError] {
+    c_name = match text::NulTerminate(name) using res {
+        Error[heap::HeapError] => return res
+        else => res
+    }
+    raw = LibcGetenv(c_name.ptr)
+    heap::Dealloc(c_name).Discard()
+    if {
+        Cast!(raw)[usize] == 0 => return :none
+    }
+    return.{ ptr raw, len CStrLen(raw) }
+}
+
+# Single-allocation posix_spawnp backend:
+# - Uses clone(CLONE_VM|CLONE_VFORK) inside musl instead of copying parent page tables via fork().
+# - Packs argv pointer array + all NUL-terminated strings into one contiguous allocation.
+fun LibcOsSpawn (@heap heap::Heap.&, state opaque.&mut, program String, args Slice[String]) Result[Child, ProcError] {
+    ptr_size = LayoutOf!()[u8.&].size
+    argv_count = args.len + 2
+    argv_bytes = argv_count * ptr_size
+    mut str_bytes = program.len + 1
+    repeat args.len using i {
+        str_bytes += args[i].len + 1
+    }
+    total_bytes = argv_bytes + str_bytes
+    slab = match heap::Alloc(.{ size total_bytes, align Cast!(8)[usize] }) using res {
+        Error[heap::HeapError] => return.{ error :out_of_memory }
+        else => res
+    }
+    defer heap::Dealloc(slab).Discard()
+
+    base = slab.ptr.Cast!()[usize]
+    mut str_off = base + argv_bytes
+
+    # argv[0] = program
+    prog_c = str_off.Cast!()[u8.&mut]
+    CopyBytes(prog_c, program.ptr, program.len)
+    (str_off + program.len).Cast!()[u8.&mut].* = 0
+    base.Cast!()[u8.&.&mut].* = Cast!(prog_c)[u8.&]
+    str_off += program.len + 1
+
+    # argv[1..args.len] = args
+    repeat args.len using i {
+        a = args[i]
+        dst = str_off.Cast!()[u8.&mut]
+        CopyBytes(dst, a.ptr, a.len)
+        (str_off + a.len).Cast!()[u8.&mut].* = 0
+        slot = (base + ((i + 1) * ptr_size)).Cast!()[u8.&.&mut]
+        slot.* = Cast!(dst)[u8.&]
+        str_off += a.len + 1
+    }
+
+    # argv[args.len + 1] = NULL
+    (base + ((args.len + 1) * ptr_size)).Cast!()[usize.&mut].* = 0
+
+    pid = LibcVfork()
+    if {
+        pid == 0 => {
+            LibcExecvp(Cast!(prog_c)[u8.&], Cast!(base)[u8.&.&])
+            LibcUnderscoreExit(127)
+        }
+    }
+    if {
+        pid < 0 => return.{ error :fork_failed }
+    }
+    return.{ handle Cast!(pid)[usize].Cast!()[opaque.&], impl_id libc_os_proc_impl_id }
+}
+
+fun LibcOsWait (state opaque.&mut, child Child) Result[ExitStatus, ProcError] {
+    if {
+        child.impl_id != libc_os_proc_impl_id => return.{ error :invalid_handle }
+    }
+    pid = child.handle.Cast!()[usize].Cast!()[s32]
+    mut raw_status = 0
+    res = LibcWaitpid(pid, raw_status.&mut, 0)
+    if {
+        res < 0 => return.{ error :wait_failed }
+    }
+    low7 = raw_status % 128
+    exited = if { low7 == 0 => :true else => :false }
+    signaled = if { low7 != 0 => :true else => :false }
+    code = if {
+        exited => (raw_status / 256) % 256
+        signaled => 128 + low7
+        else => 0
+    }
+    sig = if {
+        signaled => low7
+        else => 0
+    }
+    return.{
+        raw raw_status
+        code code
+        exited exited
+        signaled signaled
+        signal sig
+    }
+}
+
+fun LibcOsKill (state opaque.&mut, child Child, sig s32) Result[:none, ProcError] {
+    if {
+        child.impl_id != libc_os_proc_impl_id => return.{ error :invalid_handle }
+    }
+    pid = child.handle.Cast!()[usize].Cast!()[s32]
+    rc = LibcKill(pid, sig)
+    return if {
+        rc == 0 => :none
+        else =>.{ error :kill_failed }
+    }
+}
+
+const default_proc.{
+    state Cast!(0)[usize].Cast!()[opaque.&mut]
+    spawn LibcOsSpawn
+    wait LibcOsWait
+    kill LibcOsKill
+}

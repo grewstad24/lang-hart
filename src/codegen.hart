@@ -3169,6 +3169,15 @@ fun CompileFilesToObjectUnit (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, 
                                                         }
                                                     }
                                                 }
+                                                text::Eq(cap.name, "proc") => {
+                                                    match hash::MapGet(cg_s.const_map, "core::proc::default_proc") using pg {
+                                                        opaque.&mut => heap::VecPush(main_args.&mut, mlir::LlvmAddressOf(@cg.*.llvm_ctx, pg)).Must(@src Src!())
+                                                        :none => {
+                                                            cnull = mlir::LlvmNull(@cg.*.llvm_ctx, ct)
+                                                            heap::VecPush(main_args.&mut, cnull).Must(@src Src!())
+                                                        }
+                                                    }
+                                                }
                                                 text::Eq(cap.name, "src") => {
                                                     sa = mlir::LlvmAlloca(@cg.*.llvm_ctx, ct)
                                                     l1 = mlir::ArithConstInt(@cg.*.llvm_ctx, i64_ty, 1, 0)

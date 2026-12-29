@@ -1,0 +1,78 @@
+mod core::proc
+use core::*
+
+pub {
+    ProcError
+    Child
+    ExitStatus
+    Proc
+    Spawn
+    Wait
+    Kill
+    Run
+    RunOk
+}
+
+type ProcError
+:not_found or
+:permission_denied or
+:fork_failed or
+:exec_failed or
+:wait_failed or
+:kill_failed or
+:invalid_handle or
+:out_of_memory or
+:unknown
+
+type Child {
+    handle opaque.&
+    impl_id u32
+}
+
+type ExitStatus {
+    raw s32
+    code s32
+    exited Bool
+    signaled Bool
+    signal s32
+}
+
+# Minimal kernel vtable: only the 3 primitive operations needed for process control.
+# Compositions (Run, RunOk) live as top-level functions below.
+type Proc {
+    state opaque.&mut
+    spawn fun (@heap heap::Heap.&, opaque.&mut, String, Slice[String]) Result[Child, ProcError]
+    wait fun (opaque.&mut, Child) Result[ExitStatus, ProcError]
+    kill fun (opaque.&mut, Child, s32) Result[:none, ProcError]
+}
+
+fun Spawn (@proc Proc.&, @heap heap::Heap.&, program String, args Slice[String]) Result[Child, ProcError] {
+    return @proc.*.spawn(@proc.*.state, program, args)
+}
+
+fun Wait (@proc Proc.&, child Child) Result[ExitStatus, ProcError] {
+    return @proc.*.wait(@proc.*.state, child)
+}
+
+fun Kill (@proc Proc.&, child Child, sig s32) Result[:none, ProcError] {
+    return @proc.*.kill(@proc.*.state, child, sig)
+}
+
+fun Run (@proc Proc.&, @heap heap::Heap.&, program String, args Slice[String]) Result[ExitStatus, ProcError] {
+    child = match Spawn(program, args) using res {
+        Error[ProcError] => return res
+        else => res
+    }
+    return Wait(child)
+}
+
+fun RunOk (@proc Proc.&, @heap heap::Heap.&, program String, args Slice[String]) Result[:none, ProcError] {
+    st = match Run(program, args) using res {
+        Error[ProcError] => return res
+        else => res
+    }
+    return if {
+        st.code == 0 => :none
+        else =>.{ error :exec_failed }
+    }
+}

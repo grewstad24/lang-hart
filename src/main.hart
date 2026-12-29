@@ -6,6 +6,7 @@ use compiler
 fun Main (args Slice[String]) s32 {
     @fs = fs::default_fs.&
     @heap = heap::default_heap.&
+    @proc = proc::default_proc.&
     @logger = default_logger
 
     if {
@@ -121,10 +122,10 @@ fun Main (args Slice[String]) s32 {
             match res using m_val {
                 String => {
                     empty_args = heap::EmptyVec()[String]
-                    st_res = process::Run(m_val, heap::VecAsSlice(empty_args))
+                    st_res = proc::Run(m_val, heap::VecAsSlice(empty_args))
                     match st_res using st_val {
-                        process::ExitStatus => return st_val.code
-                        Error[process::ProcessError] => return 1
+                        proc::ExitStatus => return st_val.code
+                        Error[proc::ProcError] => return 1
                     }
                 }
                 Error[String] => {
