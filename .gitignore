@@ -6,6 +6,8 @@ build/
 mods/
 precomp/*.a
 precomp/*.o
+**/precomp/*.a
+**/precomp/*.o
 **/*.rs.bk
 *.bc
 *.ll
