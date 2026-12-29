@@ -55,6 +55,29 @@ fun SkipNewlines (p Parser.&mut) :none {
     return :none
 }
 
+fun ExpectCommaOrNewline (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, p Parser.&mut, close_tag TokenTag) Result[:none, String] {
+    if {
+        MatchTag(p, :comma) => {
+            SkipNewlines(p)
+            return :none
+        }
+        AtTag(p, :newline) => {
+            SkipNewlines(p)
+            return :none
+        }
+        AtTag(p, close_tag) => return :none
+        else => {
+            tok = CurTok(p)
+            if {
+                p.*.silent.Not() => {
+                    RecordDiagnostic(p.*.diag, "expected `,` or newline", p.*.file_path, tok.span.line, tok.span.col, 1, "list elements on the same line must be separated by `,`", "add `,` between elements or put each element on its own line")
+                }
+            }
+            return.{ error "expected `,` or newline" }
+        }
+    }
+}
+
 fun MatchTag (p Parser.&mut, tag TokenTag) Bool {
     if {
         CurTag(p) == tag => {
@@ -119,8 +142,10 @@ fun ParseTypeList (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, p Parser.&m
             Error[String] => return r
         }
         heap::VecPush(args.&mut, t).Must(@src Src!())
-        MatchTag(p, :comma)
-        SkipNewlines(p)
+        match ExpectCommaOrNewline(p, :rbracket) using r {
+            :none => :none
+            Error[String] => return r
+        }
     }
     match ExpectTag(p, :rbracket) using r {
         Token => :none
@@ -137,8 +162,10 @@ fun ParseTypeParams (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, p Parser.
             while AtTag(p, :rbracket).Not() {
                 name = ExpectIdent(p).Must(@src Src!())
                 heap::VecPush(params.&mut, name).Must(@src Src!())
-                MatchTag(p, :comma)
-                SkipNewlines(p)
+                match ExpectCommaOrNewline(p, :rbracket) using r {
+                    :none => :none
+                    Error[String] => return r
+                }
             }
             ExpectTag(p, :rbracket).Must(@src Src!())
         }
@@ -227,8 +254,10 @@ fun ParseSingleType (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, p Parser.
                             Error[String] => return r
                         }
                         heap::VecPush(elems.&mut, elem).Must(@src Src!())
-                        MatchTag(p, :comma)
-                        SkipNewlines(p)
+                        match ExpectCommaOrNewline(p, :rbracket) using r {
+                            :none => :none
+                            Error[String] => return r
+                        }
                     }
                     match ExpectTag(p, :rbracket) using r {
                         Token => :none
@@ -252,10 +281,10 @@ fun ParseSingleType (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, p Parser.
                     Error[String] => return r
                 }
                 heap::VecPush(fields.&mut,.{ name fname, ty fty }).Must(@src Src!())
-                if {
-                    MatchTag(p, :comma) => :none
+                match ExpectCommaOrNewline(p, :rbrace) using r {
+                    :none => :none
+                    Error[String] => return r
                 }
-                SkipNewlines(p)
             }
             match ExpectTag(p, :rbrace) using r {
                 Token => :none
@@ -275,9 +304,22 @@ fun ParseSingleType (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, p Parser.
                 }
                 heap::VecPush(elems.&mut, elem).Must(@src Src!())
                 if {
-                    MatchTag(p, :comma) => has_comma = :true
+                    MatchTag(p, :comma) => {
+                        has_comma = :true
+                        SkipNewlines(p)
+                    }
+                    AtTag(p, :newline) => SkipNewlines(p)
+                    AtTag(p, :rparen) => :none
+                    else => {
+                        if {
+                            p.*.silent.Not() => {
+                                etok = CurTok(p)
+                                RecordDiagnostic(p.*.diag, "expected `,` or newline", p.*.file_path, etok.span.line, etok.span.col, 1, "list elements on the same line must be separated by `,`", "add `,` between elements or put each element on its own line")
+                            }
+                        }
+                        return.{ error "expected `,` or newline" }
+                    }
                 }
-                SkipNewlines(p)
             }
             match ExpectTag(p, :rparen) using r {
                 Token => :none
@@ -327,8 +369,10 @@ fun ParseSingleType (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, p Parser.
                         heap::VecPush(params.&mut, pty).Must(@src Src!())
                     }
                 }
-                MatchTag(p, :comma)
-                SkipNewlines(p)
+                match ExpectCommaOrNewline(p, :rparen) using r {
+                    :none => :none
+                    Error[String] => return r
+                }
             }
             match ExpectTag(p, :rparen) using r {
                 Token => :none
@@ -455,8 +499,7 @@ fun ParseSignature (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, p Parser.&
                 heap::VecPush(params.&mut,.{ name pname, ty pty }).Must(@src Src!())
             }
         }
-        MatchTag(p, :comma)
-        SkipNewlines(p)
+        ExpectCommaOrNewline(p, :rparen).Must(@src Src!())
     }
     ExpectTag(p, :rparen).Must(@src Src!())
     ret_ty = ParseType(p).Must(@src Src!())
@@ -553,8 +596,7 @@ fun ParseCallArgs (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, p Parser.&m
                 heap::VecPush(args.&mut, arg).Must(@src Src!())
             }
         }
-        MatchTag(p, :comma)
-        SkipNewlines(p)
+        ExpectCommaOrNewline(p, :rparen).Must(@src Src!())
     }
     ExpectTag(p, :rparen).Must(@src Src!())
     return.{ args args, overrides overrides }
@@ -753,8 +795,7 @@ fun ParsePrimary (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, p Parser.&mu
                     while AtTag(p, :rbracket).Not() {
                         e = ParseExpr(p).Must(@src Src!())
                         heap::VecPush(elems.&mut, e).Must(@src Src!())
-                        MatchTag(p, :comma)
-                        SkipNewlines(p)
+                        ExpectCommaOrNewline(p, :rbracket).Must(@src Src!())
                     }
                     ExpectTag(p, :rbracket).Must(@src Src!())
                     return AllocExpr(p.*.arena,.{ array_expr elems }, span)
@@ -779,8 +820,7 @@ fun ParsePrimary (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, p Parser.&mu
                                 heap::VecPush(inits.&mut,.{ has_name :true, name fname, value fval }).Must(@src Src!())
                             }
                         }
-                        MatchTag(p, :comma)
-                        SkipNewlines(p)
+                        ExpectCommaOrNewline(p, :rbrace).Must(@src Src!())
                     }
                     ExpectTag(p, :rbrace).Must(@src Src!())
                     return AllocExpr(p.*.arena,.{ struct_expr inits }, span)
@@ -943,6 +983,39 @@ fun ParsePostfix (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, p Parser.&mu
             }
             TagEq(tag, :lbracket) => {
                 saved = p.*.cursor
+                mut skip_targs = Cast!(:false)[Bool]
+                if {
+                    (saved + 1) < p.*.tokens.len => {
+                        t1 = heap::MutVecAsSlice(p.*.tokens)[saved + 1]
+                        if {
+                            TagEq(t1.kind.tag, :ident) => {
+                                t1s = t1.kind.text
+                                if {
+                                    t1s.len > 0 => {
+                                        if {
+                                            text::Eq(t1s, "Cast").Or(text::Eq(t1s, "Cast!")).Or(t1s.ptr[t1s.len - 1] == 33) => skip_targs = :true
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if {
+                    Not(skip_targs).And((saved + 2) < p.*.tokens.len) => {
+                        if {
+                            TagEq(heap::MutVecAsSlice(p.*.tokens)[saved + 2].kind.tag, :lparen) => skip_targs = :true
+                        }
+                    }
+                }
+                if {
+                    skip_targs => {
+                        p.*.cursor = saved + 1
+                        idx_expr = ParseExpr(p).Must(@src Src!())
+                        ExpectTag(p, :rbracket).Must(@src Src!())
+                        expr = AllocExpr(p.*.arena,.{ index_expr.{ expr expr, idx idx_expr } }, span)
+                    }
+                    else => {
                 prev_silent = p.*.silent
                 p.*.silent = :true
                 targs_res = ParseTypeList(p)
@@ -973,7 +1046,7 @@ fun ParsePostfix (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, p Parser.&mu
                                                     itxt.len > 0 => {
                                                         b0 = itxt.ptr[0]
                                                         if {
-                                                            (b0 >= 65).And(b0 <= 90).And(text::Eq(itxt, "Cast").Not()) => is_type_app = :true
+                                                            (b0 >= 65).And(b0 <= 90).And(text::Eq(itxt, "Cast").Not()).And(text::Eq(itxt, "Cast!").Not()).And(itxt.ptr[itxt.len - 1] != 33) => is_type_app = :true
                                                             text::Eq(itxt, "opaque").Or(text::Eq(itxt, "usize")).Or(text::Eq(itxt, "ssize")) => is_type_app = :true
                                                             text::Eq(itxt, "s8").Or(text::Eq(itxt, "s16")).Or(text::Eq(itxt, "s32")).Or(text::Eq(itxt, "s64")) => is_type_app = :true
                                                             text::Eq(itxt, "u8").Or(text::Eq(itxt, "u16")).Or(text::Eq(itxt, "u32")).Or(text::Eq(itxt, "u64")) => is_type_app = :true
@@ -1040,6 +1113,8 @@ fun ParsePostfix (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, p Parser.&mu
                         idx_expr = ParseExpr(p).Must(@src Src!())
                         ExpectTag(p, :rbracket).Must(@src Src!())
                         expr = AllocExpr(p.*.arena,.{ index_expr.{ expr expr, idx idx_expr } }, span)
+                    }
+                }
                     }
                 }
             }
