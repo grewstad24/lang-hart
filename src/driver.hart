@@ -101,27 +101,125 @@ fun CollectPrecompFilesInDir (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, 
     return :none
 }
 
+fun DrvChmod (path u8.&, mode u32) s32 from "chmod"
+
+fun ExtractEmbeddedAsset (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, z zip::ZipArchive.&, entry_name String, out_path String, make_exec Bool) Result[:none, String] {
+    exists = match dir::Exists(out_path) using r {
+        Bool => r
+        Error[dir::DirError] => Cast!(:false)[Bool]
+    }
+    if {
+        exists => return :none
+    }
+    mut data = match zip::ReadEntry(z, entry_name) using r {
+        text::DynamicString => r
+        Error[String] => return r
+    }
+    defer text::Free(data.&mut)
+    match fs::WriteFile(out_path, text::AsString(data)) {
+        Error[fs::FsError] => return.{ error "failed to write embedded toolchain asset" }
+        else => :none
+    }
+    if {
+        make_exec => {
+            mut cpath = text::EmptyMutDynamicString()
+            text::Push(cpath.&mut, out_path).Must(@src Src!())
+            text::PushByte(cpath.&mut, Cast!(0)[u8]).Must(@src Src!())
+            defer text::MutFree(cpath.&mut)
+            if {
+                DrvChmod(text::MutAsString(cpath).ptr, Cast!(493)[u32]) != 0 => {
+                    return.{ error "failed to chmod embedded mold linker" }
+                }
+            }
+        }
+    }
+    return :none
+}
+
+fun AssetExists (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, p String) Bool {
+    match dir::Exists(p) using r {
+        Bool => return r
+        Error[dir::DirError] => return :false
+    }
+}
+
+fun EnsureEmbeddedToolchain (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, arch String) Result[String, String] {
+    base_dir = "/tmp/hart-toolchain-0.1.0"
+    musl_rel = path::JoinPath("musl", arch).Must(@src Src!())
+    musl_dir = path::JoinPath(base_dir, musl_rel).Must(@src Src!())
+    mold_out = path::JoinPath(base_dir, "mold").Must(@src Src!())
+    crt1_out = path::JoinPath(musl_dir, "crt1.o").Must(@src Src!())
+    crti_out = path::JoinPath(musl_dir, "crti.o").Must(@src Src!())
+    crtn_out = path::JoinPath(musl_dir, "crtn.o").Must(@src Src!())
+    libc_out = path::JoinPath(musl_dir, "libc.a").Must(@src Src!())
+
+    have_all = And(
+        AssetExists(mold_out),
+        And(
+            AssetExists(crt1_out),
+            And(
+                AssetExists(crti_out),
+                And(
+                    AssetExists(crtn_out),
+                    AssetExists(libc_out)
+                )
+            )
+        )
+    )
+    if {
+        have_all => return base_dir
+    }
+
+    dir::MkdirAll(musl_dir).Discard()
+
+    mut empty_e = heap::EmptyMutVec()[zip::ZipEntry]
+    mut self_zip =.{ file fs::stdin, entries empty_e }
+    match zip::OpenSelfZip(self_zip.&mut) using r {
+        :none => :none
+        Error[String] => return.{ error "embedded toolchain not found in compiler binary" }
+    }
+    defer zip::FreeArchive(self_zip.&mut)
+
+    mut musl_prefix = text::EmptyMutDynamicString()
+    text::Push(musl_prefix.&mut, "musl/").Must(@src Src!())
+    text::Push(musl_prefix.&mut, arch).Must(@src Src!())
+    mp = text::MutAsString(musl_prefix)
+    defer text::MutFree(musl_prefix.&mut)
+
+    ExtractEmbeddedAsset(self_zip.&, "mold", mold_out, :true).Must(@src Src!())
+    ExtractEmbeddedAsset(self_zip.&, path::JoinPath(mp, "crt1.o").Must(@src Src!()), crt1_out, :false).Must(@src Src!())
+    ExtractEmbeddedAsset(self_zip.&, path::JoinPath(mp, "crti.o").Must(@src Src!()), crti_out, :false).Must(@src Src!())
+    ExtractEmbeddedAsset(self_zip.&, path::JoinPath(mp, "crtn.o").Must(@src Src!()), crtn_out, :false).Must(@src Src!())
+    ExtractEmbeddedAsset(self_zip.&, path::JoinPath(mp, "libc.a").Must(@src Src!()), libc_out, :false).Must(@src Src!())
+    return base_dir
+}
+
 fun FindMoldLinker (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&) String {
     local = "vendor/mold/bin/mold"
     match dir::Exists(local) using r {
         Bool => { if { r => return local } }
         Error[dir::DirError] => :none
     }
-    return "mold"
+    tc = EnsureEmbeddedToolchain("x86_64").Must(@src Src!())
+    return path::JoinPath(tc, "mold").Must(@src Src!())
 }
 
-fun FindMuslLibDir (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&) String {
+fun FindMuslLibDir (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, arch String) Result[String, String] {
     local = "vendor/musl-install/lib"
     match dir::Exists(local) using r {
         Bool => { if { r => return local } }
         Error[dir::DirError] => :none
     }
-    return "/usr/lib"
+    tc = match EnsureEmbeddedToolchain(arch) using r {
+        String => r
+        Error[String] => return r
+    }
+    return path::JoinPath(tc, path::JoinPath("musl", arch).Must(@src Src!())).Must(@src Src!())
 }
 
 fun LinkObjectsForArch (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @proc proc::Proc.&, obj_paths heap::MutVec[String], source_dirs heap::Vec[String], precomp_dirs heap::Vec[String], arch String, cc_name String, out_path String) Result[:none, String] {
     mold_bin = FindMoldLinker()
-    musl_lib = FindMuslLibDir()
+    musl_lib = FindMuslLibDir(arch).Must(@src Src!())
     crt1 = path::JoinPath(musl_lib, "crt1.o").Must(@src Src!())
     crti = path::JoinPath(musl_lib, "crti.o").Must(@src Src!())
     crtn = path::JoinPath(musl_lib, "crtn.o").Must(@src Src!())
@@ -361,100 +459,16 @@ fun BuildAndLinkArchIncremental (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.
     return LinkObjectsForArch(obj_paths, source_dirs, precomp_dirs, arch, cc_name, out_path)
 }
 
-fun LinkObjectsForArchLto (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @proc proc::Proc.&, obj_paths heap::MutVec[String], source_dirs heap::Vec[String], precomp_dirs heap::Vec[String], arch String, out_path String, use_thinlto Bool) Result[:none, String] {
-    linker_bin = if { use_thinlto => "ld.lld" else => FindMoldLinker() }
-    musl_lib = FindMuslLibDir()
-    crt1 = path::JoinPath(musl_lib, "crt1.o").Must(@src Src!())
-    crti = path::JoinPath(musl_lib, "crti.o").Must(@src Src!())
-    crtn = path::JoinPath(musl_lib, "crtn.o").Must(@src Src!())
-    libc_a = path::JoinPath(musl_lib, "libc.a").Must(@src Src!())
-    libcxx_a = path::JoinPath(musl_lib, "libc++.a").Must(@src Src!())
-    libcxxabi_a = path::JoinPath(musl_lib, "libc++abi.a").Must(@src Src!())
-    libunwind_a = path::JoinPath(musl_lib, "libunwind.a").Must(@src Src!())
-
-    mut link_args = heap::EmptyMutVec()[String]
-    heap::VecPush(link_args.&mut, "-m").Must(@src Src!())
-    heap::VecPush(link_args.&mut, "elf_x86_64").Must(@src Src!())
-    heap::VecPush(link_args.&mut, "-static").Must(@src Src!())
-    heap::VecPush(link_args.&mut, "--gc-sections").Must(@src Src!())
-    if {
-        use_thinlto => {
-            heap::VecPush(link_args.&mut, "--lto-O3").Must(@src Src!())
-            heap::VecPush(link_args.&mut, "--thinlto-jobs=all").Must(@src Src!())
-        }
-    }
-    heap::VecPush(link_args.&mut, "-o").Must(@src Src!())
-    heap::VecPush(link_args.&mut, out_path).Must(@src Src!())
-    heap::VecPush(link_args.&mut, crt1).Must(@src Src!())
-    heap::VecPush(link_args.&mut, crti).Must(@src Src!())
-    for heap::MutVecAsSlice(obj_paths) using op {
-        heap::VecPush(link_args.&mut, op).Must(@src Src!())
-    }
-
-    mut pc_files = heap::EmptyMutVec()[String]
-    for heap::VecAsSlice(source_dirs) using src_dir {
-        CollectPrecompObjects(src_dir, arch, pc_files.&mut).Must(@src Src!())
-    }
-    for heap::VecAsSlice(precomp_dirs) using pc_dir {
-        match dir::Exists(pc_dir) using r {
-            Bool => {
-                if {
-                    r => CollectPrecompFilesInDir(pc_dir, arch, pc_files.&mut).Must(@src Src!())
-                }
-            }
-            Error[dir::DirError] => :none
-        }
-    }
-    heap::VecPush(link_args.&mut, "--start-group").Must(@src Src!())
-    for heap::MutVecAsSlice(pc_files) using pf {
-        heap::VecPush(link_args.&mut, pf).Must(@src Src!())
-    }
-    if {
-        pc_files.len > 0 => {
-            heap::VecPush(link_args.&mut, libcxx_a).Must(@src Src!())
-            heap::VecPush(link_args.&mut, libcxxabi_a).Must(@src Src!())
-            heap::VecPush(link_args.&mut, libunwind_a).Must(@src Src!())
-        }
-    }
-    heap::VecPush(link_args.&mut, libc_a).Must(@src Src!())
-    heap::VecPush(link_args.&mut, "--end-group").Must(@src Src!())
-    heap::VecPush(link_args.&mut, crtn).Must(@src Src!())
-
-    Log(.{ link arch, linker linker_bin, thinlto use_thinlto, out out_path })
-    st_res = proc::Run(linker_bin, heap::MutVecAsSlice(link_args))
-    st = match st_res using m_val {
-        proc::ExitStatus => m_val
-        Error[proc::ProcError] => {
-            loc = Src!()
-            Log(.{ error m_val, cmd linker_bin, file loc.file, line loc.line })
-            return.{ error "failed to invoke linker" }
-        }
-    }
-    if {
-        st.code != 0 => {
-            loc = Src!()
-            Log(.{ error "linker failed", cmd linker_bin, exit_code st.code, file loc.file, line loc.line })
-            return.{ error "linker failed" }
-        }
-    }
-    return :none
-}
-
 fun BuildAndLinkArch (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @proc proc::Proc.&, sc SemaContext.&mut, all_files heap::MutVec[ParsedFile], source_dirs heap::Vec[String], precomp_dirs heap::Vec[String], output_dir String, opt_level OptLevel, triple String, arch String, cc_name String, out_path String) Result[:none, String] {
     dir::MkdirAll(output_dir).Discard()
-    use_thinlto = match opt_level {
-        :aggressive => Cast!(:true)[Bool]
-        else => Cast!(:false)[Bool]
-    }
-    ext = if { use_thinlto => ".bc" else => ".o" }
     mut obj_name = text::EmptyMutDynamicString()
     text::Push(obj_name.&mut, "release.").Must(@src Src!())
     text::Push(obj_name.&mut, arch).Must(@src Src!())
-    text::Push(obj_name.&mut, ext).Must(@src Src!())
+    text::Push(obj_name.&mut, ".o").Must(@src Src!())
     obj_path = path::JoinPath(output_dir, text::MutAsString(obj_name)).Must(@src Src!())
     text::MutFree(obj_name.&mut)
 
-    Log(.{ compile arch, thinlto use_thinlto, out out_path })
+    Log(.{ compile arch, out out_path })
     match CompileFilesToObject(sc, all_files, triple, opt_level, obj_path) using r {
         :none => :none
         Error[String] => {
@@ -465,7 +479,7 @@ fun BuildAndLinkArch (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @proc pr
 
     mut obj_paths = heap::EmptyMutVec()[String]
     heap::VecPush(obj_paths.&mut, obj_path).Must(@src Src!())
-    return LinkObjectsForArchLto(obj_paths, source_dirs, precomp_dirs, arch, out_path, use_thinlto)
+    return LinkObjectsForArch(obj_paths, source_dirs, precomp_dirs, arch, cc_name, out_path)
 }
 
 fun TargetCacheName (t BuildTarget) String {
