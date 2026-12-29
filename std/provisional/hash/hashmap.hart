@@ -74,7 +74,7 @@ fun StrEq (a String, b String) Bool {
 fun KeyEq[K] (a K, b K) Bool {
     ti = TypeInfo!(a)
     return match ti {
-        (:string, StringInfo) => {
+        { string StringInfo } => {
             sa = a.&.Cast!()[usize].Cast!()[String.&].*
             sb = b.&.Cast!()[usize].Cast!()[String.&].*
             yield hash::StrEq(sa, sb)
@@ -90,7 +90,7 @@ fun KeyEq[K] (a K, b K) Bool {
 fun Hash[K] (key K, seed u64) u64 {
     ti = TypeInfo!(key)
     return match ti {
-        (:string, StringInfo) => {
+        { string StringInfo } => {
             s = key.&.Cast!()[usize].Cast!()[String.&].*
             yield hash::Wyhash(s.ptr, s.len, seed)
         }
@@ -200,7 +200,7 @@ fun MapInsert[K, V] (@heap heap::Heap.&, map HashMap[K, V].&mut, key K, val V) R
 
     h = hash::Hash(key, 0)
     match map.*.entries using base {
-        :none => return.(:error, :invalid_heap)
+        :none => return.{ error :invalid_heap }
         else => {
             mut idx = Cast!(h)[usize] % map.*.cap
             mut first_tomb = map.*.cap

@@ -41,6 +41,7 @@ pub {
     ConstStructInContext
     ConstNamedStruct
     AddGlobal
+    GetNamedGlobal
     SetInitializer
     SetGlobalConstant
     SetLinkage
@@ -95,7 +96,14 @@ pub {
     TargetMachineEmitToFile
     CreatePassBuilderOptions
     DisposePassBuilderOptions
+    PassBuilderOptionsSetLoopVectorization
+    PassBuilderOptionsSetSLPVectorization
+    PassBuilderOptionsSetLoopUnrolling
+    PassBuilderOptionsSetLoopInterleaving
+    PassBuilderOptionsSetMergeFunctions
     RunPasses
+    ConsumeError
+    LldElfLink
 }
 
 fun ContextCreate () opaque.&mut from "LLVMContextCreate"
@@ -142,6 +150,7 @@ fun ConstStructInContext (c opaque.&mut, constant_vals opaque.&mut.&mut, count u
 fun ConstNamedStruct (struct_ty opaque.&mut, constant_vals opaque.&mut.&mut, count u32) opaque.&mut from "LLVMConstNamedStruct"
 
 fun AddGlobal (m opaque.&mut, ty opaque.&mut, name u8.&) opaque.&mut from "LLVMAddGlobal"
+fun GetNamedGlobal (m opaque.&mut, name u8.&) opaque.&mut from "LLVMGetNamedGlobal"
 fun SetInitializer (global_var opaque.&mut, constant_val opaque.&mut) :none from "LLVMSetInitializer"
 fun SetGlobalConstant (global_var opaque.&mut, is_constant s32) :none from "LLVMSetGlobalConstant"
 fun SetLinkage (global opaque.&mut, linkage s32) :none from "LLVMSetLinkage"
@@ -204,4 +213,11 @@ fun TargetMachineEmitToFile (t opaque.&mut, m opaque.&mut, filename u8.&, codege
 
 fun CreatePassBuilderOptions () opaque.&mut from "LLVMCreatePassBuilderOptions"
 fun DisposePassBuilderOptions (opts opaque.&mut) :none from "LLVMDisposePassBuilderOptions"
+fun PassBuilderOptionsSetLoopVectorization (opts opaque.&mut, val s32) :none from "LLVMPassBuilderOptionsSetLoopVectorization"
+fun PassBuilderOptionsSetSLPVectorization (opts opaque.&mut, val s32) :none from "LLVMPassBuilderOptionsSetSLPVectorization"
+fun PassBuilderOptionsSetLoopUnrolling (opts opaque.&mut, val s32) :none from "LLVMPassBuilderOptionsSetLoopUnrolling"
+fun PassBuilderOptionsSetLoopInterleaving (opts opaque.&mut, val s32) :none from "LLVMPassBuilderOptionsSetLoopInterleaving"
+fun PassBuilderOptionsSetMergeFunctions (opts opaque.&mut, val s32) :none from "LLVMPassBuilderOptionsSetMergeFunctions"
 fun RunPasses (m opaque.&mut, passes u8.&, tm opaque.&mut, opts opaque.&mut) opaque.&mut from "LLVMRunPasses"
+fun ConsumeError (err opaque.&mut) :none from "LLVMConsumeError"
+fun LldElfLink (argc s32, argv u8.&.&) s32 from "hart_lld_elf_link"

@@ -38,10 +38,12 @@ type Parser {
 }
 
 fun MapHeapErr (err Error[heap::HeapError]) Error[JsonError] {
-    return match err {
-        (:error, :oom) =>.(:error, :oom)
-        (:error, :invalid_heap) =>.(:error, :invalid_heap)
-        else =>.(:error, :oom)
+    return match err using e {
+        ErrorWithReason[heap::HeapError] => match e.error {
+            :oom =>.{ error :oom }
+            :invalid_heap =>.{ error :invalid_heap }
+        }
+        else =>.{ error :oom }
     }
 }
 
@@ -63,8 +65,8 @@ fun Peek (p Parser) Option[u8] {
 
 fun ParseStringRaw (@heap heap::Heap.&, p Parser.&mut) Result[text::DynamicString, JsonError] {
     if {
-        p.*.pos >= p.*.input.len => return.(:error, :unexpected_eof)
-        p.*.input[p.*.pos] != 34 => return.(:error, :invalid_syntax)
+        p.*.pos >= p.*.input.len => return.{ error :unexpected_eof }
+        p.*.input[p.*.pos] != 34 => return.{ error :invalid_syntax }
     }
     p.*.pos += 1
     mut out = text::EmptyMutDynamicString()
@@ -77,7 +79,7 @@ fun ParseStringRaw (@heap heap::Heap.&, p Parser.&mut) Result[text::DynamicStrin
                 if {
                     p.*.pos >= p.*.input.len => {
                         text::MutFree(out.&mut)
-                        return.(:error, :unexpected_eof)
+                        return.{ error :unexpected_eof }
                     }
                 }
                 esc = p.*.input[p.*.pos]
@@ -93,7 +95,7 @@ fun ParseStringRaw (@heap heap::Heap.&, p Parser.&mut) Result[text::DynamicStrin
                     esc == 116 => Cast!(9)[u8]
                     else => {
                         text::MutFree(out.&mut)
-                        return.(:error, :invalid_escape)
+                        return.{ error :invalid_escape }
                     }
                 }
                 match text::PushByte(out.&mut, decoded) using err {
@@ -114,7 +116,7 @@ fun ParseStringRaw (@heap heap::Heap.&, p Parser.&mut) Result[text::DynamicStrin
         }
     }
     text::MutFree(out.&mut)
-    return.(:error, :unexpected_eof)
+    return.{ error :unexpected_eof }
 }
 
 fun ParseNumber (p Parser.&mut) Result[s64, JsonError] {
@@ -132,11 +134,11 @@ fun ParseNumber (p Parser.&mut) Result[s64, JsonError] {
         }
     }
     if {
-        p.*.pos == digit_start => return.(:error, :invalid_number)
+        p.*.pos == digit_start => return.{ error :invalid_number }
     }
     slice = text::SliceRange(p.*.input, start, p.*.pos)
     return match text::ParseS64(slice) using v {
-        :none =>.(:error, :invalid_number)
+        :none =>.{ error :invalid_number }
         else => v
     }
 }
@@ -148,7 +150,7 @@ fun ParseArray (@heap heap::Heap.&, p Parser.&mut) Result[heap::MutHeapPtr[JsonA
     match p.*.Peek() using ch {
         :none => {
             heap::MutVecFree(arr.&mut)
-            return.(:error, :unexpected_eof)
+            return.{ error :unexpected_eof }
         }
         else => if {
             ch == 93 => {
@@ -190,7 +192,7 @@ fun ParseArray (@heap heap::Heap.&, p Parser.&mut) Result[heap::MutHeapPtr[JsonA
         match p.*.Peek() using ch {
             :none => {
                 heap::MutVecFree(arr.&mut)
-                return.(:error, :unexpected_eof)
+                return.{ error :unexpected_eof }
             }
             else => if {
                 ch == 44 => {
@@ -209,7 +211,7 @@ fun ParseArray (@heap heap::Heap.&, p Parser.&mut) Result[heap::MutHeapPtr[JsonA
                 }
                 else => {
                     heap::MutVecFree(arr.&mut)
-                    return.(:error, :invalid_syntax)
+                    return.{ error :invalid_syntax }
                 }
             }
         }
@@ -230,7 +232,7 @@ fun ParseObject (@heap heap::Heap.&, p Parser.&mut) Result[heap::MutHeapPtr[Json
     match p.*.Peek() using ch {
         :none => {
             hash::MapFree(obj.&mut)
-            return.(:error, :unexpected_eof)
+            return.{ error :unexpected_eof }
         }
         else => if {
             ch == 125 => {
@@ -259,13 +261,13 @@ fun ParseObject (@heap heap::Heap.&, p Parser.&mut) Result[heap::MutHeapPtr[Json
             :none => {
                 text::Free(key_dyn.&mut)
                 hash::MapFree(obj.&mut)
-                return.(:error, :unexpected_eof)
+                return.{ error :unexpected_eof }
             }
             else => if {
                 ch != 58 => {
                     text::Free(key_dyn.&mut)
                     hash::MapFree(obj.&mut)
-                    return.(:error, :invalid_syntax)
+                    return.{ error :invalid_syntax }
                 }
             }
         }
@@ -293,7 +295,7 @@ fun ParseObject (@heap heap::Heap.&, p Parser.&mut) Result[heap::MutHeapPtr[Json
         match p.*.Peek() using ch {
             :none => {
                 hash::MapFree(obj.&mut)
-                return.(:error, :unexpected_eof)
+                return.{ error :unexpected_eof }
             }
             else => if {
                 ch == 44 => {
@@ -312,7 +314,7 @@ fun ParseObject (@heap heap::Heap.&, p Parser.&mut) Result[heap::MutHeapPtr[Json
                 }
                 else => {
                     hash::MapFree(obj.&mut)
-                    return.(:error, :invalid_syntax)
+                    return.{ error :invalid_syntax }
                 }
             }
         }
@@ -329,7 +331,7 @@ fun ParseObject (@heap heap::Heap.&, p Parser.&mut) Result[heap::MutHeapPtr[Json
 fun ParseValue (@heap heap::Heap.&, p Parser.&mut) Result[JsonValue, JsonError] {
     SkipWs(p)
     ch = match p.*.Peek() using c {
-        :none => return.(:error, :unexpected_eof)
+        :none => return.{ error :unexpected_eof }
         else => c
     }
     if {
@@ -343,7 +345,7 @@ fun ParseValue (@heap heap::Heap.&, p Parser.&mut) Result[JsonValue, JsonError] 
                     p.*.pos += 4
                     return :true
                 }
-                else => return.(:error, :invalid_syntax)
+                else => return.{ error :invalid_syntax }
             }
         }
         ch == 102 => {
@@ -353,7 +355,7 @@ fun ParseValue (@heap heap::Heap.&, p Parser.&mut) Result[JsonValue, JsonError] 
                     p.*.pos += 5
                     return :false
                 }
-                else => return.(:error, :invalid_syntax)
+                else => return.{ error :invalid_syntax }
             }
         }
         ch == 110 => {
@@ -363,7 +365,7 @@ fun ParseValue (@heap heap::Heap.&, p Parser.&mut) Result[JsonValue, JsonError] 
                     p.*.pos += 4
                     return :null
                 }
-                else => return.(:error, :invalid_syntax)
+                else => return.{ error :invalid_syntax }
             }
         }
         else => return ParseNumber(p)
@@ -381,7 +383,7 @@ fun Parse (@heap heap::Heap.&, input String) Result[JsonValue, JsonError] {
         p.pos < p.input.len => {
             mut v_mut = val
             v_mut.&mut.Free()
-            return.(:error, :invalid_syntax)
+            return.{ error :invalid_syntax }
         }
     }
     return val

@@ -15,6 +15,13 @@ pub {
 
 type ProcessError :fork_failed or :exec_failed or :wait_failed or :oom or :invalid_heap
 
+fun LibcExit (status s32) never from "exit"
+fun Getpid () s32 from "getpid"
+fun LibcGetEnv (name u8.&) u8.& from "getenv"
+fun Fork () s32 from "fork"
+fun Execvp (file u8.&, argv u8.&.&) s32 from "execvp"
+fun Waitpid (pid s32, status s32.&mut, options s32) s32 from "waitpid"
+
 type ExitStatus {
     raw s32
     code s32
@@ -28,19 +35,21 @@ type Child {
 }
 
 fun MapHeapErr (err Error[heap::HeapError]) Error[ProcessError] {
-    return match err {
-        (:error, :oom) =>.(:error, :oom)
-        (:error, :invalid_heap) =>.(:error, :invalid_heap)
-        else =>.(:error, :oom)
+    return match err using e {
+        ErrorWithReason[heap::HeapError] => match e.error {
+            :oom =>.{ error :oom }
+            :invalid_heap =>.{ error :invalid_heap }
+        }
+        else =>.{ error :oom }
     }
 }
 
 fun Exit (code s32) never {
-    libc::Exit(code)
+    LibcExit(code)
 }
 
 fun Pid () s32 {
-    return libc::Getpid()
+    return Getpid()
 }
 
 fun CStrLen (ptr u8.&) usize {
@@ -56,7 +65,7 @@ fun GetEnv (@heap heap::Heap.&, name String) Result[Option[String], heap::HeapEr
         Error[heap::HeapError] => return res
         else => res
     }
-    raw = libc::GetEnv(c_name.ptr)
+    raw = LibcGetEnv(c_name.ptr)
     heap::Dealloc(c_name).Discard()
     if {
         Cast!(raw)[usize] == 0 => return :none
@@ -121,11 +130,11 @@ fun Spawn (@heap heap::Heap.&, program String, args Slice[String]) Result[Child,
     null_slot = (argv_base + ((args.len + 1) * ptr_size)).Cast!()[usize.&mut]
     null_slot.* = 0
 
-    pid = libc::Fork()
+    pid = Fork()
     if {
         pid == 0 => {
-            libc::Execvp(c_prog.ptr, Cast!(argv_base)[u8.&.&])
-            libc::Exit(127)
+            Execvp(c_prog.ptr, Cast!(argv_base)[u8.&.&])
+            LibcExit(127)
         }
     }
 
@@ -134,16 +143,16 @@ fun Spawn (@heap heap::Heap.&, program String, args Slice[String]) Result[Child,
     c_args.&mut.FreeCArgs()
 
     if {
-        pid < 0 => return.(:error, :fork_failed)
+        pid < 0 => return.{ error :fork_failed }
     }
     return.{ pid pid }
 }
 
 fun Wait (child Child) Result[ExitStatus, ProcessError] {
     mut raw_status = 0
-    res = libc::Waitpid(child.pid, raw_status.&mut, 0)
+    res = Waitpid(child.pid, raw_status.&mut, 0)
     if {
-        res < 0 => return.(:error, :wait_failed)
+        res < 0 => return.{ error :wait_failed }
     }
     low7 = raw_status % 128
     exited = if {
@@ -156,6 +165,7 @@ fun Wait (child Child) Result[ExitStatus, ProcessError] {
     }
     code = if {
         exited => (raw_status / 256) % 256
+        signaled => 128 + low7
         else => 0
     }
     sig = if {

@@ -36,10 +36,12 @@ type Parser {
 }
 
 fun MapHeapErr (err Error[heap::HeapError]) Error[TomlError] {
-    return match err {
-        (:error, :oom) =>.(:error, :oom)
-        (:error, :invalid_heap) =>.(:error, :invalid_heap)
-        else =>.(:error, :oom)
+    return match err using e {
+        ErrorWithReason[heap::HeapError] => match e.error {
+            :oom =>.{ error :oom }
+            :invalid_heap =>.{ error :invalid_heap }
+        }
+        else =>.{ error :oom }
     }
 }
 
@@ -110,7 +112,7 @@ fun ExpectLineEnd (p Parser.&mut) Result[:none, TomlError] {
             }
             return :none
         }
-        else => return.(:error, :invalid_syntax)
+        else => return.{ error :invalid_syntax }
     }
 }
 
@@ -124,13 +126,13 @@ fun ParseBasicString (@heap heap::Heap.&, p Parser.&mut) Result[text::DynamicStr
             b == 34 => return out
             b == 10 => {
                 text::MutFree(out.&mut)
-                return.(:error, :invalid_syntax)
+                return.{ error :invalid_syntax }
             }
             b == 92 => {
                 if {
                     p.*.pos >= p.*.input.len => {
                         text::MutFree(out.&mut)
-                        return.(:error, :invalid_syntax)
+                        return.{ error :invalid_syntax }
                     }
                 }
                 esc = p.*.input[p.*.pos]
@@ -143,7 +145,7 @@ fun ParseBasicString (@heap heap::Heap.&, p Parser.&mut) Result[text::DynamicStr
                     esc == 116 => Cast!(9)[u8]
                     else => {
                         text::MutFree(out.&mut)
-                        return.(:error, :invalid_escape)
+                        return.{ error :invalid_escape }
                     }
                 }
                 match text::PushByte(out.&mut, decoded) using err {
@@ -164,7 +166,7 @@ fun ParseBasicString (@heap heap::Heap.&, p Parser.&mut) Result[text::DynamicStr
         }
     }
     text::MutFree(out.&mut)
-    return.(:error, :invalid_syntax)
+    return.{ error :invalid_syntax }
 }
 
 fun ParseLiteralString (@heap heap::Heap.&, p Parser.&mut) Result[text::DynamicString, TomlError] {
@@ -181,17 +183,17 @@ fun ParseLiteralString (@heap heap::Heap.&, p Parser.&mut) Result[text::DynamicS
                     else => res
                 }
             }
-            b == 10 => return.(:error, :invalid_syntax)
+            b == 10 => return.{ error :invalid_syntax }
         }
         p.*.pos += 1
     }
-    return.(:error, :invalid_syntax)
+    return.{ error :invalid_syntax }
 }
 
 fun ParseKeySegment (@heap heap::Heap.&, p Parser.&mut) Result[String, TomlError] {
     SkipLineSpaces(p)
     if {
-        p.*.pos >= p.*.input.len => return.(:error, :invalid_syntax)
+        p.*.pos >= p.*.input.len => return.{ error :invalid_syntax }
     }
     b = p.*.input[p.*.pos]
     if {
@@ -218,7 +220,7 @@ fun ParseKeySegment (@heap heap::Heap.&, p Parser.&mut) Result[String, TomlError
                 }
             }
             if {
-                p.*.pos == start => return.(:error, :invalid_syntax)
+                p.*.pos == start => return.{ error :invalid_syntax }
             }
             raw = text::SliceRange(p.*.input, start, p.*.pos)
             owned = match text::FromString(raw) using res {
@@ -303,14 +305,14 @@ fun ParseInt (@heap heap::Heap.&, p Parser.&mut) Result[s64, TomlError] {
     if {
         Not(saw_digit) => {
             text::MutFree(buf.&mut)
-            return.(:error, :invalid_number)
+            return.{ error :invalid_number }
         }
     }
     buf_str = text::MutAsString(buf)
     res = text::ParseS64(buf_str)
     text::MutFree(buf.&mut)
     return match res using v {
-        :none =>.(:error, :invalid_number)
+        :none =>.{ error :invalid_number }
         else => v
     }
 }
@@ -323,7 +325,7 @@ fun ParseArray (@heap heap::Heap.&, p Parser.&mut) Result[heap::MutHeapPtr[TomlA
         if {
             p.*.pos >= p.*.input.len => {
                 heap::MutVecFree(arr.&mut)
-                return.(:error, :invalid_syntax)
+                return.{ error :invalid_syntax }
             }
             p.*.input[p.*.pos] == 93 => {
                 p.*.pos += 1
@@ -354,7 +356,7 @@ fun ParseArray (@heap heap::Heap.&, p Parser.&mut) Result[heap::MutHeapPtr[TomlA
         if {
             p.*.pos >= p.*.input.len => {
                 heap::MutVecFree(arr.&mut)
-                return.(:error, :invalid_syntax)
+                return.{ error :invalid_syntax }
             }
             p.*.input[p.*.pos] == 44 => p.*.pos += 1
             p.*.input[p.*.pos] == 93 => {
@@ -369,7 +371,7 @@ fun ParseArray (@heap heap::Heap.&, p Parser.&mut) Result[heap::MutHeapPtr[TomlA
             }
             else => {
                 heap::MutVecFree(arr.&mut)
-                return.(:error, :invalid_syntax)
+                return.{ error :invalid_syntax }
             }
         }
     }
@@ -385,7 +387,7 @@ fun ParseArray (@heap heap::Heap.&, p Parser.&mut) Result[heap::MutHeapPtr[TomlA
 fun ParseValue (@heap heap::Heap.&, p Parser.&mut) Result[TomlValue, TomlError] {
     SkipLineSpaces(p)
     if {
-        p.*.pos >= p.*.input.len => return.(:error, :invalid_syntax)
+        p.*.pos >= p.*.input.len => return.{ error :invalid_syntax }
     }
     b = p.*.input[p.*.pos]
     if {
@@ -399,7 +401,7 @@ fun ParseValue (@heap heap::Heap.&, p Parser.&mut) Result[TomlValue, TomlError] 
                     p.*.pos += 4
                     return :true
                 }
-                else => return.(:error, :invalid_syntax)
+                else => return.{ error :invalid_syntax }
             }
         }
         b == 102 => {
@@ -409,7 +411,7 @@ fun ParseValue (@heap heap::Heap.&, p Parser.&mut) Result[TomlValue, TomlError] 
                     p.*.pos += 5
                     return :false
                 }
-                else => return.(:error, :invalid_syntax)
+                else => return.{ error :invalid_syntax }
             }
         }
         else => return ParseInt(p)
@@ -442,22 +444,22 @@ fun InsertPath (@heap heap::Heap.&, root TomlTable.&mut, path Slice[String], val
             }
             else => match existing {
                 heap::MutHeapPtr[TomlTable] => :none
-                else => return.(:error, :duplicate_key)
+                else => return.{ error :duplicate_key }
             }
         }
         next_val = hash::MapGet(curr.*, seg)
         match next_val using nv {
-            :none => return.(:error, :invalid_syntax)
+            :none => return.{ error :invalid_syntax }
             else => match nv {
                 heap::MutHeapPtr[TomlTable] => curr = nv.ptr
-                else => return.(:error, :duplicate_key)
+                else => return.{ error :duplicate_key }
             }
         }
         i += 1
     }
     last_key = path[path.len - 1]
     if {
-        hash::MapContains(curr.*, last_key) => return.(:error, :duplicate_key)
+        hash::MapContains(curr.*, last_key) => return.{ error :duplicate_key }
     }
     return match hash::MapInsert(curr, last_key, val) using err {
         Error[heap::HeapError] => MapHeapErr(err)
@@ -490,15 +492,15 @@ fun EnsureTable (@heap heap::Heap.&, root TomlTable.&mut, path Slice[String]) Re
             }
             else => match existing {
                 heap::MutHeapPtr[TomlTable] => :none
-                else => return.(:error, :duplicate_key)
+                else => return.{ error :duplicate_key }
             }
         }
         next_val = hash::MapGet(curr.*, seg)
         match next_val using nv {
-            :none => return.(:error, :invalid_syntax)
+            :none => return.{ error :invalid_syntax }
             else => match nv {
                 heap::MutHeapPtr[TomlTable] => curr = nv.ptr
-                else => return.(:error, :duplicate_key)
+                else => return.{ error :duplicate_key }
             }
         }
     }
@@ -532,13 +534,13 @@ fun Parse (@heap heap::Heap.&, input String) Result[TomlTable, TomlError] {
                         heap::VecFree(sec.&mut)
                         heap::VecFree(current_section.&mut)
                         root.&mut.Free()
-                        return.(:error, :invalid_syntax)
+                        return.{ error :invalid_syntax }
                     }
                     p.input[p.pos] != 93 => {
                         heap::VecFree(sec.&mut)
                         heap::VecFree(current_section.&mut)
                         root.&mut.Free()
-                        return.(:error, :invalid_syntax)
+                        return.{ error :invalid_syntax }
                     }
                 }
                 p.pos += 1
@@ -578,13 +580,13 @@ fun Parse (@heap heap::Heap.&, input String) Result[TomlTable, TomlError] {
                         heap::VecFree(key_path.&mut)
                         heap::VecFree(current_section.&mut)
                         root.&mut.Free()
-                        return.(:error, :invalid_syntax)
+                        return.{ error :invalid_syntax }
                     }
                     p.input[p.pos] != 61 => {
                         heap::VecFree(key_path.&mut)
                         heap::VecFree(current_section.&mut)
                         root.&mut.Free()
-                        return.(:error, :invalid_syntax)
+                        return.{ error :invalid_syntax }
                     }
                 }
                 p.pos += 1
