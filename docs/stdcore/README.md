@@ -57,7 +57,7 @@ Raw C/POSIX symbols are encapsulated privately inside their respective implement
 - `TupleInfo`: `{ layout Layout, fields Slice[FieldInfo] }`
 - `UnionInfo`: `{ name String, layout Layout, variants Slice[TypeInfo.&] }`
 - `FunInfo`: `{ layout Layout, captured Slice[FieldInfo], params Slice[TypeInfo.&], return_type TypeInfo.&, is_variadic Bool }`
-- `TypeInfo`: Union of `(:int, IntInfo)`, `(:symbol, SymbolInfo)`, `(:string, StringInfo)`, `(:bool, BoolInfo)`, `(:pointer, PointerInfo)`, `(:array, ArrayInfo)`, `(:struct, StructInfo)`, `(:tuple, TupleInfo)`, `(:union, UnionInfo)`, `(:opaque, OpaqueInfo)`, `(:never, NeverInfo)`, and `(:fun, FunInfo)`. Obtained at compile time via `TypeInfo!()[T]` or `TypeInfo!(val)`.
+- `TypeInfo`: Union of `IntInfo`, `SymbolInfo`, `StringInfo`, `BoolInfo`, `PointerInfo`, `ArrayInfo`, `StructInfo`, `TupleInfo`, `UnionInfo`, `OpaqueInfo`, `NeverInfo`, and `FunInfo` variants. Obtained at compile time via `TypeInfo!()[T]` or `TypeInfo!(val)`.
 
 ### Capabilities & Constants (`std/core/misc/constants.hart`)
 - `SourceLocation`: `{ line u64, file String }` (produced by `Src!()`)
@@ -81,7 +81,7 @@ Raw C/POSIX symbols are encapsulated privately inside their respective implement
 - `ToStringFromInfoWithFlags(@heap heap::Heap.&, data opaque.&, info TypeInfo.&, oneline Bool, colors Bool) Result[DynamicString, heap::HeapError]`
 - `ToStringWithInfo(@heap heap::Heap.&, @oneline Bool, @colors Bool, buf MutDynamicString.&mut, data opaque.&, info TypeInfo.&, indent usize) Result[:none, heap::HeapError]`
 
-Handles integers, booleans, strings, symbols, pointers, arrays, structs, tuples, unions (using `ui.layout.align >= 8 ? 8 : 4` payload offset), `opaque`, `never`, and functions with optional single-line mode and ANSI colors.
+Handles integers, booleans, strings, symbols, pointers, arrays, structs, unions (using `ui.layout.align >= 8 ? 8 : 4` payload offset), `opaque`, `never`, and functions with optional single-line mode and ANSI colors.
 
 ---
 
@@ -91,7 +91,7 @@ Handles integers, booleans, strings, symbols, pointers, arrays, structs, tuples,
   - `Log[T](@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, item T) :none`: Captures `TypeInfo!(item)` and dispatches to `@logger`.
 - **Implementations (`core::logger::*`)**:
   - `logger::StdLogger` (`std/core/stdout-logger/stdout_logger.hart`): Single-line pretty output to `fs::stdout` with ANSI colors when writing to a TTY. Used as `core::default_logger`.
-  - `logger::JsonLogger` (`std/core/json-logger/json_logger.hart`): Single-line JSON output to `fs::stdout` (escapes strings, maps `Bool` to `true`/`false`, atoms to JSON strings, structs to objects, tuples/arrays to arrays, unions to their active variant).
+  - `logger::JsonLogger` (`std/core/json-logger/json_logger.hart`): Single-line JSON output to `fs::stdout` (escapes strings, maps `Bool` to `true`/`false`, atoms to JSON strings, structs to objects, arrays to arrays, unions to their active variant).
   - `logger::NoLogger` (`std/core/no-logger/no_logger.hart`): No-op logger that discards all output.
 
 ---

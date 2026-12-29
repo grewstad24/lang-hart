@@ -8,18 +8,18 @@ An expression is marked `may_point_to_stack` when it originates from:
 - Taking the address of a local variable (`x.&` or `x.&mut`) or `@impl` (`@impl.&`, `@impl.&mut`).
 - Indexing or member-accessing a local aggregate (`arr[i].&`, `s.field.&`).
 - Dereferencing-and-re-addressing a stack pointer (`p.*.&`).
-- Propagating through local bindings (`alias = local.&`), reassignments (`mut p = heap_ptr; p = local.&`), casts (`Cast!(local.&)[opaque.&]`), `AsTypeOf!`, blocks, `if`/`match` arms, tuples, structs, or unions.
+- Propagating through local bindings (`alias = local.&`), reassignments (`mut p = heap_ptr; p = local.&`), casts (`Cast!(local.&)[opaque.&]`), `AsTypeOf!`, blocks, `if`/`match` arms, arrays, structs, or unions.
 
 ## Forbidden Escapes
 
-1. **Returning a stack pointer**: Returning a pointer (or a struct/tuple/union/cast containing a pointer) that may point to a local stack variable is a compile error:
+1. **Returning a stack pointer**: Returning a pointer (or a struct/array/union/cast containing a pointer) that may point to a local stack variable is a compile error:
    `pointer to local stack variable cannot escape function via return`
 2. **Storing a stack pointer through an out-parameter**: Writing a stack pointer into a dereferenced pointer (`out.* = local.&`) when `out` itself does not point to the current stack frame is a compile error:
    `cannot store pointer to local stack variable into dereferenced pointer`
 
 ## Safe Patterns
 
-- Returning **values** (integers, structs, tuples, slices of static/heap data).
+- Returning **values** (integers, structs, arrays, slices of static/heap data).
 - Returning pointers obtained from **heap allocation** (`heap::Alloc`, `heap::New`) or **parameters** passed in by the caller.
 - Storing a stack pointer into another local stack variable (`local_ptr.* = local.&`).
 

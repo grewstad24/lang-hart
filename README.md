@@ -1,15 +1,29 @@
-Hart: Modern and practical development for fast and portable programs
+# Hart
 
-## Why choose Hart?
-- Portability: Hart leverages the Cosmopolitan toolchain to compile code to the APE format, allowing a single binary to run on any supported OS and CPU without a virtual machine.
-- Performance: Hart produces compiled binaries without a garbage collector or managed runtime, and compiles using LLVM. 
-- Reliability: Hart features a powerful static type system and an exception-less error model.
-- Modularity: Hart focuses on extreme modularity of code, using a capability passing style to keep functions logical and implementations composable
+Hart is a self-hosted, statically typed systems programming language targeting native executables via MLIR (`func`, `arith`, `scf`, `llvm`), LLVM, and Cosmopolitan Libc (`cosmocc`).
 
-## How do I install and use it?
+## Why Hart?
+- **Portability**: Release builds default to `target = "both"`, producing Cosmopolitan APE binaries that run on `x86_64` and `aarch64` without a VM. Debug builds default to `target = "native"` for fast iteration.
+- **Performance**: Native compiled binaries with no garbage collector or managed runtime, lowered through MLIR into LLVM IR and optimized with LLVM.
+- **Reliability**: Static type system, escape analysis, explicit error unions (`Result[T, E]`), and deterministic self-hosting (`Stage 2 == Stage 3`).
+- **Modularity**: Capability-passing style via explicit `@`-captured parameters (`@logger`, `@fs`, `@heap`, `@src`).
 
-Hart is not currently in a usable or viable state. It is missing a large amount of basic functionality.
+## Quick Start
 
-## How can I contribute?
+```sh
+just build       # rebuild build/hart using build/hart
+just install     # copy build/hart to ~/.local/bin/hart
+just test        # run tree-sitter grammar tests + self-host & regression tests
+```
 
-Contributions are not currently being accepted. Hart aims to be open for community contributions after it develops further.
+Direct CLI commands:
+
+```sh
+hart build [build.toml]
+hart check [build.toml]
+hart run [build.toml]
+hart fmt [--check] [files_or_dirs...]
+hart version
+```
+
+See [docs/README.md](docs/README.md) for the language reference and [style/README.md](style/README.md) for current conventions.
