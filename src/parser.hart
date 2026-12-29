@@ -1016,105 +1016,105 @@ fun ParsePostfix (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, p Parser.&mu
                         expr = AllocExpr(p.*.arena,.{ index_expr.{ expr expr, idx idx_expr } }, span)
                     }
                     else => {
-                prev_silent = p.*.silent
-                p.*.silent = :true
-                targs_res = ParseTypeList(p)
-                p.*.silent = prev_silent
-                match targs_res using tm {
-                    heap::MutVec[TypeId] => {
-                        targs = tm
-                        if {
-                            AtTag(p, :lparen) => {
-                                call_info = ParseCallArgs(p).Must(@src Src!())
-                                expr = AllocExpr(p.*.arena,.{ call_expr.{
-                                        target expr,
-                                        type_args targs,
-                                        args call_info.args,
-                                        overrides call_info.overrides,
-                                    } }, span)
-                            }
-                            else => {
-                                mut is_type_app = Cast!(:false)[Bool]
+                        prev_silent = p.*.silent
+                        p.*.silent = :true
+                        targs_res = ParseTypeList(p)
+                        p.*.silent = prev_silent
+                        match targs_res using tm {
+                            heap::MutVec[TypeId] => {
+                                targs = tm
                                 if {
-                                    targs.len > 1 => is_type_app = :true
+                                    AtTag(p, :lparen) => {
+                                        call_info = ParseCallArgs(p).Must(@src Src!())
+                                        expr = AllocExpr(p.*.arena,.{ call_expr.{
+                                                target expr,
+                                                type_args targs,
+                                                args call_info.args,
+                                                overrides call_info.overrides,
+                                            } }, span)
+                                    }
                                     else => {
-                                        inner_tok = heap::MutVecAsSlice(p.*.tokens)[saved + 1]
+                                        mut is_type_app = Cast!(:false)[Bool]
                                         if {
-                                            TagEq(inner_tok.kind.tag, :ident) => {
-                                                itxt = inner_tok.kind.text
+                                            targs.len > 1 => is_type_app = :true
+                                            else => {
+                                                inner_tok = heap::MutVecAsSlice(p.*.tokens)[saved + 1]
                                                 if {
-                                                    itxt.len > 0 => {
-                                                        b0 = itxt.ptr[0]
+                                                    TagEq(inner_tok.kind.tag, :ident) => {
+                                                        itxt = inner_tok.kind.text
                                                         if {
-                                                            (b0 >= 65).And(b0 <= 90).And(text::Eq(itxt, "Cast").Not()).And(text::Eq(itxt, "Cast!").Not()).And(itxt.ptr[itxt.len - 1] != 33) => is_type_app = :true
-                                                            text::Eq(itxt, "opaque").Or(text::Eq(itxt, "usize")).Or(text::Eq(itxt, "ssize")) => is_type_app = :true
-                                                            text::Eq(itxt, "s8").Or(text::Eq(itxt, "s16")).Or(text::Eq(itxt, "s32")).Or(text::Eq(itxt, "s64")) => is_type_app = :true
-                                                            text::Eq(itxt, "u8").Or(text::Eq(itxt, "u16")).Or(text::Eq(itxt, "u32")).Or(text::Eq(itxt, "u64")) => is_type_app = :true
-                                                            (saved + 2) < p.*.tokens.len => {
+                                                            itxt.len > 0 => {
+                                                                b0 = itxt.ptr[0]
                                                                 if {
-                                                                    (heap::MutVecAsSlice(p.*.tokens)[saved + 2].kind.tag).TagEq(:colon_colon) => is_type_app = :true
+                                                                    (b0 >= 65).And(b0 <= 90).And(text::Eq(itxt, "Cast").Not()).And(text::Eq(itxt, "Cast!").Not()).And(itxt.ptr[itxt.len - 1] != 33) => is_type_app = :true
+                                                                    text::Eq(itxt, "opaque").Or(text::Eq(itxt, "usize")).Or(text::Eq(itxt, "ssize")) => is_type_app = :true
+                                                                    text::Eq(itxt, "s8").Or(text::Eq(itxt, "s16")).Or(text::Eq(itxt, "s32")).Or(text::Eq(itxt, "s64")) => is_type_app = :true
+                                                                    text::Eq(itxt, "u8").Or(text::Eq(itxt, "u16")).Or(text::Eq(itxt, "u32")).Or(text::Eq(itxt, "u64")) => is_type_app = :true
+                                                                    (saved + 2) < p.*.tokens.len => {
+                                                                        if {
+                                                                            (heap::MutVecAsSlice(p.*.tokens)[saved + 2].kind.tag).TagEq(:colon_colon) => is_type_app = :true
+                                                                        }
+                                                                    }
                                                                 }
                                                             }
                                                         }
                                                     }
+                                                    else => is_type_app = :true
                                                 }
                                             }
-                                            else => is_type_app = :true
                                         }
-                                    }
-                                }
-                                if {
-                                    is_type_app => {
-                                        mut merged = Cast!(:false)[Bool]
-                                        match heap::MutVecAsSlice(p.*.arena.*.exprs)[expr].node using em {
-                                            { call_expr CallExpr } => {
-                                                if {
-                                                    em.call_expr.type_args.len == 0 => {
-                                                        esl = heap::VecAsMutSlice(p.*.arena.*.exprs)
-                                                        old_span = esl[expr].span
-                                                        esl[expr] =.{
-                                                            node.{ call_expr.{
-                                                                    target em.call_expr.target,
-                                                                    type_args targs,
-                                                                    args em.call_expr.args,
-                                                                    overrides em.call_expr.overrides,
-                                                                } },
-                                                            span old_span,
+                                        if {
+                                            is_type_app => {
+                                                mut merged = Cast!(:false)[Bool]
+                                                match heap::MutVecAsSlice(p.*.arena.*.exprs)[expr].node using em {
+                                                    { call_expr CallExpr } => {
+                                                        if {
+                                                            em.call_expr.type_args.len == 0 => {
+                                                                esl = heap::VecAsMutSlice(p.*.arena.*.exprs)
+                                                                old_span = esl[expr].span
+                                                                esl[expr] =.{
+                                                                    node.{ call_expr.{
+                                                                            target em.call_expr.target,
+                                                                            type_args targs,
+                                                                            args em.call_expr.args,
+                                                                            overrides em.call_expr.overrides,
+                                                                        } },
+                                                                    span old_span,
+                                                                }
+                                                                merged = :true
+                                                            }
                                                         }
-                                                        merged = :true
+                                                    }
+                                                    else => :none
+                                                }
+                                                if {
+                                                    Not(merged) => {
+                                                        expr = AllocExpr(p.*.arena,.{ call_expr.{
+                                                                target expr,
+                                                                type_args targs,
+                                                                args heap::EmptyMutVec()[ExprId],
+                                                                overrides heap::EmptyMutVec()[CallOverride],
+                                                            } }, span)
                                                     }
                                                 }
                                             }
-                                            else => :none
-                                        }
-                                        if {
-                                            Not(merged) => {
-                                                expr = AllocExpr(p.*.arena,.{ call_expr.{
-                                                        target expr,
-                                                        type_args targs,
-                                                        args heap::EmptyMutVec()[ExprId],
-                                                        overrides heap::EmptyMutVec()[CallOverride],
-                                                    } }, span)
+                                            else => {
+                                                p.*.cursor = saved + 1
+                                                idx_expr = ParseExpr(p).Must(@src Src!())
+                                                ExpectTag(p, :rbracket).Must(@src Src!())
+                                                expr = AllocExpr(p.*.arena,.{ index_expr.{ expr expr, idx idx_expr } }, span)
                                             }
                                         }
                                     }
-                                    else => {
-                                        p.*.cursor = saved + 1
-                                        idx_expr = ParseExpr(p).Must(@src Src!())
-                                        ExpectTag(p, :rbracket).Must(@src Src!())
-                                        expr = AllocExpr(p.*.arena,.{ index_expr.{ expr expr, idx idx_expr } }, span)
-                                    }
                                 }
                             }
+                            else => {
+                                p.*.cursor = saved + 1
+                                idx_expr = ParseExpr(p).Must(@src Src!())
+                                ExpectTag(p, :rbracket).Must(@src Src!())
+                                expr = AllocExpr(p.*.arena,.{ index_expr.{ expr expr, idx idx_expr } }, span)
+                            }
                         }
-                    }
-                    else => {
-                        p.*.cursor = saved + 1
-                        idx_expr = ParseExpr(p).Must(@src Src!())
-                        ExpectTag(p, :rbracket).Must(@src Src!())
-                        expr = AllocExpr(p.*.arena,.{ index_expr.{ expr expr, idx idx_expr } }, span)
-                    }
-                }
                     }
                 }
             }

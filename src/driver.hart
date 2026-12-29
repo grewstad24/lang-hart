@@ -119,7 +119,7 @@ fun FindMuslLibDir (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&) String {
     return "/usr/lib"
 }
 
-fun LinkObjectsForArch (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, obj_paths heap::MutVec[String], source_dirs heap::Vec[String], precomp_dirs heap::Vec[String], arch String, cc_name String, out_path String) Result[:none, String] {
+fun LinkObjectsForArch (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @proc proc::Proc.&, obj_paths heap::MutVec[String], source_dirs heap::Vec[String], precomp_dirs heap::Vec[String], arch String, cc_name String, out_path String) Result[:none, String] {
     mold_bin = FindMoldLinker()
     musl_lib = FindMuslLibDir()
     crt1 = path::JoinPath(musl_lib, "crt1.o").Must(@src Src!())
@@ -176,10 +176,10 @@ fun LinkObjectsForArch (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, obj_pa
     heap::VecPush(link_args.&mut, crtn).Must(@src Src!())
 
     Log(.{ link arch, linker "mold", out out_path })
-    st_res = process::Run(mold_bin, heap::MutVecAsSlice(link_args))
+    st_res = proc::Run(mold_bin, heap::MutVecAsSlice(link_args))
     st = match st_res using m_val {
-        process::ExitStatus => m_val
-        Error[process::ProcessError] => {
+        proc::ExitStatus => m_val
+        Error[proc::ProcError] => {
             loc = Src!()
             Log(.{ error m_val, cmd mold_bin, file loc.file, line loc.line })
             return.{ error "failed to invoke mold linker" }
@@ -195,7 +195,29 @@ fun LinkObjectsForArch (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, obj_pa
     return :none
 }
 
-fun BuildAndLinkArchIncremental (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, sc SemaContext.&mut, all_files heap::MutVec[ParsedFile], file_hashes heap::MutVec[u64], iface_fp u64, cache_dir String, source_dirs heap::Vec[String], precomp_dirs heap::Vec[String], opt_level OptLevel, triple String, arch String, cc_name String, out_path String) Result[:none, String] {
+fun DrvFork () s32 from "fork"
+fun DrvWaitpid (pid s32, status s32.&mut, options s32) s32 from "waitpid"
+fun DrvSysconf (name s32) s64 from "sysconf"
+fun DrvExit (code s32) never from "_exit"
+
+type DirtyUnit {
+    idx usize
+    opath String
+    fpath String
+    fp_str String
+    src_path String
+}
+
+fun DetectWorkerCount () usize {
+    ncpu = DrvSysconf(84)
+    if {
+        ncpu < 1 => return Cast!(1)[usize]
+        ncpu > 16 => return Cast!(16)[usize]
+        else => return Cast!(ncpu)[usize]
+    }
+}
+
+fun BuildAndLinkArchIncremental (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @proc proc::Proc.&, sc SemaContext.&mut, all_files heap::MutVec[ParsedFile], file_hashes heap::MutVec[u64], iface_fp u64, cache_dir String, source_dirs heap::Vec[String], precomp_dirs heap::Vec[String], opt_level OptLevel, triple String, arch String, cc_name String, out_path String) Result[:none, String] {
     mut obj_dir = text::EmptyMutDynamicString()
     text::Push(obj_dir.&mut, cache_dir).Must(@src Src!())
     text::Push(obj_dir.&mut, "/obj.").Must(@src Src!())
@@ -212,6 +234,7 @@ fun BuildAndLinkArchIncremental (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.
     files_sl = heap::MutVecAsSlice(all_files)
     hashes_sl = heap::MutVecAsSlice(file_hashes)
     mut obj_paths = heap::EmptyMutVec()[String]
+    mut dirty = heap::EmptyMutVec()[DirtyUnit]
     mut hits = Cast!(0)[usize]
 
     repeat files_sl.len using idx {
@@ -246,35 +269,193 @@ fun BuildAndLinkArchIncremental (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.
         if {
             And(obj_exists, IsCacheHit(fpath_s, obj_fp_str)) => hits += 1
             else => {
-                match CompileFilesToObjectUnit(sc, all_files, triple, opt_level, opath_s, Cast!(idx)[s64]) using r {
-                    :none => :none
-                    Error[String] => {
-                        Log(.{ error "CompileFilesToObjectUnit failed", file pf.file_path, triple triple, err r })
-                        return r
-                    }
-                }
-                SaveCacheFp(fpath_s, obj_fp_str)
+                heap::VecPush(dirty.&mut,.{
+                    idx idx,
+                    opath opath_s,
+                    fpath fpath_s,
+                    fp_str obj_fp_str,
+                    src_path pf.file_path,
+                }).Must(@src Src!())
             }
         }
-        text::MutFree(obj_fp_s.&mut)
-        text::MutFree(fpath.&mut)
         text::MutFree(stem.&mut)
         heap::VecPush(obj_paths.&mut, opath_s).Must(@src Src!())
+    }
+
+    dirty_sl = heap::MutVecAsSlice(dirty)
+    if {
+        dirty_sl.len == 1 => {
+            u = dirty_sl[0]
+            match CompileFilesToObjectUnit(sc, all_files, triple, opt_level, u.opath, Cast!(u.idx)[s64]) using r {
+                :none => :none
+                Error[String] => {
+                    Log(.{ error "CompileFilesToObjectUnit failed", file u.src_path, triple triple, err r })
+                    return r
+                }
+            }
+            SaveCacheFp(u.fpath, u.fp_str)
+        }
+        dirty_sl.len > 1 => {
+            max_jobs = DetectWorkerCount()
+            mut active = Cast!(0)[usize]
+            mut failed = Cast!(:false)[Bool]
+            mut wi = Cast!(0)[usize]
+            while wi < dirty_sl.len {
+                u = dirty_sl[wi]
+                while active >= max_jobs {
+                    mut st = 0
+                    wp = DrvWaitpid(0 - 1, st.&mut, 0)
+                    if {
+                        wp > 0 => {
+                            active -= 1
+                            if { st != 0 => failed = :true }
+                        }
+                        else => break
+                    }
+                }
+                pid = DrvFork()
+                if {
+                    pid == 0 => {
+                        match CompileFilesToObjectUnit(sc, all_files, triple, opt_level, u.opath, Cast!(u.idx)[s64]) using r {
+                            :none => {
+                                SaveCacheFp(u.fpath, u.fp_str)
+                                DrvExit(0)
+                            }
+                            Error[String] => {
+                                Log(.{ error "CompileFilesToObjectUnit failed", file u.src_path, triple triple, err r })
+                                DrvExit(1)
+                            }
+                        }
+                    }
+                    pid > 0 => active += 1
+                    else => {
+                        match CompileFilesToObjectUnit(sc, all_files, triple, opt_level, u.opath, Cast!(u.idx)[s64]) using r {
+                            :none => SaveCacheFp(u.fpath, u.fp_str)
+                            Error[String] => {
+                                Log(.{ error "CompileFilesToObjectUnit failed", file u.src_path, triple triple, err r })
+                                failed = :true
+                            }
+                        }
+                    }
+                }
+                wi += 1
+            }
+            while active > 0 {
+                mut st = 0
+                wp = DrvWaitpid(0 - 1, st.&mut, 0)
+                if {
+                    wp > 0 => {
+                        active -= 1
+                        if { st != 0 => failed = :true }
+                    }
+                    else => break
+                }
+            }
+            if {
+                failed => return.{ error "parallel compilation failed" }
+            }
+        }
     }
 
     Log(.{ cache arch, obj_hit hits, total files_sl.len })
     return LinkObjectsForArch(obj_paths, source_dirs, precomp_dirs, arch, cc_name, out_path)
 }
 
-fun BuildAndLinkArch (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, sc SemaContext.&mut, all_files heap::MutVec[ParsedFile], source_dirs heap::Vec[String], precomp_dirs heap::Vec[String], output_dir String, opt_level OptLevel, triple String, arch String, cc_name String, out_path String) Result[:none, String] {
-    mut obj_path = text::EmptyMutDynamicString()
-    text::Push(obj_path.&mut, out_path).Must(@src Src!())
-    text::Push(obj_path.&mut, ".").Must(@src Src!())
-    text::Push(obj_path.&mut, arch).Must(@src Src!())
-    text::Push(obj_path.&mut, ".o").Must(@src Src!())
+fun LinkObjectsForArchLto (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @proc proc::Proc.&, obj_paths heap::MutVec[String], source_dirs heap::Vec[String], precomp_dirs heap::Vec[String], arch String, out_path String, use_thinlto Bool) Result[:none, String] {
+    linker_bin = if { use_thinlto => "ld.lld" else => FindMoldLinker() }
+    musl_lib = FindMuslLibDir()
+    crt1 = path::JoinPath(musl_lib, "crt1.o").Must(@src Src!())
+    crti = path::JoinPath(musl_lib, "crti.o").Must(@src Src!())
+    crtn = path::JoinPath(musl_lib, "crtn.o").Must(@src Src!())
+    libc_a = path::JoinPath(musl_lib, "libc.a").Must(@src Src!())
+    libcxx_a = path::JoinPath(musl_lib, "libc++.a").Must(@src Src!())
+    libcxxabi_a = path::JoinPath(musl_lib, "libc++abi.a").Must(@src Src!())
+    libunwind_a = path::JoinPath(musl_lib, "libunwind.a").Must(@src Src!())
 
-    Log(.{ compile arch, out out_path })
-    match CompileFilesToObject(sc, all_files, triple, opt_level, text::MutAsString(obj_path)) using r {
+    mut link_args = heap::EmptyMutVec()[String]
+    heap::VecPush(link_args.&mut, "-m").Must(@src Src!())
+    heap::VecPush(link_args.&mut, "elf_x86_64").Must(@src Src!())
+    heap::VecPush(link_args.&mut, "-static").Must(@src Src!())
+    heap::VecPush(link_args.&mut, "--gc-sections").Must(@src Src!())
+    if {
+        use_thinlto => {
+            heap::VecPush(link_args.&mut, "--lto-O3").Must(@src Src!())
+            heap::VecPush(link_args.&mut, "--thinlto-jobs=all").Must(@src Src!())
+        }
+    }
+    heap::VecPush(link_args.&mut, "-o").Must(@src Src!())
+    heap::VecPush(link_args.&mut, out_path).Must(@src Src!())
+    heap::VecPush(link_args.&mut, crt1).Must(@src Src!())
+    heap::VecPush(link_args.&mut, crti).Must(@src Src!())
+    for heap::MutVecAsSlice(obj_paths) using op {
+        heap::VecPush(link_args.&mut, op).Must(@src Src!())
+    }
+
+    mut pc_files = heap::EmptyMutVec()[String]
+    for heap::VecAsSlice(source_dirs) using src_dir {
+        CollectPrecompObjects(src_dir, arch, pc_files.&mut).Must(@src Src!())
+    }
+    for heap::VecAsSlice(precomp_dirs) using pc_dir {
+        match dir::Exists(pc_dir) using r {
+            Bool => {
+                if {
+                    r => CollectPrecompFilesInDir(pc_dir, arch, pc_files.&mut).Must(@src Src!())
+                }
+            }
+            Error[dir::DirError] => :none
+        }
+    }
+    heap::VecPush(link_args.&mut, "--start-group").Must(@src Src!())
+    for heap::MutVecAsSlice(pc_files) using pf {
+        heap::VecPush(link_args.&mut, pf).Must(@src Src!())
+    }
+    if {
+        pc_files.len > 0 => {
+            heap::VecPush(link_args.&mut, libcxx_a).Must(@src Src!())
+            heap::VecPush(link_args.&mut, libcxxabi_a).Must(@src Src!())
+            heap::VecPush(link_args.&mut, libunwind_a).Must(@src Src!())
+        }
+    }
+    heap::VecPush(link_args.&mut, libc_a).Must(@src Src!())
+    heap::VecPush(link_args.&mut, "--end-group").Must(@src Src!())
+    heap::VecPush(link_args.&mut, crtn).Must(@src Src!())
+
+    Log(.{ link arch, linker linker_bin, thinlto use_thinlto, out out_path })
+    st_res = proc::Run(linker_bin, heap::MutVecAsSlice(link_args))
+    st = match st_res using m_val {
+        proc::ExitStatus => m_val
+        Error[proc::ProcError] => {
+            loc = Src!()
+            Log(.{ error m_val, cmd linker_bin, file loc.file, line loc.line })
+            return.{ error "failed to invoke linker" }
+        }
+    }
+    if {
+        st.code != 0 => {
+            loc = Src!()
+            Log(.{ error "linker failed", cmd linker_bin, exit_code st.code, file loc.file, line loc.line })
+            return.{ error "linker failed" }
+        }
+    }
+    return :none
+}
+
+fun BuildAndLinkArch (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @proc proc::Proc.&, sc SemaContext.&mut, all_files heap::MutVec[ParsedFile], source_dirs heap::Vec[String], precomp_dirs heap::Vec[String], output_dir String, opt_level OptLevel, triple String, arch String, cc_name String, out_path String) Result[:none, String] {
+    dir::MkdirAll(output_dir).Discard()
+    use_thinlto = match opt_level {
+        :aggressive => Cast!(:true)[Bool]
+        else => Cast!(:false)[Bool]
+    }
+    ext = if { use_thinlto => ".bc" else => ".o" }
+    mut obj_name = text::EmptyMutDynamicString()
+    text::Push(obj_name.&mut, "release.").Must(@src Src!())
+    text::Push(obj_name.&mut, arch).Must(@src Src!())
+    text::Push(obj_name.&mut, ext).Must(@src Src!())
+    obj_path = path::JoinPath(output_dir, text::MutAsString(obj_name)).Must(@src Src!())
+    text::MutFree(obj_name.&mut)
+
+    Log(.{ compile arch, thinlto use_thinlto, out out_path })
+    match CompileFilesToObject(sc, all_files, triple, opt_level, obj_path) using r {
         :none => :none
         Error[String] => {
             Log(.{ error "CompileFilesToObject failed", triple triple, err r })
@@ -283,8 +464,8 @@ fun BuildAndLinkArch (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, sc SemaC
     }
 
     mut obj_paths = heap::EmptyMutVec()[String]
-    heap::VecPush(obj_paths.&mut, text::MutAsString(obj_path)).Must(@src Src!())
-    return LinkObjectsForArch(obj_paths, source_dirs, precomp_dirs, arch, cc_name, out_path)
+    heap::VecPush(obj_paths.&mut, obj_path).Must(@src Src!())
+    return LinkObjectsForArchLto(obj_paths, source_dirs, precomp_dirs, arch, out_path, use_thinlto)
 }
 
 fun TargetCacheName (t BuildTarget) String {
@@ -296,7 +477,7 @@ fun TargetCacheName (t BuildTarget) String {
     }
 }
 
-fun CompileProject (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, build_toml_path String, check_only Bool) Result[String, String] {
+fun CompileProject (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @proc proc::Proc.&, build_toml_path String, check_only Bool) Result[String, String] {
     Log(.{ config build_toml_path })
     cfg = match LoadBuildConfig(build_toml_path) using r {
         BuildConfig => r
@@ -362,7 +543,7 @@ fun CompileProject (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, build_toml
     }
 
     cache_dir = path::JoinPath(cfg.output_dir, "cache").Must(@src Src!())
-    out_bin = path::JoinPath(cfg.output_dir, cfg.binary_name).Must(@src Src!())
+    out_bin = path::JoinPath(cfg.root_dir, cfg.binary_name).Must(@src Src!())
 
     for heap::MutVecAsSlice(user_paths) using fpath {
         src_res = fs::ReadFile(fpath)

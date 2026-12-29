@@ -34,6 +34,7 @@
 #include "mlir/Target/LLVMIR/Export.h"
 #include "mlir/Target/LLVMIR/TypeToLLVM.h"
 
+#include "llvm/Bitcode/BitcodeWriter.h"
 #include "llvm/IR/DataLayout.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/LegacyPassManager.h"
@@ -1199,8 +1200,20 @@ int32_t HartMlirLowerAndEmitObject(void *ctx_p, void *mod_p, int32_t opt_level,
     return 1;
   }
 
-  // 4. Optional optimization passes
+  // 4. Optional optimization passes & ThinLTO bitcode emission
+  std::string outPathStr = out_obj_path ? out_obj_path : "";
+  bool emitBitcode = outPathStr.size() >= 3 &&
+                     outPathStr.compare(outPathStr.size() - 3, 3, ".bc") == 0;
   if (opt_level > 0) {
+    // Internalize non-main functions for whole-program / ThinLTO inlining
+    if (opt_level >= 3) {
+      for (llvm::Function &F : *llvmMod) {
+        if (!F.isDeclaration() && F.getName() != "main" &&
+            F.hasExternalLinkage()) {
+          F.setLinkage(llvm::GlobalValue::InternalLinkage);
+        }
+      }
+    }
     llvm::LoopAnalysisManager lam;
     llvm::FunctionAnalysisManager fam;
     llvm::CGSCCAnalysisManager cgam;
@@ -1215,17 +1228,25 @@ int32_t HartMlirLowerAndEmitObject(void *ctx_p, void *mod_p, int32_t opt_level,
                                      ? llvm::OptimizationLevel::O1
                                      : (opt_level == 2 ? llvm::OptimizationLevel::O2
                                                        : llvm::OptimizationLevel::O3);
-    llvm::ModulePassManager mpm = pb.buildPerModuleDefaultPipeline(ol);
+    llvm::ModulePassManager mpm =
+        emitBitcode ? pb.buildThinLTOPreLinkDefaultPipeline(ol)
+                    : pb.buildPerModuleDefaultPipeline(ol);
     mpm.run(*llvmMod, mam);
   }
 
-  // 5. Emit object file
+  // 5. Emit ThinLTO bitcode (.bc) or object file (.o)
   std::error_code ec;
   llvm::raw_fd_ostream dest(out_obj_path, ec, llvm::sys::fs::OF_None);
   if (ec) {
     if (err_out)
       *err_out = dupCStr("failed to open output object file: " + ec.message());
     return 1;
+  }
+
+  if (emitBitcode) {
+    llvm::WriteBitcodeToFile(*llvmMod, dest);
+    dest.flush();
+    return 0;
   }
 
   llvm::legacy::PassManager cgPm;
