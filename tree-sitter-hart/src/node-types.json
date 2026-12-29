@@ -124,10 +124,6 @@
             "named": true
           },
           {
-            "type": "tuple_literal",
-            "named": true
-          },
-          {
             "type": "until_expression",
             "named": true
           },
@@ -272,10 +268,6 @@
           "named": true
         },
         {
-          "type": "tuple_literal",
-          "named": true
-        },
-        {
           "type": "until_expression",
           "named": true
         },
@@ -415,10 +407,6 @@
           "named": true
         },
         {
-          "type": "tuple_literal",
-          "named": true
-        },
-        {
           "type": "until_expression",
           "named": true
         },
@@ -479,10 +467,6 @@
           },
           {
             "type": "symbol_type",
-            "named": true
-          },
-          {
-            "type": "tuple_type",
             "named": true
           },
           {
@@ -684,10 +668,6 @@
             "named": true
           },
           {
-            "type": "tuple_literal",
-            "named": true
-          },
-          {
             "type": "until_expression",
             "named": true
           },
@@ -825,10 +805,6 @@
           },
           {
             "type": "symbol_literal",
-            "named": true
-          },
-          {
-            "type": "tuple_literal",
             "named": true
           },
           {
@@ -1016,10 +992,6 @@
             "named": true
           },
           {
-            "type": "tuple_literal",
-            "named": true
-          },
-          {
             "type": "until_expression",
             "named": true
           },
@@ -1157,10 +1129,6 @@
         },
         {
           "type": "symbol_literal",
-          "named": true
-        },
-        {
-          "type": "tuple_literal",
           "named": true
         },
         {
@@ -1326,10 +1294,6 @@
             "named": true
           },
           {
-            "type": "tuple_literal",
-            "named": true
-          },
-          {
             "type": "until_expression",
             "named": true
           },
@@ -1490,10 +1454,6 @@
             "named": true
           },
           {
-            "type": "tuple_literal",
-            "named": true
-          },
-          {
             "type": "until_expression",
             "named": true
           },
@@ -1568,10 +1528,6 @@
             "named": true
           },
           {
-            "type": "tuple_type",
-            "named": true
-          },
-          {
             "type": "type_identifier",
             "named": true
           },
@@ -1639,10 +1595,6 @@
           },
           {
             "type": "symbol_type",
-            "named": true
-          },
-          {
-            "type": "tuple_type",
             "named": true
           },
           {
@@ -1773,10 +1725,6 @@
           },
           {
             "type": "symbol_literal",
-            "named": true
-          },
-          {
-            "type": "tuple_literal",
             "named": true
           },
           {
@@ -1925,10 +1873,6 @@
             "named": true
           },
           {
-            "type": "tuple_literal",
-            "named": true
-          },
-          {
             "type": "until_expression",
             "named": true
           },
@@ -2069,10 +2013,6 @@
             "named": true
           },
           {
-            "type": "tuple_literal",
-            "named": true
-          },
-          {
             "type": "until_expression",
             "named": true
           },
@@ -2210,10 +2150,6 @@
           },
           {
             "type": "symbol_literal",
-            "named": true
-          },
-          {
-            "type": "tuple_literal",
             "named": true
           },
           {
@@ -2391,10 +2327,6 @@
             "named": true
           },
           {
-            "type": "tuple_literal",
-            "named": true
-          },
-          {
             "type": "until_expression",
             "named": true
           },
@@ -2499,10 +2431,6 @@
             "named": true
           },
           {
-            "type": "tuple_type",
-            "named": true
-          },
-          {
             "type": "type_identifier",
             "named": true
           },
@@ -2578,10 +2506,6 @@
             "named": true
           },
           {
-            "type": "tuple_type",
-            "named": true
-          },
-          {
             "type": "type_identifier",
             "named": true
           },
@@ -2645,10 +2569,6 @@
           "named": true
         },
         {
-          "type": "tuple_type",
-          "named": true
-        },
-        {
           "type": "type_identifier",
           "named": true
         },
@@ -2709,10 +2629,6 @@
         },
         {
           "type": "symbol_type",
-          "named": true
-        },
-        {
-          "type": "tuple_type",
           "named": true
         },
         {
@@ -2856,10 +2772,6 @@
             "named": true
           },
           {
-            "type": "tuple_literal",
-            "named": true
-          },
-          {
             "type": "until_expression",
             "named": true
           },
@@ -2995,10 +2907,6 @@
           },
           {
             "type": "symbol_literal",
-            "named": true
-          },
-          {
-            "type": "tuple_literal",
             "named": true
           },
           {
@@ -3157,10 +3065,6 @@
             "named": true
           },
           {
-            "type": "tuple_literal",
-            "named": true
-          },
-          {
             "type": "until_expression",
             "named": true
           },
@@ -3292,10 +3196,6 @@
           },
           {
             "type": "symbol_literal",
-            "named": true
-          },
-          {
-            "type": "tuple_literal",
             "named": true
           },
           {
@@ -3439,10 +3339,6 @@
             "named": true
           },
           {
-            "type": "tuple_literal",
-            "named": true
-          },
-          {
             "type": "until_expression",
             "named": true
           },
@@ -3502,10 +3398,6 @@
           },
           {
             "type": "symbol_type",
-            "named": true
-          },
-          {
-            "type": "tuple_type",
             "named": true
           },
           {
@@ -3652,10 +3544,6 @@
           },
           {
             "type": "symbol_literal",
-            "named": true
-          },
-          {
-            "type": "tuple_literal",
             "named": true
           },
           {
@@ -3830,10 +3718,6 @@
           },
           {
             "type": "symbol_literal",
-            "named": true
-          },
-          {
-            "type": "tuple_literal",
             "named": true
           },
           {
@@ -4032,10 +3916,6 @@
             "named": true
           },
           {
-            "type": "tuple_literal",
-            "named": true
-          },
-          {
             "type": "until_expression",
             "named": true
           },
@@ -4107,10 +3987,6 @@
           },
           {
             "type": "symbol_type",
-            "named": true
-          },
-          {
-            "type": "tuple_type",
             "named": true
           },
           {
@@ -4269,10 +4145,6 @@
           "named": true
         },
         {
-          "type": "tuple_literal",
-          "named": true
-        },
-        {
           "type": "until_expression",
           "named": true
         },
@@ -4336,10 +4208,6 @@
           "named": true
         },
         {
-          "type": "tuple_type",
-          "named": true
-        },
-        {
           "type": "type_identifier",
           "named": true
         },
@@ -4396,10 +4264,6 @@
         },
         {
           "type": "symbol_type",
-          "named": true
-        },
-        {
-          "type": "tuple_type",
           "named": true
         },
         {
@@ -4634,10 +4498,6 @@
             "named": true
           },
           {
-            "type": "tuple_literal",
-            "named": true
-          },
-          {
             "type": "until_expression",
             "named": true
           },
@@ -4775,10 +4635,6 @@
         },
         {
           "type": "symbol_literal",
-          "named": true
-        },
-        {
-          "type": "tuple_literal",
           "named": true
         },
         {
@@ -4957,10 +4813,6 @@
             "named": true
           },
           {
-            "type": "tuple_literal",
-            "named": true
-          },
-          {
             "type": "until_expression",
             "named": true
           },
@@ -5126,10 +4978,6 @@
             "named": true
           },
           {
-            "type": "tuple_literal",
-            "named": true
-          },
-          {
             "type": "until_expression",
             "named": true
           },
@@ -5214,10 +5062,6 @@
             "named": true
           },
           {
-            "type": "tuple_type",
-            "named": true
-          },
-          {
             "type": "type_identifier",
             "named": true
           },
@@ -5290,212 +5134,6 @@
     }
   },
   {
-    "type": "tuple_literal",
-    "named": true,
-    "fields": {},
-    "children": {
-      "multiple": true,
-      "required": false,
-      "types": [
-        {
-          "type": "address_of_expression",
-          "named": true
-        },
-        {
-          "type": "array_literal",
-          "named": true
-        },
-        {
-          "type": "assignment_expression",
-          "named": true
-        },
-        {
-          "type": "binary_expression",
-          "named": true
-        },
-        {
-          "type": "block",
-          "named": true
-        },
-        {
-          "type": "break_expression",
-          "named": true
-        },
-        {
-          "type": "call_expression",
-          "named": true
-        },
-        {
-          "type": "captured_identifier",
-          "named": true
-        },
-        {
-          "type": "const_declaration",
-          "named": true
-        },
-        {
-          "type": "continue_expression",
-          "named": true
-        },
-        {
-          "type": "defer_expression",
-          "named": true
-        },
-        {
-          "type": "dereference_expression",
-          "named": true
-        },
-        {
-          "type": "field_expression",
-          "named": true
-        },
-        {
-          "type": "for_expression",
-          "named": true
-        },
-        {
-          "type": "identifier",
-          "named": true
-        },
-        {
-          "type": "if_expression",
-          "named": true
-        },
-        {
-          "type": "index_expression",
-          "named": true
-        },
-        {
-          "type": "integer_literal",
-          "named": true
-        },
-        {
-          "type": "match_expression",
-          "named": true
-        },
-        {
-          "type": "method_call_expression",
-          "named": true
-        },
-        {
-          "type": "mut_declaration",
-          "named": true
-        },
-        {
-          "type": "parenthesized_expression",
-          "named": true
-        },
-        {
-          "type": "qualified_identifier",
-          "named": true
-        },
-        {
-          "type": "repeat_expression",
-          "named": true
-        },
-        {
-          "type": "return_expression",
-          "named": true
-        },
-        {
-          "type": "spread_expression",
-          "named": true
-        },
-        {
-          "type": "string_literal",
-          "named": true
-        },
-        {
-          "type": "struct_literal",
-          "named": true
-        },
-        {
-          "type": "symbol_literal",
-          "named": true
-        },
-        {
-          "type": "tuple_literal",
-          "named": true
-        },
-        {
-          "type": "until_expression",
-          "named": true
-        },
-        {
-          "type": "while_expression",
-          "named": true
-        },
-        {
-          "type": "yield_expression",
-          "named": true
-        }
-      ]
-    }
-  },
-  {
-    "type": "tuple_type",
-    "named": true,
-    "fields": {},
-    "children": {
-      "multiple": true,
-      "required": false,
-      "types": [
-        {
-          "type": "array_type",
-          "named": true
-        },
-        {
-          "type": "function_type",
-          "named": true
-        },
-        {
-          "type": "generic_type",
-          "named": true
-        },
-        {
-          "type": "inferred_type",
-          "named": true
-        },
-        {
-          "type": "parenthesized_type",
-          "named": true
-        },
-        {
-          "type": "pointer_type",
-          "named": true
-        },
-        {
-          "type": "primitive_type",
-          "named": true
-        },
-        {
-          "type": "qualified_type_identifier",
-          "named": true
-        },
-        {
-          "type": "struct_type",
-          "named": true
-        },
-        {
-          "type": "symbol_type",
-          "named": true
-        },
-        {
-          "type": "tuple_type",
-          "named": true
-        },
-        {
-          "type": "type_identifier",
-          "named": true
-        },
-        {
-          "type": "union_type",
-          "named": true
-        }
-      ]
-    }
-  },
-  {
     "type": "type_arguments",
     "named": true,
     "fields": {},
@@ -5541,10 +5179,6 @@
         },
         {
           "type": "symbol_type",
-          "named": true
-        },
-        {
-          "type": "tuple_type",
           "named": true
         },
         {
@@ -5614,10 +5248,6 @@
           },
           {
             "type": "symbol_type",
-            "named": true
-          },
-          {
-            "type": "tuple_type",
             "named": true
           },
           {
@@ -5711,10 +5341,6 @@
             "named": true
           },
           {
-            "type": "tuple_type",
-            "named": true
-          },
-          {
             "type": "type_identifier",
             "named": true
           },
@@ -5766,10 +5392,6 @@
           },
           {
             "type": "symbol_type",
-            "named": true
-          },
-          {
-            "type": "tuple_type",
             "named": true
           },
           {
@@ -5926,10 +5548,6 @@
           },
           {
             "type": "symbol_literal",
-            "named": true
-          },
-          {
-            "type": "tuple_literal",
             "named": true
           },
           {
@@ -6114,10 +5732,6 @@
             "named": true
           },
           {
-            "type": "tuple_literal",
-            "named": true
-          },
-          {
             "type": "until_expression",
             "named": true
           },
@@ -6255,10 +5869,6 @@
         },
         {
           "type": "symbol_literal",
-          "named": true
-        },
-        {
-          "type": "tuple_literal",
           "named": true
         },
         {

@@ -23,7 +23,6 @@ module.exports = grammar({
     [$.type_identifier, $.identifier],
     [$.struct_field_type, $._non_assignment_expression],
     [$.symbol_literal, $.symbol_type],
-    [$.tuple_type, $.argument_list],
     [$.call_override, $._non_assignment_expression],
     [$.struct_type, $.block],
   ],
@@ -129,7 +128,6 @@ module.exports = grammar({
       $.pointer_type,
       $.array_type,
       $.struct_type,
-      $.tuple_type,
       $.union_type,
       $.function_type,
       $.symbol_type,
@@ -190,17 +188,6 @@ module.exports = grammar({
       '}'
     ),
 
-    tuple_type: $ => choice(
-      seq('(', ')'),
-      seq(
-        '(',
-        $._type,
-        ',',
-        commaSep($._type),
-        ')'
-      )
-    ),
-
     struct_field_type: $ => seq(
       field('name', $.identifier),
       field('type', $._type)
@@ -253,7 +240,6 @@ module.exports = grammar({
       $.captured_identifier,
       $.parenthesized_expression,
       $.struct_literal,
-      $.tuple_literal,
       $.array_literal,
       $.block,
       $._literal,
@@ -451,9 +437,9 @@ module.exports = grammar({
       optional($._expression)
     )),
 
-    break_expression: $ => seq('break'),
+    break_expression: $ => 'break',
 
-    continue_expression: $ => seq('continue'),
+    continue_expression: $ => 'continue',
 
     spread_expression: $ => prec(PREC.UNARY, seq(
       '...',
@@ -473,13 +459,6 @@ module.exports = grammar({
       '{',
       repeat1(choice(seq($.struct_field_init, optional(',')), $._nl)),
       '}'
-    )),
-
-    tuple_literal: $ => prec(PREC.PRIMARY, seq(
-      '.',
-      '(',
-      commaSep($._expression),
-      ')'
     )),
 
     struct_field_init: $ => choice(
