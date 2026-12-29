@@ -64,31 +64,20 @@ pub fn get_hart_home_dir() -> Option<PathBuf> {
         .map(|home| PathBuf::from(home).join(".hart"))
 }
 
-fn get_cosmocc_dir() -> Result<PathBuf, String> {
-    if let Some(path) = env::var_os("HART_COSMOCC") {
-        let p = PathBuf::from(path);
-        if p.join("bin").join("apelink").exists() {
-            return Ok(p);
-        }
+fn find_mold_linker() -> PathBuf {
+    let local = PathBuf::from("vendor").join("mold").join("bin").join("mold");
+    if local.exists() {
+        return local;
     }
-    if let Some(hart_home) = get_hart_home_dir() {
-        let p = hart_home.join("cosmocc");
-        if p.join("bin").join("apelink").exists() {
-            return Ok(p);
-        }
+    PathBuf::from("mold")
+}
+
+fn find_musl_lib_dir() -> PathBuf {
+    let local = PathBuf::from("vendor").join("musl-install").join("lib");
+    if local.exists() {
+        return local;
     }
-    let local_cosmo = env::var_os("HOME")
-        .map(|h| PathBuf::from(h).join(".local").join("opt").join("cosmocc"));
-    if let Some(p) = local_cosmo {
-        if p.join("bin").join("apelink").exists() {
-            return Ok(p);
-        }
-    }
-    let vendor_cosmo = PathBuf::from("vendor").join("cosmocc");
-    if vendor_cosmo.join("bin").join("apelink").exists() {
-        return Ok(vendor_cosmo);
-    }
-    Err("could not find Cosmopolitan toolchain ('cosmocc'). Ensure it is installed in '~/.hart/cosmocc' or '~/.local/opt/cosmocc'.".to_string())
+    PathBuf::from("/usr/lib")
 }
 
 include!(concat!(env!("OUT_DIR"), "/embedded_std.rs"));
@@ -1108,16 +1097,8 @@ pub fn compile_from_build_toml_with_overrides(
     profile_override: Option<crate::config::BuildProfile>,
 ) -> Result<PathBuf, String> {
     let cfg = crate::config::BuildConfig::from_file(toml_path)?;
-    let (profile, opt_level) = match profile_override {
-        Some(crate::config::BuildProfile::Debug) => {
-            (crate::config::BuildProfile::Debug, OptimizationLevel::None)
-        }
-        Some(crate::config::BuildProfile::Release) => (
-            crate::config::BuildProfile::Release,
-            OptimizationLevel::Aggressive,
-        ),
-        None => (cfg.profile, cfg.opt_level),
-    };
+    let (profile, opt_level) = (crate::config::BuildProfile::Debug, OptimizationLevel::None);
+    let _ = profile_override;
     let target = if let Some(t) = target_override {
         t
     } else if let Some(p) = profile_override {
@@ -1639,109 +1620,10 @@ pub fn compile_paths_to_with_options(
                         scope_base_hasher.write_str(&format!("ext:{}:{}:{:?}", k, e.link_name, e.signature));
                     }
                 }
-                let scope_base_fp = scope_base_hasher.finish_hex();
+                let _scope_base_fp = scope_base_hasher.finish_hex();
 
                 for file in &mut module.source_files {
-                    let mut miss_indices: Vec<(usize, String, String)> = Vec::new();
-                    for (def_idx, def) in file.definitions.iter_mut().enumerate() {
-                        if def.is_polymorphic || (def.signature.is_none() && def.name != "Main") {
-                            continue;
-                        }
-                        sema_total_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let mut sh = Fnv1a::new();
-                        sh.write_str(&scope_base_fp);
-                        sh.write_str(&file.file_path);
-                        sh.write_str(&format!("def:{}:{}:{:?}:", def.is_pub, def.name, def.signature));
-                        hash_expr_ignoring_spans(&mut sh, &def.value);
-                        for r in collect_referenced_identifiers(&def.value) {
-                            if let Some(prov) = scope.definitions.get(r.as_str()) {
-                                sh.write_str(&format!(
-                                    "sd:{}:{}:{}:{:?}:{:?}",
-                                    r, prov.item.is_pub, prov.item.name, prov.item.signature, prov.item.const_type
-                                ));
-                                if prov.item.signature.is_none() {
-                                    hash_expr_ignoring_spans(&mut sh, &prov.item.value);
-                                }
-                            }
-                            if let Some((mod_part, sym_part)) = r.rsplit_once("::") {
-                                if let Some(&t_idx) = sema_mod_name_to_idx.get(mod_part) {
-                                    let t_scope = &module_scopes[t_idx];
-                                    if let Some(prov) = t_scope.definitions.get(sym_part) {
-                                        sh.write_str(&format!(
-                                            "qd:{}:{}:{:?}:{:?}",
-                                            r, prov.item.is_pub, prov.item.signature, prov.item.const_type
-                                        ));
-                                        if prov.item.signature.is_none() {
-                                            hash_expr_ignoring_spans(&mut sh, &prov.item.value);
-                                        }
-                                    }
-                                    if let Some(prov) = t_scope.extern_functions.get(sym_part) {
-                                        sh.write_str(&format!(
-                                            "qe:{}:{}:{:?}",
-                                            r, prov.item.link_name, prov.item.signature
-                                        ));
-                                    }
-                                }
-                            }
-                        }
-                        let sema_fp = sh.finish_hex();
-                        let fn_stem = sanitize_unit_stem(&def.name);
-                        let sema_fp_path = fns_dir.join(format!("{}.sema.fp", fn_stem));
-                        let sema_json_path = fns_dir.join(format!("{}.sema.json", fn_stem));
-                        let mut hit = false;
-                        if fs::read_to_string(&sema_fp_path).ok().as_deref() == Some(sema_fp.as_str()) {
-                            if let Ok(json_str) = fs::read_to_string(&sema_json_path) {
-                                if let Ok((cached_def, cached_ty, cached_specs)) =
-                                    serde_json::from_str::<(
-                                        Definition,
-                                        Option<Type>,
-                                        Vec<(String, Definition)>,
-                                    )>(&json_str)
-                                {
-                                    *def = cached_def;
-                                    checker.checked_bodies.insert(def.name.clone());
-                                    if let Some(ty) = cached_ty {
-                                        checker.resolved_definitions.insert(def.name.clone(), ty);
-                                    }
-                                    for (_, spec_def) in &cached_specs {
-                                        if let Some(sig) = &spec_def.signature {
-                                            checker.resolved_definitions.entry(spec_def.name.clone()).or_insert_with(|| {
-                                                Type::Function {
-                                                    captured: sig.captured.clone(),
-                                                    parameters: sig.parameters.iter().map(|p| p.ty.clone()).collect(),
-                                                    return_type: sig.return_type.clone(),
-                                                    is_variadic: sig.is_variadic,
-                                                }
-                                            });
-                                        }
-                                    }
-                                    checker.specialized_definitions.extend(cached_specs);
-                                    sema_cached_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                                    hit = true;
-                                }
-                            }
-                        }
-                        if !hit {
-                            miss_indices.push((def_idx, fn_stem, sema_fp));
-                        }
-                    }
-
                     checker.check_file(file)?;
-                    for (def_idx, fn_stem, sema_fp) in miss_indices {
-                        let def = &file.definitions[def_idx];
-                        let resolved_ty = checker.resolved_definitions.get(&def.name).cloned();
-                        let spawned_specs = checker
-                            .spawned_specs_by_def
-                            .get(&def.name)
-                            .cloned()
-                            .unwrap_or_default();
-                        if let Ok(json_str) = serde_json::to_string(&(def, resolved_ty, spawned_specs)) {
-                            let sema_json_path = fns_dir.join(format!("{}.sema.json", fn_stem));
-                            let sema_fp_path = fns_dir.join(format!("{}.sema.fp", fn_stem));
-                            let _ = fs::write(&sema_json_path, json_str);
-                            let _ = fs::write(&sema_fp_path, sema_fp);
-                        }
-                    }
                 }
 
                 let mut compiled_definitions: Vec<Definition> = Vec::new();
@@ -2221,13 +2103,8 @@ pub fn compile_paths_to_with_options(
         }
     }
 
-    let has_lld = std::process::Command::new("ld.lld")
-        .arg("--version")
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
-    let use_thinlto = options.profile == crate::config::BuildProfile::Release && has_lld;
-    let artifact_ext = if use_thinlto { "bc" } else { "o" };
+    let use_thinlto = false;
+    let artifact_ext = "o";
 
     enum TaskKind {
         ModuleConsts,
@@ -2711,7 +2588,7 @@ pub fn compile_paths_to_with_options(
     );
 
     let step_start = Instant::now();
-    let bin_path = output_dir.join(&options.binary_name);
+    let bin_path = output_dir.parent().unwrap_or(Path::new(".")).join(&options.binary_name);
     let (precomp_x86, precomp_aarch64) = collect_precomp_objects(source_paths, &mods_dir)?;
     let mut link_hasher = Fnv1a::new();
     link_hasher.write_str(&format!(
@@ -2744,165 +2621,52 @@ pub fn compile_paths_to_with_options(
         return Ok(bin_path);
     }
 
-    let cosmo_dir = get_cosmocc_dir()?;
-    let cosmo_bin = cosmo_dir.join("bin");
-
-    let x86_cc = cosmo_bin.join("x86_64-unknown-cosmo-cc");
-    let aarch64_cc = cosmo_bin.join("aarch64-unknown-cosmo-cc");
-    let apelink = cosmo_bin.join("apelink");
-    let ape_x86 = cosmo_bin.join("ape-x86_64.elf");
-    let ape_aarch64 = cosmo_bin.join("ape-aarch64.elf");
-    let ape_m1 = cosmo_bin.join("ape-m1.c");
-
-    let elf_path_x86 = output_dir.join(format!("{}.x86_64.elf", options.binary_name));
-    let elf_path_aarch64 = output_dir.join(format!("{}.aarch64.elf", options.binary_name));
+    let mold_bin = find_mold_linker();
+    let musl_lib = find_musl_lib_dir();
+    let crt1 = musl_lib.join("crt1.o");
+    let crti = musl_lib.join("crti.o");
+    let crtn = musl_lib.join("crtn.o");
+    let libc_a = musl_lib.join("libc.a");
+    let libcxx_a = musl_lib.join("libc++.a");
+    let libcxxabi_a = musl_lib.join("libc++abi.a");
+    let libunwind_a = musl_lib.join("libunwind.a");
     let tmp_dir = env::var("TMPDIR").unwrap_or_else(|_| "/tmp".to_string());
+    let _ = (&obj_paths_aarch64, &precomp_aarch64, &use_thinlto, &build_x86, &build_aarch64);
 
-    let cc_opt_flag = match options.profile {
-        crate::config::BuildProfile::Debug => "-O0",
-        crate::config::BuildProfile::Release => "-O3",
-    };
+    let mut args: Vec<String> = vec![
+        "-m".to_string(),
+        "elf_x86_64".to_string(),
+        "-static".to_string(),
+        "--gc-sections".to_string(),
+        "-o".to_string(),
+        bin_path.to_str().unwrap().to_string(),
+        crt1.to_str().unwrap().to_string(),
+        crti.to_str().unwrap().to_string(),
+    ];
+    for p in &obj_paths_x86 {
+        args.push(p.to_str().unwrap().to_string());
+    }
+    args.push("--start-group".to_string());
+    for p in &precomp_x86 {
+        args.push(p.to_str().unwrap().to_string());
+    }
+    if !precomp_x86.is_empty() {
+        args.push(libcxx_a.to_str().unwrap().to_string());
+        args.push(libcxxabi_a.to_str().unwrap().to_string());
+        args.push(libunwind_a.to_str().unwrap().to_string());
+    }
+    args.push(libc_a.to_str().unwrap().to_string());
+    args.push("--end-group".to_string());
+    args.push(crtn.to_str().unwrap().to_string());
 
-    let lto_obj_x86 = mods_dir.join("lto_merged.x86_64.o");
-    let lto_obj_aarch64 = mods_dir.join("lto_merged.aarch64.o");
-
-    let run_arch_link = |cc_path: &Path,
-                         cc_name: &str,
-                         lld_emulation: &str,
-                         inputs: &[PathBuf],
-                         precomp_inputs: &[PathBuf],
-                         lto_out: &Path,
-                         out_bin: &Path|
-     -> Result<(), String> {
-        let mut cc_inputs: Vec<PathBuf> = inputs.to_vec();
-        if use_thinlto {
-            let mut lld_args: Vec<&str> = vec!["-r", "--lto-O3", "-m", lld_emulation];
-            for p in inputs {
-                lld_args.push(p.to_str().unwrap());
-            }
-            lld_args.extend(["-o", lto_out.to_str().unwrap()]);
-            let lld_status = run_tool_command(Path::new("ld.lld"), &lld_args, &tmp_dir).map_err(|error| {
-                let message = format!("failed to execute ld.lld: {}", error);
-                main_span.map_or(message.clone(), |span| format_error(span, &message))
-            })?;
-            if !lld_status.success() {
-                let message = format!("ld.lld LTO failed with status {}", lld_status);
-                return Err(main_span.map_or(message.clone(), |span| format_error(span, &message)));
-            }
-            cc_inputs = vec![lto_out.to_path_buf()];
-        }
-        cc_inputs.extend_from_slice(precomp_inputs);
-
-        let mut args: Vec<&str> = vec!["-static", cc_opt_flag, "-Wl,--gc-sections"];
-        if options.profile == crate::config::BuildProfile::Release {
-            if build_x86 && build_aarch64 {
-                args.push("-Wl,-S");
-            } else {
-                args.push("-s");
-            }
-        } else {
-            args.push("-g");
-        }
-        for p in &cc_inputs {
-            args.push(p.to_str().unwrap());
-        }
-        args.extend(["-o", out_bin.to_str().unwrap()]);
-        let status = run_tool_command(cc_path, &args, &tmp_dir).map_err(|error| {
-            let message = format!("failed to execute {}: {}", cc_name, error);
-            main_span.map_or(message.clone(), |span| format_error(span, &message))
-        })?;
-        if !status.success() {
-            let message = format!("{} failed with status {}", cc_name, status);
-            return Err(main_span.map_or(message.clone(), |span| format_error(span, &message)));
-        }
-        Ok(())
-    };
-
-    if build_x86 && build_aarch64 {
-        let link_res: Result<(), String> = std::thread::scope(|s| {
-            let x86_handle = s.spawn(|| {
-                run_arch_link(
-                    &x86_cc,
-                    "x86_64-unknown-cosmo-cc",
-                    "elf_x86_64",
-                    &obj_paths_x86,
-                    &precomp_x86,
-                    &lto_obj_x86,
-                    &elf_path_x86,
-                )
-            });
-
-            let aarch64_handle = s.spawn(|| {
-                run_arch_link(
-                    &aarch64_cc,
-                    "aarch64-unknown-cosmo-cc",
-                    "aarch64linux",
-                    &obj_paths_aarch64,
-                    &precomp_aarch64,
-                    &lto_obj_aarch64,
-                    &elf_path_aarch64,
-                )
-            });
-
-            x86_handle.join().unwrap()?;
-            aarch64_handle.join().unwrap()?;
-            Ok(())
-        });
-        link_res?;
-
-        let mut apelink_args: Vec<&str> = Vec::new();
-        let ape_x86_str = ape_x86.to_str().unwrap();
-        let ape_aarch64_str = ape_aarch64.to_str().unwrap();
-        let ape_m1_str = ape_m1.to_str().unwrap();
-
-        if ape_x86.exists() {
-            apelink_args.extend(["-l", ape_x86_str]);
-        }
-        if ape_aarch64.exists() {
-            apelink_args.extend(["-l", ape_aarch64_str]);
-        }
-        if ape_m1.exists() {
-            apelink_args.extend(["-M", ape_m1_str]);
-        }
-
-        let elf_x86_str = elf_path_x86.to_str().unwrap();
-        let elf_aarch64_str = elf_path_aarch64.to_str().unwrap();
-        let bin_str = bin_path.to_str().unwrap();
-        apelink_args.extend(["-o", bin_str, elf_x86_str, elf_aarch64_str]);
-
-        let status_apelink = run_tool_command(&apelink, &apelink_args, &tmp_dir)
-            .map_err(|error| {
-                let message = format!("failed to execute apelink: {}", error);
-                main_span.map_or(message.clone(), |span| format_error(span, &message))
-            })?;
-
-        if !status_apelink.success() {
-            let message = format!("apelink failed with status {}", status_apelink);
-            return Err(main_span.map_or(message.clone(), |span| format_error(span, &message)));
-        }
-
-        let _ = fs::remove_file(&elf_path_x86);
-        let _ = fs::remove_file(&elf_path_aarch64);
-    } else if build_x86 {
-        run_arch_link(
-            &x86_cc,
-            "x86_64-unknown-cosmo-cc",
-            "elf_x86_64",
-            &obj_paths_x86,
-            &precomp_x86,
-            &lto_obj_x86,
-            &bin_path,
-        )?;
-    } else if build_aarch64 {
-        run_arch_link(
-            &aarch64_cc,
-            "aarch64-unknown-cosmo-cc",
-            "aarch64linux",
-            &obj_paths_aarch64,
-            &precomp_aarch64,
-            &lto_obj_aarch64,
-            &bin_path,
-        )?;
+    let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+    let status = run_tool_command(&mold_bin, &arg_refs, &tmp_dir).map_err(|error| {
+        let message = format!("failed to execute mold ({}): {}", mold_bin.display(), error);
+        main_span.map_or(message.clone(), |span| format_error(span, &message))
+    })?;
+    if !status.success() {
+        let message = format!("mold failed with status {}", status);
+        return Err(main_span.map_or(message.clone(), |span| format_error(span, &message)));
     }
 
     let _ = fs::write(&link_fp_path, &link_fp);
