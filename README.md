@@ -6,10 +6,10 @@ It is early-stage software aimed at early adopters and contributors interested i
 
 ## Why?
 
-1. **Performance** — No garbage collector or managed runtime. Release builds lower through MLIR into LLVM IR with non-`main` internalization, ThinLTO (`--lto-O3`), and whole-program optimization.
-2. **Fast compilation** — Debug builds use coarse-grained per-file `.o` caching keyed by content and interface hashes, parallel `fork()` worker compilation across all CPU cores, direct `mold` linking, and a project-level fingerprint fast path for no-op rebuilds.
-3. **Modularity** — Runtime dependencies (`@logger`, `@fs`, `@heap`, `@proc`, `@src`) are passed explicitly as capabilities, so loggers, allocators, filesystems, and process runners can be swapped locally or mocked in tests without hidden globals.
-4. **Reliability** — Static type checking, compile-time stack-pointer escape analysis, exhaustive `match` over unions, exception-less `Result[T, E]` error handling that forbids silently discarding errors, no implicit operator precedence, and deterministic self-hosting (`Stage 2 == Stage 3`).
+1. **Performance**: No garbage collector or managed runtime. Release builds lower through MLIR into LLVM IR with non-`main` internalization, ThinLTO (`--lto-O3`), and whole-program optimization.
+2. **Fast compilation**: Debug builds use coarse-grained per-file `.o` caching keyed by content and interface hashes, parallel `fork()` worker compilation across all CPU cores, direct `mold` linking, and a project-level fingerprint fast path for no-op rebuilds.
+3. **Modularity**: Runtime dependencies (`@logger`, `@fs`, `@heap`, `@proc`, `@src`) are passed explicitly as capabilities, so loggers, allocators, filesystems, and process runners can be swapped locally or mocked in tests without hidden globals.
+4. **Reliability**: Static type checking, compile-time stack-pointer escape analysis, exhaustive `match` over unions, exception-less `Result[T, E]` error handling that forbids silently discarding errors, no implicit operator precedence, and deterministic self-hosting (`Stage 2 == Stage 3`).
 
 ## Getting started
 
@@ -25,9 +25,9 @@ just bootstrap   # cold-bootstrap ./hart from bootstrap/ (Rust)
 CLI commands:
 
 ```sh
-hart build [build.toml]
-hart check [build.toml]
-hart run [build.toml]
+hart build <config.toml>
+hart check <config.toml>
+hart run <config.toml>
 hart fmt [--check] [files_or_dirs...]
 hart version
 ```

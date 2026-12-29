@@ -79,10 +79,13 @@ fun Main (args Slice[String]) s32 {
         }
     }
 
-    mut toml_path = "build.toml"
     if {
-        args.len >= 3 => toml_path = args[2]
+        args.len < 3 => {
+            Log(.{ error "missing config file path", usage "hart <build|check|run> <config.toml>" })
+            return 1
+        }
     }
+    toml_path = args[2]
 
     if {
         text::Eq(sub, "check") => {

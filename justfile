@@ -23,9 +23,9 @@ embed-assets:
 
 bootstrap:
     cargo build --manifest-path bootstrap/Cargo.toml
-    ./bootstrap/target/debug/hart build build.toml
+    ./bootstrap/target/debug/hart build debug.toml
     just embed-assets
-    ./hart build build.toml
+    ./hart build debug.toml
     just embed-assets
 
 build:
@@ -34,12 +34,16 @@ build:
     if [ ! -x hart ]; then
         just bootstrap
     else
-        ./hart build build.toml
+        ./hart build debug.toml
         just embed-assets
     fi
 
+release:
+    ./hart build release.toml
+    just embed-assets
+
 selfhost:
-    ./hart build build.toml
+    ./hart build debug.toml
     just embed-assets
 
 test: test-grammar test-selfhost

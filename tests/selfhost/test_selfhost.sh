@@ -22,7 +22,7 @@ DEFAULT_STACK_KB=8192
 if [[ "$BOOTSTRAP" -eq 1 || ! -x "hart" ]]; then
     echo "[1/5] Bootstrapping Stage 1 (bootstrap Rust compiler -> hart)..."
     cargo build --manifest-path bootstrap/Cargo.toml
-    timeout 180 ./bootstrap/target/debug/hart build build.toml
+    timeout 180 ./bootstrap/target/debug/hart build debug.toml
     just embed-assets
     cp -f hart "$TMP_DIR/hart_stage1"
 
@@ -30,7 +30,7 @@ if [[ "$BOOTSTRAP" -eq 1 || ! -x "hart" ]]; then
     (
         ulimit -s 32768
         ulimit -v "$MAX_VMEM_KB"
-        timeout 60 "$TMP_DIR/hart_stage1" build build.toml >/dev/null
+        timeout 60 "$TMP_DIR/hart_stage1" build debug.toml >/dev/null
     )
     just embed-assets
     cp -f hart "$STAGE2"
@@ -110,7 +110,20 @@ EOF
     ulimit -v "$MAX_VMEM_KB"
     timeout 30 "$STAGE2" run "$SMOKE_DIR/build.toml" >/dev/null
 )
-echo "  smoke + if/Bool regression passed!"
+
+cat > "$SMOKE_DIR/build.release.toml" << 'EOF'
+binary = "smoke_rel"
+output_dir = "out_rel"
+profile = "release"
+target = "native"
+sources = ["."]
+EOF
+(
+    ulimit -s "$DEFAULT_STACK_KB"
+    ulimit -v "$MAX_VMEM_KB"
+    timeout 60 "$STAGE2" run "$SMOKE_DIR/build.release.toml" >/dev/null
+)
+echo "  smoke + if/Bool regression passed (debug + release)!"
 
 echo "[3/5] Running practical & regression tests (one-line Log/TypeInfo, fs roundtrip, unions)..."
 LOG_DIR="$TMP_DIR/log_test"
@@ -627,7 +640,7 @@ rm -rf build/cache
 (
     ulimit -s "$DEFAULT_STACK_KB"
     ulimit -v "$MAX_VMEM_KB"
-    timeout 60 "$STAGE2" build build.toml >/dev/null
+    timeout 60 "$STAGE2" build debug.toml >/dev/null
 )
 just embed-assets
 cp -f hart "$STAGE3"

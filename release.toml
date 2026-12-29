@@ -1,0 +1,5 @@
+binary = "hart"
+output_dir = "build"
+profile = "release"
+target = "native"
+sources = ["src", "std/provisional"]

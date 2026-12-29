@@ -22,19 +22,27 @@ fn main() {
         std::process::exit(1);
     }
 
-    let mut target_path: Option<PathBuf> = None;
-    for arg in args {
-        if arg.starts_with('-') || target_path.is_some() {
-            eprintln!(
-                "error: unexpected argument '{}' (all build options belong in build.toml)",
-                arg
-            );
+    let target_path = match args.next() {
+        Some(arg) => {
+            if arg.starts_with('-') {
+                eprintln!("error: unexpected argument '{}'", arg);
+                eprintln!("usage: hart build <config.toml>");
+                std::process::exit(1);
+            }
+            PathBuf::from(arg)
+        }
+        None => {
+            eprintln!("usage: hart build <config.toml>");
             std::process::exit(1);
         }
-        target_path = Some(PathBuf::from(arg));
+    };
+    if let Some(extra) = args.next() {
+        eprintln!("error: unexpected argument '{}'", extra);
+        eprintln!("usage: hart build <config.toml>");
+        std::process::exit(1);
     }
 
-    let toml_path = match resolve_build_toml(target_path.as_deref()) {
+    let toml_path = match resolve_build_toml(Some(&target_path)) {
         Ok(path) => path,
         Err(error) => {
             eprintln!("{}", error);
