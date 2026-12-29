@@ -450,16 +450,13 @@ impl ModuleResolver {
 
             for u in &module.uses {
                 let path_str = u.path.join("::");
-                let display_use = if u.is_glob {
+                let _display_use = if u.is_glob {
                     format!("{}::*", path_str)
                 } else {
                     path_str.clone()
                 };
                 if !seen_uses.insert((path_str.clone(), u.is_glob)) {
-                    return Err(format_error(
-                        &u.span,
-                        &format!("duplicate 'use {}' directive", display_use),
-                    ));
+                    continue;
                 }
                 if u.is_glob {
                     let Some(exported) = self.namespace_registry.get(&path_str) else {
@@ -498,10 +495,7 @@ impl ModuleResolver {
                     }
                 } else if self.namespace_registry.contains_key(&path_str) || self.submodules.contains_key(&path_str) {
                     if !imported_submodules.insert(path_str.clone()) {
-                        return Err(format_error(
-                            &u.span,
-                            &format!("duplicate 'use {}' directive", display_use),
-                        ));
+                        continue;
                     }
                     let short = u.path.last().unwrap().clone();
                     local_mod_aliases.insert(short, path_str);

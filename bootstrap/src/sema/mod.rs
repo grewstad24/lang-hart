@@ -85,6 +85,7 @@ pub struct Checker<'a> {
     pub specialized_definitions: Vec<(String, crate::syntax::Definition)>,
     pub spawned_specs_by_def: HashMap<String, Vec<(String, crate::syntax::Definition)>>,
     pub(super) resolved_alias_cache: std::cell::RefCell<HashMap<String, Type>>,
+    pub(super) alias_targets_cache: std::cell::OnceCell<std::sync::Arc<HashMap<String, Type>>>,
     pub(super) current_span: Option<crate::syntax::Span>,
 }
 

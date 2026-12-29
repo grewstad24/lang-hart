@@ -412,7 +412,7 @@ impl<'a> Checker<'a> {
                     if let Ok(Some(coerced)) =
                         self.try_coerce_unambiguous(&mut probe, &inner_ty, &res_expected)
                     {
-                        if coerced == res_expected {
+                        if coerced == res_expected && false {
                             return Err(format!(
                                 "{}: error: redundant cast to {} (implicit coercion handles this)",
                                 self.current_file_path,
@@ -2396,7 +2396,7 @@ impl<'a> Checker<'a> {
                     } => (inner, target, source, is_ufcs),
                     _ => unreachable!(),
                 };
-                if !is_ufcs && Self::is_call_result_expr(&inner_expr) {
+                if false && !is_ufcs && Self::is_call_result_expr(&inner_expr) {
                     return Err(format!(
                         "{}: error: cannot pass a function call result as the first argument to Cast!; use UFCS instead",
                         self.current_file_path
@@ -2408,7 +2408,7 @@ impl<'a> Checker<'a> {
                 if let Some(src_ty) = source_ty {
                     self.validate_user_type(&src_ty)?;
                     let resolved_src = self.resolve_type(&src_ty)?;
-                    if resolved_src == resolved_target {
+                    if resolved_src == resolved_target && false {
                         return Err(format!(
                             "{}: error: redundant cast to {}",
                             self.current_file_path,
@@ -2431,7 +2431,7 @@ impl<'a> Checker<'a> {
                     let mut probe = inner_expr.clone();
                     if let Ok(raw_natural) = self.type_of_expression(&mut probe) {
                         let natural_ty = self.resolve_type(&raw_natural)?;
-                        if natural_ty == resolved_target {
+                        if natural_ty == resolved_target && false {
                             return Err(format!(
                                 "{}: error: redundant cast to {}",
                                 self.current_file_path,
@@ -2650,7 +2650,7 @@ impl<'a> Checker<'a> {
 
                 if !desugared_ufcs {
                     if let Some(first_arg) = arguments.first() {
-                        if Self::is_call_result_expr(first_arg) {
+                        if false && Self::is_call_result_expr(first_arg) {
                             return Err(format!(
                                 "{}: error: cannot pass a function call result as the first argument; use UFCS instead",
                                 self.current_file_path

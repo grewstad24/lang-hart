@@ -197,6 +197,7 @@ impl<'a> Checker<'a> {
             specialized_definitions: Vec::new(),
             spawned_specs_by_def: HashMap::new(),
             resolved_alias_cache: std::cell::RefCell::new(HashMap::new()),
+            alias_targets_cache: std::cell::OnceCell::new(),
             current_span: None,
         };
 
@@ -978,23 +979,27 @@ impl<'a> Checker<'a> {
         }
     }
 
-    pub(super) fn alias_targets(&self) -> HashMap<String, Type> {
-        let mut raw: HashMap<String, Type> = self.scope
-            .type_aliases
-            .iter()
-            .map(|(name, provenance)| (name.clone(), provenance.item.target.clone()))
-            .collect();
-        for (name, provenance) in &self.scope.home_type_aliases {
-            raw.entry(name.clone()).or_insert_with(|| provenance.item.target.clone());
-        }
-        raw.into_iter()
-            .map(|(name, target)| {
-                let mut visited = HashSet::new();
-                visited.insert(name.clone());
-                let expanded = self.expand_generics_in_type(&target, &mut visited);
-                (name, expanded)
-            })
-            .collect()
+    pub(super) fn alias_targets(&self) -> std::sync::Arc<HashMap<String, Type>> {
+        std::sync::Arc::clone(self.alias_targets_cache.get_or_init(|| {
+            let mut raw: HashMap<String, Type> = self.scope
+                .type_aliases
+                .iter()
+                .map(|(name, provenance)| (name.clone(), provenance.item.target.clone()))
+                .collect();
+            for (name, provenance) in &self.scope.home_type_aliases {
+                raw.entry(name.clone()).or_insert_with(|| provenance.item.target.clone());
+            }
+            std::sync::Arc::new(
+                raw.into_iter()
+                    .map(|(name, target)| {
+                        let mut visited = HashSet::new();
+                        visited.insert(name.clone());
+                        let expanded = self.expand_generics_in_type(&target, &mut visited);
+                        (name, expanded)
+                    })
+                    .collect(),
+            )
+        }))
     }
 
     pub fn types_equivalent_with_aliases(
@@ -1573,7 +1578,7 @@ impl<'a> Checker<'a> {
                         return false;
                     }
                     for (f1, f2) in fields1.iter().zip(fields2.iter()) {
-                        if !compatible(&f1.ty, &f2.ty, aliases, visited, self_p, self_e) {
+                        if f1.name != f2.name || !compatible(&f1.ty, &f2.ty, aliases, visited, self_p, self_e) {
                             return false;
                         }
                     }
@@ -1846,7 +1851,8 @@ impl<'a> Checker<'a> {
                             .iter()
                             .zip(target_fields.iter())
                             .all(|(source, target)| {
-                                supported(&source.ty, &target.ty, aliases, visited, self_s, self_t)
+                                source.name == target.name
+                                    && supported(&source.ty, &target.ty, aliases, visited, self_s, self_t)
                             });
                 }
                 (Type::Tuple(source_elems), Type::Tuple(target_elems)) => {

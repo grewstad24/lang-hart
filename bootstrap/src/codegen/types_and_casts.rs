@@ -183,6 +183,14 @@ impl<'ctx> Codegen<'ctx> {
                         }
                     }
                 }
+                if let Type::Struct(fields) = v {
+                    if fields.len() == 1 {
+                        let f = &fields[0];
+                        if f.name == kind || (f.name.ends_with("_val") && &f.name[..f.name.len() - 4] == kind) {
+                            return Some((idx, v.clone(), f.ty.clone()));
+                        }
+                    }
+                }
                 None
             })
             .ok_or_else(|| format!("TypeInfo union has no variant for ':{}'", kind))?;
@@ -305,8 +313,12 @@ impl<'ctx> Codegen<'ctx> {
             payload_values.push(value);
         }
         let payload_struct_val = payload_llvm_ty.const_named_struct(&payload_values);
-        let empty_tag_val = self.context.struct_type(&[], false).const_zero();
-        let variant_tuple_val = variant_llvm_ty.const_named_struct(&[empty_tag_val.into(), payload_struct_val.into()]);
+        let variant_tuple_val = if matches!(&variant_tuple_ty, Type::Struct(fields) if fields.len() == 1) {
+            variant_llvm_ty.const_named_struct(&[payload_struct_val.into()])
+        } else {
+            let empty_tag_val = self.context.struct_type(&[], false).const_zero();
+            variant_llvm_ty.const_named_struct(&[empty_tag_val.into(), payload_struct_val.into()])
+        };
         global.set_initializer(&global_llvm_ty.const_named_struct(&[
             i8_ty.const_int(tag_idx as u64, false).into(),
             pad7_ty.const_zero().into(),
