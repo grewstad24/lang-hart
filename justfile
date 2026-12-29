@@ -4,7 +4,7 @@ default:
     @just build
 
 run: build
-    ./build/hart
+    ./hart
 
 embed-assets:
     #!/usr/bin/env bash
@@ -18,28 +18,28 @@ embed-assets:
     # Use stored (-0) zip entries so Hart's native zip reader loads them directly from /proc/self/exe
     TZ=UTC zip -0 -rqX "$STAGE/assets.zip" std/core
     (cd "$STAGE" && TZ=UTC zip -0 -rqX "$STAGE/assets.zip" musl mold)
-    cat "$STAGE/assets.zip" >> build/hart
-    zip -qA build/hart || true
+    cat "$STAGE/assets.zip" >> hart
+    zip -qA hart || true
 
 bootstrap:
     cargo build --manifest-path bootstrap/Cargo.toml
     ./bootstrap/target/debug/hart build build.toml
     just embed-assets
-    ./build/hart build build.toml
+    ./hart build build.toml
     just embed-assets
 
 build:
     #!/usr/bin/env bash
     set -euo pipefail
-    if [ ! -x build/hart ]; then
+    if [ ! -x hart ]; then
         just bootstrap
     else
-        ./build/hart build build.toml
+        ./hart build build.toml
         just embed-assets
     fi
 
 selfhost:
-    ./build/hart build build.toml
+    ./hart build build.toml
     just embed-assets
 
 test: test-grammar test-selfhost
@@ -53,7 +53,7 @@ test-selfhost-full:
 
 install: build
     mkdir -p "$HOME/.local/bin"
-    cp -f build/hart "$HOME/.local/bin/hart"
+    cp -f hart "$HOME/.local/bin/hart"
 
 setup-home:
     #!/usr/bin/env bash

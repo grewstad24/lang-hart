@@ -1,5 +1,6 @@
 # Build artifacts
 /target
+/hart
 bootstrap/target/
 build/
 mods/

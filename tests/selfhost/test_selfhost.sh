@@ -19,24 +19,24 @@ STAGE3="$TMP_DIR/hart_stage3"
 MAX_VMEM_KB=4194304
 DEFAULT_STACK_KB=8192
 
-if [[ "$BOOTSTRAP" -eq 1 || ! -x "build/hart" ]]; then
-    echo "[1/5] Bootstrapping Stage 1 (bootstrap Rust compiler -> build/hart)..."
+if [[ "$BOOTSTRAP" -eq 1 || ! -x "hart" ]]; then
+    echo "[1/5] Bootstrapping Stage 1 (bootstrap Rust compiler -> hart)..."
     cargo build --manifest-path bootstrap/Cargo.toml
     timeout 180 ./bootstrap/target/debug/hart build build.toml
     just embed-assets
-    cp -f build/hart "$TMP_DIR/hart_stage1"
+    cp -f hart "$TMP_DIR/hart_stage1"
 
-    echo "[2/5] Building Stage 2 (Stage 1 -> build/hart)..."
+    echo "[2/5] Building Stage 2 (Stage 1 -> hart)..."
     (
         ulimit -s 32768
         ulimit -v "$MAX_VMEM_KB"
         timeout 60 "$TMP_DIR/hart_stage1" build build.toml >/dev/null
     )
     just embed-assets
-    cp -f build/hart "$STAGE2"
+    cp -f hart "$STAGE2"
 else
-    echo "[1/5] Reusing existing build/hart as Stage 2..."
-    cp -f build/hart "$STAGE2"
+    echo "[1/5] Reusing existing ./hart as Stage 2..."
+    cp -f hart "$STAGE2"
 fi
 
 echo "[2/5] Running CLI smoke tests (version, check, run)..."
@@ -148,7 +148,7 @@ EOF
     ulimit -v "$MAX_VMEM_KB"
     timeout 30 "$STAGE2" build "$LOG_DIR/build.toml" >/dev/null
 )
-LOG_OUT="$(timeout 15 "$LOG_DIR/out/log_test")"
+LOG_OUT="$(timeout 15 "$LOG_DIR/log_test")"
 LINE_COUNT="$(printf '%s\n' "$LOG_OUT" | wc -l)"
 if [[ "$LINE_COUNT" -ne 6 ]]; then
     echo "FAIL: expected 6 single-line Log outputs (NoLogger silent, JsonLogger 1 line), got $LINE_COUNT:" >&2
@@ -328,7 +328,7 @@ EOF
     ulimit -v "$MAX_VMEM_KB"
     timeout 30 "$STAGE2" build "$STDCORE_DIR/build.toml" >/dev/null
 )
-timeout 15 "$STDCORE_DIR/out/stdcore_test"
+timeout 15 "$STDCORE_DIR/stdcore_test"
 
 FS_DIR="$TMP_DIR/fs_test"
 mkdir -p "$FS_DIR"
@@ -373,7 +373,7 @@ EOF
     ulimit -v "$MAX_VMEM_KB"
     timeout 30 "$STAGE2" build "$FS_DIR/build.toml" >/dev/null
 )
-timeout 15 "$FS_DIR/out/fs_test"
+timeout 15 "$FS_DIR/fs_test"
 
 ERR_DIR="$TMP_DIR/err_union_test"
 mkdir -p "$ERR_DIR"
@@ -430,7 +430,7 @@ EOF
     ulimit -v "$MAX_VMEM_KB"
     timeout 30 "$STAGE2" build "$ERR_DIR/build.toml" >/dev/null
 )
-timeout 15 "$ERR_DIR/out/err_union_test"
+timeout 15 "$ERR_DIR/err_union_test"
 
 FMT_FILE="$TMP_DIR/fmt_reg.hart"
 printf 'use core::*\n\n\nfun Main () s32 {\n  x=1+2\n  if{\n  x==3=>return 0\n  }\n  return 1\n}\n' > "$FMT_FILE"
@@ -619,10 +619,10 @@ EOF
     ulimit -v "$MAX_VMEM_KB"
     timeout 30 "$STAGE2" build "$TAG_UNION_DIR/build.toml" >/dev/null
 )
-timeout 15 "$TAG_UNION_DIR/out/tag_union"
+timeout 15 "$TAG_UNION_DIR/tag_union"
 echo "  practical & regression tests passed!"
 
-echo "[4/5] Building Stage 3 (build/hart -> build/hart) under default 8 MB stack..."
+echo "[4/5] Building Stage 3 (./hart -> ./hart) under default 8 MB stack..."
 rm -rf build/cache
 (
     ulimit -s "$DEFAULT_STACK_KB"
@@ -630,7 +630,7 @@ rm -rf build/cache
     timeout 60 "$STAGE2" build build.toml >/dev/null
 )
 just embed-assets
-cp -f build/hart "$STAGE3"
+cp -f hart "$STAGE3"
 
 echo "[5/5] Comparing Stage 2 and Stage 3 SHA-256 hashes..."
 HASH2="$(sha256sum "$STAGE2" | awk '{print $1}')"
