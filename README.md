@@ -1,22 +1,28 @@
 # Hart
 
-Hart is a self-hosted, statically typed systems programming language targeting native executables via MLIR (`func`, `arith`, `scf`, `llvm`), LLVM, and Cosmopolitan Libc (`cosmocc`).
+Hart is a self-hosted, statically typed systems language targeting static Linux `x86_64` binaries via MLIR (`func`, `arith`, `scf`, `llvm`), LLVM 22, musl libc, and `mold` (with ThinLTO + `ld.lld` in release builds).
 
-## Why Hart?
-- **Portability**: Release builds default to `target = "both"`, producing Cosmopolitan APE binaries that run on `x86_64` and `aarch64` without a VM. Debug builds default to `target = "native"` for fast iteration.
-- **Performance**: Native compiled binaries with no garbage collector or managed runtime, lowered through MLIR into LLVM IR and optimized with LLVM.
-- **Reliability**: Static type system, escape analysis, explicit error unions (`Result[T, E]`), and deterministic self-hosting (`Stage 2 == Stage 3`).
-- **Modularity**: Capability-passing style via explicit `@`-captured parameters (`@logger`, `@fs`, `@heap`, `@src`).
+It is early-stage software aimed at early adopters and contributors interested in fast native runtimes and fast edit-compile-run loops.
 
-## Quick Start
+## Why?
+
+1. **Performance** — No garbage collector or managed runtime. Release builds lower through MLIR into LLVM IR with non-`main` internalization, ThinLTO (`--lto-O3`), and whole-program optimization.
+2. **Fast compilation** — Debug builds use coarse-grained per-file `.o` caching keyed by content and interface hashes, parallel `fork()` worker compilation across all CPU cores, direct `mold` linking, and a project-level fingerprint fast path for no-op rebuilds.
+3. **Modularity** — Runtime dependencies (`@logger`, `@fs`, `@heap`, `@proc`, `@src`) are passed explicitly as capabilities, so loggers, allocators, filesystems, and process runners can be swapped locally or mocked in tests without hidden globals.
+4. **Reliability** — Static type checking, compile-time stack-pointer escape analysis, exhaustive `match` over unions, exception-less `Result[T, E]` error handling that forbids silently discarding errors, no implicit operator precedence, and deterministic self-hosting (`Stage 2 == Stage 3`).
+
+## Getting started
+
+Requirements on Linux `x86_64`: `just`, `zip`, `clang` (for rebuilding C/C++ deps), and `cargo` (only if cold-bootstrapping from `bootstrap/`).
 
 ```sh
-just build       # rebuild build/hart using build/hart
-just install     # copy build/hart to ~/.local/bin/hart
-just test        # run tree-sitter grammar tests + self-host & regression tests
+just build       # rebuild ./hart using ./hart
+just install     # copy ./hart to ~/.local/bin/hart
+just test        # run tree-sitter grammar tests and self-host/regression suite
+just bootstrap   # cold-bootstrap ./hart from bootstrap/ (Rust)
 ```
 
-Direct CLI commands:
+CLI commands:
 
 ```sh
 hart build [build.toml]
@@ -26,4 +32,28 @@ hart fmt [--check] [files_or_dirs...]
 hart version
 ```
 
-See [docs/README.md](docs/README.md) for the language reference and [style/README.md](style/README.md) for current conventions.
+### `build.toml`
+
+The compiled binary is written adjacent to `build.toml`. `output_dir` holds only the incremental cache, so `rm -rf build/` is safe.
+
+```toml
+binary = "hart"
+output_dir = "build"
+profile = "debug"      # "debug" (incremental + parallel + mold) or "release" (-O3 + ThinLTO + ld.lld)
+target = "native"
+sources = ["src", "std/provisional"]
+```
+
+### Repository layout
+
+| Path | Contents |
+| :--- | :--- |
+| `src/` | Self-hosted compiler (`ast`, `token`, `parser`, `sema`, `format`, `fmt`, `cache`, `codegen`, `config`, `driver`, `main`) |
+| `std/core/` | Core library embedded in the binary (`error`, `fs`, `libc-os-fs`, `heap`, `libc-os-heap`, `proc`, `libc-os-proc`, `log`, `stdout-logger`, `json-logger`, `no-logger`, `math`, `misc`, `pretty`, `text`) |
+| `std/provisional/` | Provisional libraries (`arena`, `ascii`, `cstr`, `dir`, `hash`, `json`, `llvm`, `mlir`, `path`, `toml`, `zip`) |
+| `precomp/` | C ABI shim source (`hart_mlir.cpp`); compiled LLVM/MLIR archives live in `std/provisional/{llvm,mlir}/precomp/` |
+| `bootstrap/` | Minimal Rust bootstrap compiler (`build` only, `-O0`, `musl` + `mold`) |
+| `tests/selfhost/` | Self-host reproducibility (`Stage 2 == Stage 3`) and regression tests |
+| `tree-sitter-hart/` | Tree-sitter grammar and corpus tests |
+| `docs/` | [Language reference](docs/README.md) and topic tests |
+| `style/` | [Style guide](style/README.md) |
