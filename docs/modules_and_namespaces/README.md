@@ -4,7 +4,7 @@ All modules in a Hart program share a **single global namespace**: any `pub` ite
 
 ## Module Discovery
 
-When compiling a project via `build.toml`, the compiler includes the built-in `std` library and recursively discovers all `.hart` files in the configured `sources` directories (skipping `build/` and hidden `.` directories).
+A Hart program consists of the built-in `core` library together with a set of `.hart` source files provided to the compiler.
 
 Each `.hart` file belongs to either:
 - **A named (optionally nested) logical module** via `mod <path>` at the top of the file, e.g. `mod core`, `mod core::libc`, or `mod mylib::math` (multiple files sharing the same `mod <path>` form one logical module and share all private and public symbols; module segments must be `snake_case`).
@@ -37,11 +37,10 @@ From any other file or module, `mylib::math::Square(6)` and `core::Log("hi")` ar
 - **`use path`**: Brings a symbol or module into scope under its last segment (e.g., `use mylib::math` allows `math::Square(6)`, and `use mylib::math::Square` allows `Square(6)`).
 - **`pub { use ... }`**: Performs the same local binding and also re-exports the brought-in items/submodules as `pub` members of the current module.
 
-## `std/core` Modules
+## `core` Modules
 
-`std/core` defines:
-- `std`: Public core API (`Logger`, `default_logger`, `String`, `Bool`, `Slice`, `TypeInfo`, `ErrorWithReason`, `Error`, `Result`, `ToString`, `Log`, `LogWarn`, `LogError`, `Panic`, `Must`, `Discard`, `NulTerminate`, pointer arithmetic, boolean gates, math helpers), with submodules `heap` (`Heap`, `default_heap`, `Alloc`, `Realloc`, `Dealloc`, `New`, `Vec`, `EmptyVec`), `fs` (`Fs`, `default_fs`, `FsError`, `File`, `Open`, `Close`, `Read`, `Write`, `Seek`, file/stream helpers), and `libc`.
-- `core::libc`: Raw Cosmopolitan Libc `fun ... from "..."` bindings exported via `pub { ... }` (`Malloc`, `Free`, `Realloc`, `Abort`, `Printf`, `ErrnoLocation`, `Open`, `Close`, `Read`, `Write`, `Lseek`).
+`core` provides:
+- `core`: Public core API (`Logger`, `default_logger`, `String`, `Bool`, `Slice`, `TypeInfo`, `ErrorWithReason`, `Error`, `Result`, `ToString`, `Log`, `Panic`, `Must`, `Discard`, `NulTerminate`, pointer arithmetic, boolean gates, math helpers), with direct submodules `fs`, `heap`, `logger`, `proc`, and `text`.
 
 ## Tests
 

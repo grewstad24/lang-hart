@@ -1,6 +1,6 @@
 # `std/core` Reference
 
-`std/core` is part of Hart's language semantics and is embedded directly inside `build/hart` under `/zip/std/core`. Its items are globally accessible via `core::...`, and `use core::*` brings all public `core` types, constants, error handling, pretty-printing, logging, boolean gates, math, and pointer helpers into scope along with direct submodules `fs`, `heap`, `logger`, and `text`.
+`core` is part of Hart's language semantics and is available automatically in every program. Its items are globally accessible via `core::...`, and `use core::*` brings all public `core` types, constants, error handling, pretty-printing, logging, boolean gates, math, and pointer helpers into scope along with direct submodules `fs`, `heap`, `logger`, `proc`, and `text`.
 
 Raw C/POSIX symbols are encapsulated privately inside their respective implementation modules (`libc-os-fs`, `libc-os-heap`, `error`) — there is no global `core::libc` module.
 
@@ -17,9 +17,9 @@ Raw C/POSIX symbols are encapsulated privately inside their respective implement
 | `std/core/json-logger/` | `core::logger` | `JsonLogger` (single-line JSON output to `fs::stdout`) |
 | `std/core/no-logger/` | `core::logger` | `NoLogger` (no-op logger) |
 | `std/core/fs/` | `core::fs` | Pure `Fs` vtable interface & high-level I/O helpers |
-| `std/core/libc-os-fs/` | `core::fs` | Cosmopolitan POSIX backend (`default_fs`, `stdin`, `stdout`, `stderr`) |
+| `std/core/libc-os-fs/` | `core::fs` | OS filesystem backend (`default_fs`, `stdin`, `stdout`, `stderr`) |
 | `std/core/heap/` | `core::heap` | Pure `Heap` vtable interface, `HeapPtr`/`MutHeapPtr`, `Vec`/`MutVec` |
-| `std/core/libc-os-heap/` | `core::heap` | Cosmopolitan libc backend (`default_heap`) |
+| `std/core/libc-os-heap/` | `core::heap` | OS allocator backend (`default_heap`) |
 | `std/core/text/` | `core::text` | Dynamic strings, slicing, search, transforms, ASCII checks, int formatting/parsing |
 
 ---
@@ -144,7 +144,7 @@ Handles integers, booleans, strings, symbols, pointers, arrays, structs, unions 
   - Low-level dispatch: `Open`, `Close`, `Read`, `Write`, `Seek`, `IsTerminal`.
   - High-level helpers: `WriteAll`, `ReadAll`, `ReadFile`, `WriteFile`, `AppendToFile`, `CopyStream`, `StreamFile`.
 - **Default backend (`std/core/libc-os-fs/libc_os_fs.hart`)**:
-  - `fs::default_fs`, `fs::stdin`, `fs::stdout`, `fs::stderr` backed by private Cosmopolitan POSIX `open`/`close`/`read`/`write`/`lseek`/`isatty`/`__errno_location` bindings under `libc_os_fs_impl_id`.
+  - `fs::default_fs`, `fs::stdin`, `fs::stdout`, `fs::stderr` backed by private OS `open`/`close`/`read`/`write`/`lseek`/`isatty`/`__errno_location` bindings under `libc_os_fs_impl_id`.
 
 ---
 
