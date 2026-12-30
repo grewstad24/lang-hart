@@ -36,8 +36,8 @@
 [
   "return"
   "yield"
-  "break"
-  "continue"
+  (break_expression)
+  (continue_expression)
   "defer"
 ] @keyword.return
 
@@ -67,36 +67,22 @@
 (parameter
   name: (identifier) @variable.parameter)
 
-(match_expression
-  binder: (identifier) @variable.parameter)
-
-(repeat_expression
-  binder: (identifier) @variable.parameter)
-
-(while_expression
-  binder: (identifier) @variable.parameter)
-
-(until_expression
-  binder: (identifier) @variable.parameter)
-
-(for_expression
-  binder: (identifier) @variable.parameter)
+[
+  (match_expression binder: (identifier) @variable.parameter)
+  (repeat_expression binder: (identifier) @variable.parameter)
+  (while_expression binder: (identifier) @variable.parameter)
+  (until_expression binder: (identifier) @variable.parameter)
+  (for_expression binder: (identifier) @variable.parameter)
+]
 
 ; Fields & Properties
-(struct_field_type
-  name: (identifier) @property)
-
-(struct_field_init
-  name: (identifier) @property)
-
-(field_expression
-  field: (identifier) @property)
+(struct_field_type name: (identifier) @property)
+(struct_field_init name: (identifier) @property)
+(field_expression field: (identifier) @property)
 
 ; Functions (definitions, calls, method-style UFCS calls)
 (function_identifier) @function
-
-(function_declaration
-  name: (identifier) @function.definition)
+(function_declaration name: (identifier) @function.definition)
 
 (call_expression
   function: (field_expression
@@ -112,12 +98,11 @@
 
 ; Intrinsics & Builtins
 (intrinsic_identifier) @function.builtin
-((function_identifier) @function.builtin
-  (#any-of? @function.builtin "Cast!" "AsTypeOf!" "LayoutOf!" "TypeInfo!" "Src!"))
 (captured_identifier) @variable.builtin
 
 ; Literals
 (integer_literal) @number
+(float_literal) @number.float
 (string_literal) @string
 (escape_sequence) @string.escape
 
@@ -127,27 +112,29 @@
 ; Operators
 [
   "="
-  "=="
   "+="
   "-="
   "*="
   "/="
-  ":"
-  "=>"
-  "."
-  "*"
-  "&"
-  "&mut"
-  "+"
-  "-"
-  "/"
-  "%"
-  "="
+  "=="
   "!="
   "<"
   "<="
   ">"
   ">="
+  "+"
+  "-"
+  "*"
+  "/"
+  "%"
+  "&"
+  "&mut"
+  "|"
+  "<<"
+  ">>"
+  ":"
+  "=>"
+  "."
 ] @operator
 
 ; Punctuation
@@ -174,11 +161,4 @@
 (use_directive path: (module_path) @module)
 
 (symbol_literal) @string.special.symbol
-(symbol_literal
-  ":" @string.special.symbol
-  (identifier) @string.special.symbol)
-
 (symbol_type) @type
-(symbol_type
-  ":" @type
-  (identifier) @type)

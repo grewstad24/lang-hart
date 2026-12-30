@@ -5,11 +5,27 @@ const PREC = {
   ADD: 4,
   MULTIPLY: 5,
   UNARY: 6,
-  CAST: 7,
-  POSTFIX: 8,
-  CALL: 9,
-  PRIMARY: 10,
+  POSTFIX: 7,
+  CALL: 8,
+  PRIMARY: 9,
 };
+
+function sepList($, rule) {
+  return repeat(choice(seq(rule, optional(',')), $._nl));
+}
+
+function sepList1($, rule) {
+  return repeat1(choice(seq(rule, optional(',')), $._nl));
+}
+
+function loopRule($, keyword, exprField) {
+  return prec.right(seq(
+    keyword,
+    field(exprField, $._expression),
+    optional(seq('using', field('binder', $.identifier))),
+    field('body', $.block),
+  ));
+}
 
 module.exports = grammar({
   name: 'hart',
@@ -44,7 +60,7 @@ module.exports = grammar({
     pub_block: $ => seq(
       'pub',
       '{',
-      repeat(choice(seq(choice($.use_directive, $.identifier), optional(',')), $._nl)),
+      sepList($, choice($.use_directive, $.identifier)),
       '}'
     ),
 
@@ -60,11 +76,7 @@ module.exports = grammar({
       ))
     ),
 
-    type_parameter_list: $ => seq(
-      '[',
-      commaSep($.identifier),
-      ']'
-    ),
+    type_parameter_list: $ => seq('[', sepList($, $.identifier), ']'),
 
     const_declaration: $ => prec.right(PREC.ASSIGN, seq(
       'const',
@@ -80,10 +92,7 @@ module.exports = grammar({
     // Modules & Use
     module_path: $ => seq($.identifier, repeat(seq('::', $.identifier))),
 
-    mod_declaration: $ => seq(
-      'mod',
-      field('name', $.module_path)
-    ),
+    mod_declaration: $ => seq('mod', field('name', $.module_path)),
 
     use_directive: $ => seq(
       'use',
@@ -103,7 +112,7 @@ module.exports = grammar({
     // Functions
     parameter_list: $ => seq(
       '(',
-      commaSep(choice($.parameter, $.captured_parameter, $.variadic_parameter)),
+      sepList($, choice($.parameter, $.captured_parameter, $.variadic_parameter)),
       ')'
     ),
 
@@ -140,7 +149,7 @@ module.exports = grammar({
     function_type: $ => prec.right(seq(
       'fun',
       '(',
-      commaSep(choice(
+      sepList($, choice(
         $.captured_parameter,
         seq(optional($.identifier), $._type),
         $.variadic_parameter
@@ -152,7 +161,7 @@ module.exports = grammar({
     generic_type: $ => prec(PREC.PRIMARY, seq(
       choice($.type_identifier, $.qualified_type_identifier),
       '[',
-      commaSep($._type),
+      sepList($, $._type),
       ']'
     )),
 
@@ -162,8 +171,9 @@ module.exports = grammar({
     )),
 
     primitive_type: $ => choice(
-      's16', 's32', 's64',
+      's8', 's16', 's32', 's64',
       'u8', 'u16', 'u32', 'u64',
+      'f32', 'f64',
       'usize', 'ssize',
       'opaque', 'never'
     ),
@@ -172,7 +182,8 @@ module.exports = grammar({
 
     pointer_type: $ => prec(PREC.POSTFIX, seq(
       $._type,
-      choice(seq('.', '&mut'), seq('.', '&'))
+      '.',
+      choice('&mut', '&')
     )),
 
     array_type: $ => prec(PREC.UNARY, seq(
@@ -182,11 +193,7 @@ module.exports = grammar({
       field('element', $._type)
     )),
 
-    struct_type: $ => seq(
-      '{',
-      repeat(choice(seq($.struct_field_type, optional(',')), $._nl)),
-      '}'
-    ),
+    struct_type: $ => seq('{', sepList($, $.struct_field_type), '}'),
 
     struct_field_type: $ => seq(
       field('name', $.identifier),
@@ -203,11 +210,7 @@ module.exports = grammar({
     parenthesized_type: $ => seq('(', $._type, ')'),
 
     // Block
-    block: $ => prec(PREC.PRIMARY - 1, seq(
-      '{',
-      repeat(choice($._expression, $._nl)),
-      '}'
-    )),
+    block: $ => prec(PREC.PRIMARY - 1, seq('{', repeat(choice($._expression, $._nl)), '}')),
 
     // Expressions
     _expression: $ => choice(
@@ -267,10 +270,9 @@ module.exports = grammar({
     binary_expression: $ => {
       const table = [
         [PREC.COMPARE, choice('==', '!=', '<', '<=', '>', '>=')],
-        [PREC.ADD, choice('+', '-')],
+        [PREC.ADD, choice('+', '-', '&', '|', '<<', '>>')],
         [PREC.MULTIPLY, choice('*', '/', '%')],
       ];
-
       return choice(...table.map(([precedence, operator]) =>
         prec.left(precedence, seq(
           field('left', $._expression),
@@ -294,7 +296,8 @@ module.exports = grammar({
 
     address_of_expression: $ => prec.left(PREC.POSTFIX, seq(
       field('expression', $._expression),
-      choice(seq('.', '&mut'), seq('.', '&'))
+      '.',
+      choice('&mut', '&')
     )),
 
     index_expression: $ => prec.left(PREC.POSTFIX, seq(
@@ -304,67 +307,42 @@ module.exports = grammar({
       ']'
     )),
 
-    call_expression: $ => choice(
-      prec.left(PREC.CALL, seq(
-        field('function', choice(
-          prec(1, alias($.identifier, $.function_identifier)),
-          prec(1, $.intrinsic_identifier),
-          prec(1, $.qualified_identifier),
-          $._expression
-        )),
-        field('arguments', $.argument_list)
-      )),
-      prec.left(PREC.POSTFIX + 2, seq(
-        field('function', choice(
-          prec(1, alias($.identifier, $.function_identifier)),
-          prec(1, $.intrinsic_identifier),
-          prec(1, $.qualified_identifier),
-          $._expression
-        )),
-        field('arguments', $.argument_list),
-        $.type_arguments
-      ))
-    ),
+    call_expression: $ => {
+      const fn = field('function', choice(
+        prec(1, alias($.identifier, $.function_identifier)),
+        prec(1, $.intrinsic_identifier),
+        prec(1, $.qualified_identifier),
+        $._expression
+      ));
+      return choice(
+        prec.left(PREC.CALL, seq(fn, field('arguments', $.argument_list))),
+        prec.left(PREC.POSTFIX + 2, seq(fn, field('arguments', $.argument_list), $.type_arguments))
+      );
+    },
 
-    method_call_expression: $ => choice(
-      prec.left(PREC.POSTFIX, seq(
+    method_call_expression: $ => {
+      const head = seq(
         field('receiver', $._expression),
         '.',
         field('method', choice(alias($.identifier, $.function_identifier), $.intrinsic_identifier)),
         field('arguments', $.argument_list)
-      )),
-      prec.left(PREC.POSTFIX + 1, seq(
-        field('receiver', $._expression),
-        '.',
-        field('method', choice(alias($.identifier, $.function_identifier), $.intrinsic_identifier)),
-        field('arguments', $.argument_list),
-        $.type_arguments
-      ))
-    ),
+      );
+      return choice(
+        prec.left(PREC.POSTFIX, head),
+        prec.left(PREC.POSTFIX + 1, seq(head, $.type_arguments))
+      );
+    },
 
-    type_arguments: $ => seq(
-      '[',
-      commaSep1($._type),
-      ']'
-    ),
+    type_arguments: $ => seq('[', sepList1($, $._type), ']'),
 
-    argument_list: $ => seq(
-      '(',
-      commaSep(choice($.call_override, $._expression)),
-      ')'
-    ),
+    argument_list: $ => seq('(', sepList($, choice($.call_override, $._expression)), ')'),
 
     call_override: $ => seq(
       field('name', $.captured_identifier),
       field('value', $._expression)
     ),
 
-    if_expression: $ => seq(
-      'if',
-      '{',
-      repeat(choice($.if_arm, $._nl)),
-      '}'
-    ),
+    if_expression: $ => seq('if', '{', repeat(choice($.if_arm, $._nl)), '}'),
 
     if_arm: $ => prec.right(seq(
       field('condition', choice($._expression, 'else')),
@@ -377,10 +355,7 @@ module.exports = grammar({
     match_expression: $ => seq(
       'match',
       field('value', $._expression),
-      optional(seq(
-        'using',
-        field('binder', $.identifier)
-      )),
+      optional(seq('using', field('binder', $.identifier))),
       '{',
       repeat(choice($.match_arm, $._nl)),
       '}'
@@ -394,101 +369,52 @@ module.exports = grammar({
       optional(choice(',', ';', repeat1($._nl)))
     )),
 
-    repeat_expression: $ => prec.right(seq(
-      'repeat',
-      field('count', $._expression),
-      optional(seq('using', field('binder', $.identifier))),
-      field('body', $.block),
-    )),
+    repeat_expression: $ => loopRule($, 'repeat', 'count'),
+    while_expression: $ => loopRule($, 'while', 'condition'),
+    until_expression: $ => loopRule($, 'until', 'condition'),
+    for_expression: $ => loopRule($, 'for', 'iterable'),
 
-    while_expression: $ => prec.right(seq(
-      'while',
-      field('condition', $._expression),
-      optional(seq('using', field('binder', $.identifier))),
-      field('body', $.block),
-    )),
-
-    until_expression: $ => prec.right(seq(
-      'until',
-      field('condition', $._expression),
-      optional(seq('using', field('binder', $.identifier))),
-      field('body', $.block),
-    )),
-
-    for_expression: $ => prec.right(seq(
-      'for',
-      field('iterable', $._expression),
-      optional(seq('using', field('binder', $.identifier))),
-      field('body', $.block),
-    )),
-
-    defer_expression: $ => prec.right(seq(
-      'defer',
-      field('value', $._expression)
-    )),
-
-    return_expression: $ => prec.right(seq(
-      'return',
-      optional($._expression)
-    )),
-
-    yield_expression: $ => prec.right(seq(
-      'yield',
-      optional($._expression)
-    )),
-
+    defer_expression: $ => prec.right(seq('defer', field('value', $._expression))),
+    return_expression: $ => prec.right(seq('return', optional($._expression))),
+    yield_expression: $ => prec.right(seq('yield', optional($._expression))),
     break_expression: $ => 'break',
-
     continue_expression: $ => 'continue',
 
-    spread_expression: $ => prec(PREC.UNARY, seq(
-      '...',
-      field('value', $._expression)
-    )),
+    spread_expression: $ => prec(PREC.UNARY, seq('...', field('value', $._expression))),
 
     captured_identifier: $ => token(seq('@', /[a-z_][a-z0-9_]*/)),
 
-    parenthesized_expression: $ => prec(PREC.PRIMARY, seq(
-      '(',
-      $._non_assignment_expression,
-      ')'
-    )),
+    parenthesized_expression: $ => prec(PREC.PRIMARY, seq('(', $._non_assignment_expression, ')')),
 
-    struct_literal: $ => prec(PREC.PRIMARY, seq(
-      '.',
-      '{',
-      repeat1(choice(seq($.struct_field_init, optional(',')), $._nl)),
-      '}'
-    )),
+    struct_literal: $ => prec(PREC.PRIMARY, seq('.', '{', sepList1($, $.struct_field_init), '}')),
 
     struct_field_init: $ => choice(
-      prec(PREC.ASSIGN + 1, seq(
-        field('name', $.identifier),
-        field('value', $._expression)
-      )),
+      prec(PREC.ASSIGN + 1, seq(field('name', $.identifier), field('value', $._expression))),
       $.spread_expression,
     ),
 
-    array_literal: $ => seq(
-      '.',
-      '[',
-      commaSep($._expression),
-      ']'
-    ),
+    array_literal: $ => seq('.', '[', sepList($, $._expression), ']'),
 
     // Literals
     _literal: $ => choice(
+      $.float_literal,
       $.integer_literal,
       $.string_literal,
       $.symbol_literal,
     ),
 
+    float_literal: $ => token(seq(
+      optional('-'),
+      /[0-9]+/,
+      choice(
+        seq('.', /[0-9]+/, optional(seq(/[eE]/, optional(/[+-]/), /[0-9]+/))),
+        seq(/[eE]/, optional(/[+-]/), /[0-9]+/)
+      )
+    )),
+
     integer_literal: $ => token(seq(
       optional('-'),
-      choice(
-        /0x[0-9a-fA-F]+/,
-        /[0-9]+/
-      )
+      choice(/0x[0-9a-fA-F]+/, /[0-9]+/)
     )),
 
     string_literal: $ => seq(
@@ -510,18 +436,9 @@ module.exports = grammar({
     )))),
 
     symbol_literal: $ => prec(PREC.PRIMARY, seq(':', $.identifier)),
-
     symbol_type: $ => prec(PREC.PRIMARY, seq(':', $.identifier)),
 
     intrinsic_identifier: $ => token(/[A-Z][a-zA-Z0-9_]*!/),
     identifier: $ => token(/[a-zA-Z_][a-zA-Z0-9_]*/),
   }
 });
-
-function commaSep(rule) {
-  return repeat(seq(rule, optional(',')));
-}
-
-function commaSep1(rule) {
-  return repeat1(seq(rule, optional(',')));
-}
