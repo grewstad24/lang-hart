@@ -126,6 +126,19 @@ static inline ModuleOp unwrapMod(void *p) {
   return p ? cast<ModuleOp>(static_cast<Operation *>(p)) : ModuleOp();
 }
 
+static arith::CmpFPredicate mapFCmpPred(int32_t pred) {
+  // OEQ=1, OGT=2, OGE=3, OLT=4, OLE=5, ONE=6
+  switch (pred) {
+  case 1: return arith::CmpFPredicate::OEQ;
+  case 2: return arith::CmpFPredicate::OGT;
+  case 3: return arith::CmpFPredicate::OGE;
+  case 4: return arith::CmpFPredicate::OLT;
+  case 5: return arith::CmpFPredicate::OLE;
+  case 6: return arith::CmpFPredicate::ONE;
+  default: return arith::CmpFPredicate::OEQ;
+  }
+}
+
 static arith::CmpIPredicate mapICmpPred(int32_t pred) {
   // Match LLVMIntPredicate values used by Hart codegen:
   // EQ=32, NE=33, UGT=34, UGE=35, ULT=36, ULE=37, SGT=38, SGE=39, SLT=40, SLE=41
@@ -379,6 +392,25 @@ uint32_t HartMlirGetIntWidth(void *ty_p) {
   return 0;
 }
 
+void *HartMlirFloatType(void *ctx_p, uint32_t bits) {
+  auto *ctx = static_cast<HartMlirContext *>(ctx_p);
+  if (bits == 32)
+    return wrapType(ctx->builder.getF32Type());
+  return wrapType(ctx->builder.getF64Type());
+}
+
+int32_t HartMlirIsFloatType(void *ty_p) {
+  return ty_p && isa<FloatType>(unwrapType(ty_p)) ? 1 : 0;
+}
+
+uint32_t HartMlirGetFloatWidth(void *ty_p) {
+  if (ty_p) {
+    if (auto ft = dyn_cast<FloatType>(unwrapType(ty_p)))
+      return ft.getWidth();
+  }
+  return 0;
+}
+
 int32_t HartMlirTypesEqual(void *a_p, void *b_p) {
   return unwrapType(a_p) == unwrapType(b_p) ? 1 : 0;
 }
@@ -564,6 +596,31 @@ void *HartMlirArithRemUI(void *ctx_p, void *lhs_p, void *rhs_p) {
   return wrapValue(ctx->builder.create<arith::RemUIOp>(ctx->loc(), unwrapValue(lhs_p), unwrapValue(rhs_p)));
 }
 
+void *HartMlirArithAndI(void *ctx_p, void *lhs_p, void *rhs_p) {
+  auto *ctx = static_cast<HartMlirContext *>(ctx_p);
+  return wrapValue(ctx->builder.create<arith::AndIOp>(ctx->loc(), unwrapValue(lhs_p), unwrapValue(rhs_p)));
+}
+
+void *HartMlirArithOrI(void *ctx_p, void *lhs_p, void *rhs_p) {
+  auto *ctx = static_cast<HartMlirContext *>(ctx_p);
+  return wrapValue(ctx->builder.create<arith::OrIOp>(ctx->loc(), unwrapValue(lhs_p), unwrapValue(rhs_p)));
+}
+
+void *HartMlirArithShLI(void *ctx_p, void *lhs_p, void *rhs_p) {
+  auto *ctx = static_cast<HartMlirContext *>(ctx_p);
+  return wrapValue(ctx->builder.create<arith::ShLIOp>(ctx->loc(), unwrapValue(lhs_p), unwrapValue(rhs_p)));
+}
+
+void *HartMlirArithShRSI(void *ctx_p, void *lhs_p, void *rhs_p) {
+  auto *ctx = static_cast<HartMlirContext *>(ctx_p);
+  return wrapValue(ctx->builder.create<arith::ShRSIOp>(ctx->loc(), unwrapValue(lhs_p), unwrapValue(rhs_p)));
+}
+
+void *HartMlirArithShRUI(void *ctx_p, void *lhs_p, void *rhs_p) {
+  auto *ctx = static_cast<HartMlirContext *>(ctx_p);
+  return wrapValue(ctx->builder.create<arith::ShRUIOp>(ctx->loc(), unwrapValue(lhs_p), unwrapValue(rhs_p)));
+}
+
 void *HartMlirArithCmpI(void *ctx_p, int32_t pred, void *lhs_p, void *rhs_p) {
   auto *ctx = static_cast<HartMlirContext *>(ctx_p);
   return wrapValue(ctx->builder.create<arith::CmpIOp>(
@@ -585,6 +642,84 @@ void *HartMlirArithExtUI(void *ctx_p, void *val_p, void *dst_ty_p) {
 void *HartMlirArithTruncI(void *ctx_p, void *val_p, void *dst_ty_p) {
   auto *ctx = static_cast<HartMlirContext *>(ctx_p);
   return wrapValue(ctx->builder.create<arith::TruncIOp>(
+      ctx->loc(), unwrapType(dst_ty_p), unwrapValue(val_p)));
+}
+
+void *HartMlirArithConstFloat(void *ctx_p, void *ty_p, const char *str_c) {
+  auto *ctx = static_cast<HartMlirContext *>(ctx_p);
+  FloatType fty = cast<FloatType>(unwrapType(ty_p));
+  double dv = str_c ? std::strtod(str_c, nullptr) : 0.0;
+  APFloat apf(dv);
+  bool losesInfo = false;
+  apf.convert(fty.getFloatSemantics(), APFloat::rmNearestTiesToEven, &losesInfo);
+  return wrapValue(ctx->builder.create<arith::ConstantFloatOp>(
+      ctx->loc(), fty, apf));
+}
+
+void *HartMlirArithAddF(void *ctx_p, void *lhs_p, void *rhs_p) {
+  auto *ctx = static_cast<HartMlirContext *>(ctx_p);
+  return wrapValue(ctx->builder.create<arith::AddFOp>(ctx->loc(), unwrapValue(lhs_p), unwrapValue(rhs_p)));
+}
+
+void *HartMlirArithSubF(void *ctx_p, void *lhs_p, void *rhs_p) {
+  auto *ctx = static_cast<HartMlirContext *>(ctx_p);
+  return wrapValue(ctx->builder.create<arith::SubFOp>(ctx->loc(), unwrapValue(lhs_p), unwrapValue(rhs_p)));
+}
+
+void *HartMlirArithMulF(void *ctx_p, void *lhs_p, void *rhs_p) {
+  auto *ctx = static_cast<HartMlirContext *>(ctx_p);
+  return wrapValue(ctx->builder.create<arith::MulFOp>(ctx->loc(), unwrapValue(lhs_p), unwrapValue(rhs_p)));
+}
+
+void *HartMlirArithDivF(void *ctx_p, void *lhs_p, void *rhs_p) {
+  auto *ctx = static_cast<HartMlirContext *>(ctx_p);
+  return wrapValue(ctx->builder.create<arith::DivFOp>(ctx->loc(), unwrapValue(lhs_p), unwrapValue(rhs_p)));
+}
+
+void *HartMlirArithRemF(void *ctx_p, void *lhs_p, void *rhs_p) {
+  auto *ctx = static_cast<HartMlirContext *>(ctx_p);
+  return wrapValue(ctx->builder.create<arith::RemFOp>(ctx->loc(), unwrapValue(lhs_p), unwrapValue(rhs_p)));
+}
+
+void *HartMlirArithCmpF(void *ctx_p, int32_t pred, void *lhs_p, void *rhs_p) {
+  auto *ctx = static_cast<HartMlirContext *>(ctx_p);
+  return wrapValue(ctx->builder.create<arith::CmpFOp>(
+      ctx->loc(), mapFCmpPred(pred), unwrapValue(lhs_p), unwrapValue(rhs_p)));
+}
+
+void *HartMlirArithExtF(void *ctx_p, void *val_p, void *dst_ty_p) {
+  auto *ctx = static_cast<HartMlirContext *>(ctx_p);
+  return wrapValue(ctx->builder.create<arith::ExtFOp>(
+      ctx->loc(), unwrapType(dst_ty_p), unwrapValue(val_p)));
+}
+
+void *HartMlirArithTruncF(void *ctx_p, void *val_p, void *dst_ty_p) {
+  auto *ctx = static_cast<HartMlirContext *>(ctx_p);
+  return wrapValue(ctx->builder.create<arith::TruncFOp>(
+      ctx->loc(), unwrapType(dst_ty_p), unwrapValue(val_p)));
+}
+
+void *HartMlirArithSIToFP(void *ctx_p, void *val_p, void *dst_ty_p) {
+  auto *ctx = static_cast<HartMlirContext *>(ctx_p);
+  return wrapValue(ctx->builder.create<arith::SIToFPOp>(
+      ctx->loc(), unwrapType(dst_ty_p), unwrapValue(val_p)));
+}
+
+void *HartMlirArithUIToFP(void *ctx_p, void *val_p, void *dst_ty_p) {
+  auto *ctx = static_cast<HartMlirContext *>(ctx_p);
+  return wrapValue(ctx->builder.create<arith::UIToFPOp>(
+      ctx->loc(), unwrapType(dst_ty_p), unwrapValue(val_p)));
+}
+
+void *HartMlirArithFPToSI(void *ctx_p, void *val_p, void *dst_ty_p) {
+  auto *ctx = static_cast<HartMlirContext *>(ctx_p);
+  return wrapValue(ctx->builder.create<arith::FPToSIOp>(
+      ctx->loc(), unwrapType(dst_ty_p), unwrapValue(val_p)));
+}
+
+void *HartMlirArithFPToUI(void *ctx_p, void *val_p, void *dst_ty_p) {
+  auto *ctx = static_cast<HartMlirContext *>(ctx_p);
+  return wrapValue(ctx->builder.create<arith::FPToUIOp>(
       ctx->loc(), unwrapType(dst_ty_p), unwrapValue(val_p)));
 }
 

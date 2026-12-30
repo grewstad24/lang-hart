@@ -11,6 +11,7 @@ pub {
     Block
     Op
     CmpPred
+    CmpFPred
     OptLevel
     IfResult
     WhileResult
@@ -26,6 +27,7 @@ pub {
     EmitObject
 
     MakeIntType
+    MakeFloatType
     MakeVoidType
     MakePtrType
     MakeArrayType
@@ -36,6 +38,8 @@ pub {
     IsPtr
     IsInt
     IntWidth
+    IsFloat
+    FloatWidth
     SameType
     TypeABISize
     TypeABIAlign
@@ -70,10 +74,28 @@ pub {
     DivUI
     RemSI
     RemUI
+    AndI
+    OrI
+    ShLI
+    ShRSI
+    ShRUI
     CmpI
     ExtSI
     ExtUI
     TruncI
+    ConstFloat
+    AddF
+    SubF
+    MulF
+    DivF
+    RemF
+    CmpF
+    ExtF
+    TruncF
+    SIToFP
+    UIToFP
+    FPToSI
+    FPToUI
 
     CreateIf
     Yield
@@ -141,6 +163,9 @@ type CmpPred
 or :ugt or :uge or :ult or :ule
 or :sgt or :sge or :slt or :sle
 
+type CmpFPred
+:oeq or :ogt or :oge or :olt or :ole or :one
+
 type OptLevel
 :o0 or :o1 or :o2 or :o3
 
@@ -170,6 +195,17 @@ fun CmpPredCode (p CmpPred) s32 {
         :sge => return 39
         :slt => return 40
         :sle => return 41
+    }
+}
+
+fun CmpFPredCode (p CmpFPred) s32 {
+    match p {
+        :oeq => return 1
+        :ogt => return 2
+        :oge => return 3
+        :olt => return 4
+        :ole => return 5
+        :one => return 6
     }
 }
 
@@ -263,6 +299,10 @@ fun MakeIntType (ctx Context, bits u32) MlirType {
     return.{ raw RawIntType(ctx.raw, bits) }
 }
 
+fun MakeFloatType (ctx Context, bits u32) MlirType {
+    return.{ raw RawFloatType(ctx.raw, bits) }
+}
+
 fun MakeVoidType (ctx Context) MlirType {
     return.{ raw RawVoidType(ctx.raw) }
 }
@@ -303,6 +343,14 @@ fun IsInt (ty MlirType) Bool {
 
 fun IntWidth (ty MlirType) u32 {
     return RawGetIntWidth(ty.raw)
+}
+
+fun IsFloat (ty MlirType) Bool {
+    return RawIsFloatType(ty.raw) != 0
+}
+
+fun FloatWidth (ty MlirType) u32 {
+    return RawGetFloatWidth(ty.raw)
 }
 
 fun SameType (a MlirType, b MlirType) Bool {
@@ -457,6 +505,26 @@ fun RemUI (ctx Context, lhs Value, rhs Value) Value {
     return.{ raw RawArithRemUI(ctx.raw, lhs.raw, rhs.raw) }
 }
 
+fun AndI (ctx Context, lhs Value, rhs Value) Value {
+    return.{ raw RawArithAndI(ctx.raw, lhs.raw, rhs.raw) }
+}
+
+fun OrI (ctx Context, lhs Value, rhs Value) Value {
+    return.{ raw RawArithOrI(ctx.raw, lhs.raw, rhs.raw) }
+}
+
+fun ShLI (ctx Context, lhs Value, rhs Value) Value {
+    return.{ raw RawArithShLI(ctx.raw, lhs.raw, rhs.raw) }
+}
+
+fun ShRSI (ctx Context, lhs Value, rhs Value) Value {
+    return.{ raw RawArithShRSI(ctx.raw, lhs.raw, rhs.raw) }
+}
+
+fun ShRUI (ctx Context, lhs Value, rhs Value) Value {
+    return.{ raw RawArithShRUI(ctx.raw, lhs.raw, rhs.raw) }
+}
+
 fun CmpI (ctx Context, pred CmpPred, lhs Value, rhs Value) Value {
     return.{ raw RawArithCmpI(ctx.raw, CmpPredCode(pred), lhs.raw, rhs.raw) }
 }
@@ -471,6 +539,60 @@ fun ExtUI (ctx Context, val Value, dst_ty MlirType) Value {
 
 fun TruncI (ctx Context, val Value, dst_ty MlirType) Value {
     return.{ raw RawArithTruncI(ctx.raw, val.raw, dst_ty.raw) }
+}
+
+fun ConstFloat (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, ctx Context, ty MlirType, text_val String) Value {
+    mut cs = cstr::ToCStr(text_val).Must(@src Src!())
+    defer text::MutFree(cs.&mut)
+    return.{ raw RawArithConstFloat(ctx.raw, ty.raw, text::MutAsString(cs).ptr) }
+}
+
+fun AddF (ctx Context, lhs Value, rhs Value) Value {
+    return.{ raw RawArithAddF(ctx.raw, lhs.raw, rhs.raw) }
+}
+
+fun SubF (ctx Context, lhs Value, rhs Value) Value {
+    return.{ raw RawArithSubF(ctx.raw, lhs.raw, rhs.raw) }
+}
+
+fun MulF (ctx Context, lhs Value, rhs Value) Value {
+    return.{ raw RawArithMulF(ctx.raw, lhs.raw, rhs.raw) }
+}
+
+fun DivF (ctx Context, lhs Value, rhs Value) Value {
+    return.{ raw RawArithDivF(ctx.raw, lhs.raw, rhs.raw) }
+}
+
+fun RemF (ctx Context, lhs Value, rhs Value) Value {
+    return.{ raw RawArithRemF(ctx.raw, lhs.raw, rhs.raw) }
+}
+
+fun CmpF (ctx Context, pred CmpFPred, lhs Value, rhs Value) Value {
+    return.{ raw RawArithCmpF(ctx.raw, CmpFPredCode(pred), lhs.raw, rhs.raw) }
+}
+
+fun ExtF (ctx Context, val Value, dst_ty MlirType) Value {
+    return.{ raw RawArithExtF(ctx.raw, val.raw, dst_ty.raw) }
+}
+
+fun TruncF (ctx Context, val Value, dst_ty MlirType) Value {
+    return.{ raw RawArithTruncF(ctx.raw, val.raw, dst_ty.raw) }
+}
+
+fun SIToFP (ctx Context, val Value, dst_ty MlirType) Value {
+    return.{ raw RawArithSIToFP(ctx.raw, val.raw, dst_ty.raw) }
+}
+
+fun UIToFP (ctx Context, val Value, dst_ty MlirType) Value {
+    return.{ raw RawArithUIToFP(ctx.raw, val.raw, dst_ty.raw) }
+}
+
+fun FPToSI (ctx Context, val Value, dst_ty MlirType) Value {
+    return.{ raw RawArithFPToSI(ctx.raw, val.raw, dst_ty.raw) }
+}
+
+fun FPToUI (ctx Context, val Value, dst_ty MlirType) Value {
+    return.{ raw RawArithFPToUI(ctx.raw, val.raw, dst_ty.raw) }
 }
 
 fun CreateIf (ctx Context, cond Value, res_ty Option[MlirType], with_else Bool) IfResult {
@@ -491,11 +613,11 @@ fun CreateIf (ctx Context, cond Value, res_ty Option[MlirType], with_else Bool) 
         else => Cast!(0)[opaque.&mut]
     }
     return.{
-        op .{ raw if_raw },
-        then_bb .{ raw then_raw },
-        else_bb .{ raw else_raw },
+        op.{ raw if_raw },
+        then_bb.{ raw then_raw },
+        else_bb.{ raw else_raw },
         has_result has_res,
-        result .{ raw res_val },
+        result.{ raw res_val },
     }
 }
 
@@ -512,9 +634,9 @@ fun CreateWhile (ctx Context) WhileResult {
     mut after_raw = Cast!(0)[opaque.&mut]
     w_raw = RawScfWhileCreate(ctx.raw, before_raw.&mut, after_raw.&mut)
     return.{
-        op .{ raw w_raw },
-        before_bb .{ raw before_raw },
-        after_bb .{ raw after_raw },
+        op.{ raw w_raw },
+        before_bb.{ raw before_raw },
+        after_bb.{ raw after_raw },
     }
 }
 
