@@ -8,6 +8,11 @@ pub {
     FileContentHash
     ProjectFingerprint
     InterfaceFingerprint
+    ModuleInterfaceMaps
+    ModHashEntry
+    ComputeModuleInterfaceMaps
+    FileDependencyHash
+    DefCacheFingerprint
     SanitizeCacheName
     FormatHexU64
     IsCacheHit
@@ -19,6 +24,17 @@ pub {
 type CacheStats {
     cached usize
     total usize
+}
+
+type ModHashEntry {
+    mod_name String
+    hash u64
+}
+
+type ModuleInterfaceMaps {
+    pub_hashes heap::MutVec[ModHashEntry]
+    all_hashes heap::MutVec[ModHashEntry]
+    dep_pub_hashes heap::MutVec[ModHashEntry]
 }
 
 fun HashMixStr (seed u64, s String) u64 {
@@ -45,22 +61,364 @@ fun SanitizeCacheName (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, name St
     return out
 }
 
+fun HashBinOp (seed u64, op BinOp) u64 {
+    match op {
+        :add => return HashMixU64(seed, 1)
+        :sub => return HashMixU64(seed, 2)
+        :mul => return HashMixU64(seed, 3)
+        :div => return HashMixU64(seed, 4)
+        :mod => return HashMixU64(seed, 5)
+    }
+}
+
+fun HashCmpOp (seed u64, op CmpOp) u64 {
+    match op {
+        :eq => return HashMixU64(seed, 11)
+        :ne => return HashMixU64(seed, 12)
+        :lt => return HashMixU64(seed, 13)
+        :le => return HashMixU64(seed, 14)
+        :gt => return HashMixU64(seed, 15)
+        :ge => return HashMixU64(seed, 16)
+    }
+}
+
+fun HashTypeId (arena AstArena.&, seed u64, tid TypeId, depth usize) u64 {
+    if {
+        depth > 64 => return HashMixU64(seed, 9999)
+    }
+    tsl = heap::MutVecAsSlice(arena.*.types)
+    if {
+        tid >= tsl.len => return HashMixU64(seed, 8888)
+    }
+    tn = tsl[tid]
+    nd = depth + 1
+    match tn using v {
+        :opaque_ty => return HashMixU64(seed, 1)
+        :never_ty => return HashMixU64(seed, 2)
+        :s8_ty => return HashMixU64(seed, 3)
+        :s16_ty => return HashMixU64(seed, 4)
+        :s32_ty => return HashMixU64(seed, 5)
+        :s64_ty => return HashMixU64(seed, 6)
+        :u8_ty => return HashMixU64(seed, 7)
+        :u16_ty => return HashMixU64(seed, 8)
+        :u32_ty => return HashMixU64(seed, 9)
+        :u64_ty => return HashMixU64(seed, 10)
+        :usize_ty => return HashMixU64(seed, 11)
+        :ssize_ty => return HashMixU64(seed, 12)
+        :inferred_ty => return HashMixU64(seed, 13)
+        :self_ty => return HashMixU64(seed, 14)
+        { sym_ty String } => return HashMixStr(HashMixU64(seed, 20), v.sym_ty)
+        { alias_ty String } => return HashMixStr(HashMixU64(seed, 21), v.alias_ty)
+        { generic_ty GenericType } => {
+            mut h = HashMixStr(HashMixU64(seed, 22), v.generic_ty.name)
+            asl = heap::MutVecAsSlice(v.generic_ty.args)
+            h = HashMixU64(h, Cast!(asl.len)[u64])
+            repeat asl.len using i {
+                h = HashTypeId(arena, h, asl[i], nd)
+            }
+            return h
+        }
+        { struct_ty heap::MutVec[StructFieldType] } => {
+            fsl = heap::MutVecAsSlice(v.struct_ty)
+            mut h = HashMixU64(HashMixU64(seed, 23), Cast!(fsl.len)[u64])
+            repeat fsl.len using i {
+                h = HashMixStr(h, fsl[i].name)
+                h = HashTypeId(arena, h, fsl[i].ty, nd)
+            }
+            return h
+        }
+        { tuple_ty heap::MutVec[TypeId] } => {
+            esl = heap::MutVecAsSlice(v.tuple_ty)
+            mut h = HashMixU64(HashMixU64(seed, 24), Cast!(esl.len)[u64])
+            repeat esl.len using i {
+                h = HashTypeId(arena, h, esl[i], nd)
+            }
+            return h
+        }
+        { ptr_ty PtrType } => {
+            mut h = HashMixU64(seed, 25)
+            if { v.ptr_ty.is_mut => h = HashMixU64(h, 1) }
+            return HashTypeId(arena, h, v.ptr_ty.elem, nd)
+        }
+        { arr_ty ArrType } => {
+            mut h = HashMixU64(HashMixU64(seed, 26), Cast!(v.arr_ty.size)[u64])
+            return HashTypeId(arena, h, v.arr_ty.elem, nd)
+        }
+        { fn_ty FnType } => {
+            mut h = HashMixU64(seed, 27)
+            if { v.fn_ty.is_variadic => h = HashMixU64(h, 1) }
+            csl = heap::MutVecAsSlice(v.fn_ty.captured)
+            h = HashMixU64(h, Cast!(csl.len)[u64])
+            repeat csl.len using i {
+                h = HashMixStr(h, csl[i].name)
+                h = HashTypeId(arena, h, csl[i].ty, nd)
+            }
+            psl = heap::MutVecAsSlice(v.fn_ty.params)
+            h = HashMixU64(h, Cast!(psl.len)[u64])
+            repeat psl.len using i {
+                h = HashTypeId(arena, h, psl[i], nd)
+            }
+            return HashTypeId(arena, h, v.fn_ty.ret, nd)
+        }
+        { union_ty heap::MutVec[TypeId] } => {
+            usl = heap::MutVecAsSlice(v.union_ty)
+            mut h = HashMixU64(HashMixU64(seed, 28), Cast!(usl.len)[u64])
+            repeat usl.len using i {
+                h = HashTypeId(arena, h, usl[i], nd)
+            }
+            return h
+        }
+    }
+}
+
+fun HashSignature (arena AstArena.&, seed u64, sig Signature, depth usize) u64 {
+    mut h = HashMixU64(seed, Cast!(sig.parameters.len)[u64])
+    h = HashMixU64(h, Cast!(sig.captured.len)[u64])
+    if {
+        sig.is_variadic => h = HashMixU64(h, 7)
+    }
+    csl = heap::MutVecAsSlice(sig.captured)
+    repeat csl.len using i {
+        h = HashMixStr(h, csl[i].name)
+        h = HashTypeId(arena, h, csl[i].ty, depth)
+    }
+    psl = heap::MutVecAsSlice(sig.parameters)
+    repeat psl.len using i {
+        h = HashMixStr(h, psl[i].name)
+        h = HashTypeId(arena, h, psl[i].ty, depth)
+    }
+    return HashTypeId(arena, h, sig.return_type, depth)
+}
+
+fun HashMatchPattern (arena AstArena.&, seed u64, pat MatchPattern, depth usize) u64 {
+    if {
+        depth > 64 => return HashMixU64(seed, 9998)
+    }
+    nd = depth + 1
+    match pat using v {
+        :else_pat => return HashMixU64(seed, 1)
+        { int_pat s64 } => return HashMixU64(HashMixU64(seed, 2), Cast!(v.int_pat)[u64])
+        { str_pat String } => return HashMixStr(HashMixU64(seed, 3), v.str_pat)
+        { sym_pat String } => return HashMixStr(HashMixU64(seed, 4), v.sym_pat)
+        { type_pat TypeId } => return HashTypeId(arena, HashMixU64(seed, 5), v.type_pat, nd)
+        { tuple_pat heap::MutVec[MatchPattern] } => {
+            psl = heap::MutVecAsSlice(v.tuple_pat)
+            mut h = HashMixU64(HashMixU64(seed, 6), Cast!(psl.len)[u64])
+            repeat psl.len using i {
+                h = HashMatchPattern(arena, h, psl[i], nd)
+            }
+            return h
+        }
+        { typed_bind { name String, ty TypeId } } => {
+            mut h = HashMixStr(HashMixU64(seed, 7), v.typed_bind.name)
+            return HashTypeId(arena, h, v.typed_bind.ty, nd)
+        }
+    }
+}
+
+fun HashExprId (arena AstArena.&, seed u64, eid ExprId, depth usize) u64 {
+    if {
+        depth > 96 => return HashMixU64(seed, 9997)
+    }
+    esl = heap::MutVecAsSlice(arena.*.exprs)
+    if {
+        eid >= esl.len => return HashMixU64(seed, 8887)
+    }
+    nd = depth + 1
+    en = esl[eid].node
+    match en using v {
+        :break_expr => return HashMixU64(seed, 1)
+        :continue_expr => return HashMixU64(seed, 2)
+        { int_expr s64 } => return HashMixU64(HashMixU64(seed, 3), Cast!(v.int_expr)[u64])
+        { str_expr String } => return HashMixStr(HashMixU64(seed, 4), v.str_expr)
+        { sym_expr String } => return HashMixStr(HashMixU64(seed, 5), v.sym_expr)
+        { ident_expr String } => return HashMixStr(HashMixU64(seed, 6), v.ident_expr)
+        { array_expr heap::MutVec[ExprId] } => {
+            isl = heap::MutVecAsSlice(v.array_expr)
+            mut h = HashMixU64(HashMixU64(seed, 7), Cast!(isl.len)[u64])
+            repeat isl.len using i {
+                h = HashExprId(arena, h, isl[i], nd)
+            }
+            return h
+        }
+        { struct_expr heap::MutVec[StructFieldInit] } => {
+            fsl = heap::MutVecAsSlice(v.struct_expr)
+            mut h = HashMixU64(HashMixU64(seed, 8), Cast!(fsl.len)[u64])
+            repeat fsl.len using i {
+                if { fsl[i].has_name => h = HashMixStr(HashMixU64(h, 1), fsl[i].name) }
+                h = HashExprId(arena, h, fsl[i].value, nd)
+            }
+            return h
+        }
+        { spread_expr ExprId } => return HashExprId(arena, HashMixU64(seed, 9), v.spread_expr, nd)
+        { tuple_expr heap::MutVec[ExprId] } => {
+            tsl = heap::MutVecAsSlice(v.tuple_expr)
+            mut h = HashMixU64(HashMixU64(seed, 10), Cast!(tsl.len)[u64])
+            repeat tsl.len using i {
+                h = HashExprId(arena, h, tsl[i], nd)
+            }
+            return h
+        }
+        { member_expr MemberExpr } => {
+            mut h = HashMixStr(HashMixU64(seed, 11), v.member_expr.field)
+            return HashExprId(arena, h, v.member_expr.expr, nd)
+        }
+        { index_expr IndexExpr } => {
+            mut h = HashExprId(arena, HashMixU64(seed, 12), v.index_expr.expr, nd)
+            return HashExprId(arena, h, v.index_expr.idx, nd)
+        }
+        { addr_expr AddrExpr } => {
+            mut h = HashMixU64(seed, 13)
+            if { v.addr_expr.is_mut => h = HashMixU64(h, 1) }
+            return HashExprId(arena, h, v.addr_expr.expr, nd)
+        }
+        { deref_expr ExprId } => return HashExprId(arena, HashMixU64(seed, 14), v.deref_expr, nd)
+        { cast_expr CastExpr } => {
+            mut h = HashTypeId(arena, HashMixU64(seed, 15), v.cast_expr.ty, nd)
+            return HashExprId(arena, h, v.cast_expr.expr, nd)
+        }
+        { cast_call_expr CastCallExpr } => {
+            mut h = HashMixU64(seed, 16)
+            if { v.cast_call_expr.is_ufcs => h = HashMixU64(h, 1) }
+            if { v.cast_call_expr.has_source => h = HashTypeId(arena, HashMixU64(h, 2), v.cast_call_expr.source, nd) }
+            h = HashTypeId(arena, h, v.cast_call_expr.target, nd)
+            return HashExprId(arena, h, v.cast_call_expr.expr, nd)
+        }
+        { call_expr CallExpr } => {
+            mut h = HashExprId(arena, HashMixU64(seed, 17), v.call_expr.target, nd)
+            tsl = heap::MutVecAsSlice(v.call_expr.type_args)
+            h = HashMixU64(h, Cast!(tsl.len)[u64])
+            repeat tsl.len using i {
+                h = HashTypeId(arena, h, tsl[i], nd)
+            }
+            asl = heap::MutVecAsSlice(v.call_expr.args)
+            h = HashMixU64(h, Cast!(asl.len)[u64])
+            repeat asl.len using i {
+                h = HashExprId(arena, h, asl[i], nd)
+            }
+            osl = heap::MutVecAsSlice(v.call_expr.overrides)
+            h = HashMixU64(h, Cast!(osl.len)[u64])
+            repeat osl.len using i {
+                h = HashMixStr(h, osl[i].name)
+                h = HashExprId(arena, h, osl[i].value, nd)
+            }
+            return h
+        }
+        { bin_expr BinExpr } => {
+            mut h = HashBinOp(HashMixU64(seed, 18), v.bin_expr.op)
+            h = HashExprId(arena, h, v.bin_expr.left, nd)
+            return HashExprId(arena, h, v.bin_expr.right, nd)
+        }
+        { cmp_expr CmpExpr } => {
+            mut h = HashCmpOp(HashMixU64(seed, 19), v.cmp_expr.op)
+            h = HashExprId(arena, h, v.cmp_expr.left, nd)
+            return HashExprId(arena, h, v.cmp_expr.right, nd)
+        }
+        { block_expr heap::MutVec[ExprId] } => {
+            bsl = heap::MutVecAsSlice(v.block_expr)
+            mut h = HashMixU64(HashMixU64(seed, 20), Cast!(bsl.len)[u64])
+            repeat bsl.len using i {
+                h = HashExprId(arena, h, bsl[i], nd)
+            }
+            return h
+        }
+        { defer_expr ExprId } => return HashExprId(arena, HashMixU64(seed, 21), v.defer_expr, nd)
+        { discard_expr ExprId } => return HashExprId(arena, HashMixU64(seed, 22), v.discard_expr, nd)
+        { return_expr ExprId } => return HashExprId(arena, HashMixU64(seed, 23), v.return_expr, nd)
+        { yield_expr ExprId } => return HashExprId(arena, HashMixU64(seed, 24), v.yield_expr, nd)
+        { if_expr heap::MutVec[IfArm] } => {
+            asl = heap::MutVecAsSlice(v.if_expr)
+            mut h = HashMixU64(HashMixU64(seed, 25), Cast!(asl.len)[u64])
+            repeat asl.len using i {
+                match asl[i].cond using c {
+                    :else_cond => h = HashMixU64(h, 0)
+                    { expr_cond ExprId } => h = HashExprId(arena, HashMixU64(h, 1), c.expr_cond, nd)
+                }
+                h = HashExprId(arena, h, asl[i].body, nd)
+            }
+            return h
+        }
+        { match_expr MatchExpr } => {
+            mut h = HashExprId(arena, HashMixU64(seed, 26), v.match_expr.target, nd)
+            h = HashMixStr(h, v.match_expr.binding)
+            asl = heap::MutVecAsSlice(v.match_expr.arms)
+            h = HashMixU64(h, Cast!(asl.len)[u64])
+            repeat asl.len using i {
+                h = HashMatchPattern(arena, h, asl[i].pattern, nd)
+                h = HashExprId(arena, h, asl[i].body, nd)
+            }
+            return h
+        }
+        { let_expr { name String, val ExprId } } => {
+            mut h = HashMixStr(HashMixU64(seed, 27), v.let_expr.name)
+            return HashExprId(arena, h, v.let_expr.val, nd)
+        }
+        { var_expr VarExpr } => {
+            mut h = HashMixStr(HashMixU64(seed, 28), v.var_expr.name)
+            if { v.var_expr.has_ty => h = HashTypeId(arena, HashMixU64(h, 1), v.var_expr.ty, nd) }
+            if { v.var_expr.has_val => h = HashExprId(arena, HashMixU64(h, 2), v.var_expr.val, nd) }
+            return h
+        }
+        { assign_expr AssignExpr } => {
+            mut h = HashExprId(arena, HashMixU64(seed, 29), v.assign_expr.target, nd)
+            return HashExprId(arena, h, v.assign_expr.val, nd)
+        }
+        { repeat_expr LoopExpr } => {
+            mut h = HashExprId(arena, HashMixU64(seed, 30), v.repeat_expr.cond_or_iter, nd)
+            if { v.repeat_expr.has_binder => h = HashMixStr(h, v.repeat_expr.binder) }
+            return HashExprId(arena, h, v.repeat_expr.body, nd)
+        }
+        { while_expr LoopExpr } => {
+            mut h = HashExprId(arena, HashMixU64(seed, 31), v.while_expr.cond_or_iter, nd)
+            if { v.while_expr.has_binder => h = HashMixStr(h, v.while_expr.binder) }
+            return HashExprId(arena, h, v.while_expr.body, nd)
+        }
+        { until_expr LoopExpr } => {
+            mut h = HashExprId(arena, HashMixU64(seed, 32), v.until_expr.cond_or_iter, nd)
+            if { v.until_expr.has_binder => h = HashMixStr(h, v.until_expr.binder) }
+            return HashExprId(arena, h, v.until_expr.body, nd)
+        }
+        { for_expr LoopExpr } => {
+            mut h = HashExprId(arena, HashMixU64(seed, 33), v.for_expr.cond_or_iter, nd)
+            if { v.for_expr.has_binder => h = HashMixStr(h, v.for_expr.binder) }
+            return HashExprId(arena, h, v.for_expr.body, nd)
+        }
+        { as_type_of_expr AsTypeOfExpr } => {
+            mut h = HashExprId(arena, HashMixU64(seed, 34), v.as_type_of_expr.expr, nd)
+            return HashExprId(arena, h, v.as_type_of_expr.target, nd)
+        }
+        { layout_of_expr TypeId } => return HashTypeId(arena, HashMixU64(seed, 35), v.layout_of_expr, nd)
+        { layout_of_val_expr ExprId } => return HashExprId(arena, HashMixU64(seed, 36), v.layout_of_val_expr, nd)
+        { type_info_expr TypeId } => return HashTypeId(arena, HashMixU64(seed, 37), v.type_info_expr, nd)
+        { type_info_val_expr ExprId } => return HashExprId(arena, HashMixU64(seed, 38), v.type_info_val_expr, nd)
+        { slice_expr ExprId } => return HashExprId(arena, HashMixU64(seed, 39), v.slice_expr, nd)
+        { src_expr SrcExpr } => {
+            mut h = HashMixU64(HashMixU64(seed, 40), v.src_expr.line)
+            return HashMixStr(h, v.src_expr.file)
+        }
+        { fn_expr FnExpr } => {
+            mut h = HashSignature(arena, HashMixU64(seed, 41), v.fn_expr.sig, nd)
+            return HashExprId(arena, h, v.fn_expr.body, nd)
+        }
+    }
+}
+
 fun FnSigHash (arena AstArena.&, df Definition) u64 {
     mut h = Cast!(1469598103934665603)[u64]
     h = HashMixStr(h, df.name)
-    h = HashMixU64(h, Cast!(df.sig.parameters.len)[u64])
-    h = HashMixU64(h, Cast!(df.sig.captured.len)[u64])
     h = HashMixU64(h, Cast!(df.type_params.len)[u64])
+    tps = heap::MutVecAsSlice(df.type_params)
+    repeat tps.len using i {
+        h = HashMixStr(h, tps[i])
+    }
     if {
         df.is_pub => h = HashMixU64(h, 1)
     }
+    h = HashSignature(arena, h, df.sig, 0)
+    # Generic function bodies are instantiated in callers, so include body in sig hash
     if {
-        df.sig.is_variadic => h = HashMixU64(h, 2)
+        df.type_params.len > 0 => h = HashExprId(arena, h, df.value, 0)
     }
-    for heap::MutVecAsSlice(df.sig.parameters) using p {
-        h = HashMixU64(h, Cast!(p.ty)[u64])
-    }
-    h = HashMixU64(h, Cast!(df.sig.return_type)[u64])
     return h
 }
 
@@ -103,46 +461,169 @@ fun ProjectFingerprint (salt String, cfg BuildConfig, file_hashes heap::MutVec[u
     return h
 }
 
-fun InterfaceFingerprint (arena AstArena.&, files heap::MutVec[ParsedFile]) u64 {
-    mut h = HashMixStr(Cast!(0)[u64], "hart-iface-v1")
-    for heap::MutVecAsSlice(files) using pf {
-        h = HashMixStr(h, pf.module_name)
+fun FileModuleName (pf ParsedFile) String {
+    if {
+        pf.has_module_name => return pf.module_name
+        else => return "main"
+    }
+}
+
+fun UseModuleKey (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, u UseDirective) text::MutDynamicString {
+    psl = heap::MutVecAsSlice(u.path)
+    mut out = text::EmptyMutDynamicString()
+    mut count = psl.len
+    if {
+        u.is_glob.Not().And(count > 1) => count -= 1
+    }
+    repeat count using i {
+        if { i > 0 => text::Push(out.&mut, "::").Must(@src Src!()) }
+        text::Push(out.&mut, psl[i]).Must(@src Src!())
+    }
+    return out
+}
+
+fun HashFileInterface (arena AstArena.&, seed u64, pf ParsedFile, pub_only Bool) u64 {
+    mut h = seed
+    for heap::MutVecAsSlice(pf.uses) using u {
+        if {
+            pub_only.Not().Or(u.is_pub) => {
+                for heap::MutVecAsSlice(u.path) using seg {
+                    h = HashMixStr(h, seg)
+                }
+                if { u.is_glob => h = HashMixU64(h, 1) }
+                if { u.is_pub => h = HashMixU64(h, 2) }
+            }
+        }
+    }
+    for heap::MutVecAsSlice(pf.extern_fns) using ef {
+        if {
+            pub_only.Not().Or(ef.is_pub) => {
+                h = HashMixStr(h, ef.name)
+                h = HashMixStr(h, ef.link_name)
+                if { ef.is_pub => h = HashMixU64(h, 3) }
+                h = HashSignature(arena, h, ef.sig, 0)
+            }
+        }
+    }
+    for heap::MutVecAsSlice(pf.type_aliases) using ta {
+        if {
+            pub_only.Not().Or(ta.is_pub) => {
+                h = HashMixStr(h, ta.name)
+                if { ta.is_pub => h = HashMixU64(h, 4) }
+                tps = heap::MutVecAsSlice(ta.type_params)
+                h = HashMixU64(h, Cast!(tps.len)[u64])
+                repeat tps.len using i {
+                    h = HashMixStr(h, tps[i])
+                }
+                h = HashTypeId(arena, h, ta.target, 0)
+            }
+        }
+    }
+    for heap::MutVecAsSlice(pf.definitions) using df {
+        if {
+            pub_only.Not().Or(df.is_pub) => {
+                if {
+                    df.has_sig => {
+                        h = HashMixU64(h, FnSigHash(arena, df))
+                    }
+                    else => {
+                        h = HashMixStr(h, df.name)
+                        if { df.is_pub => h = HashMixU64(h, 5) }
+                        if { df.has_const_ty => h = HashTypeId(arena, h, df.const_ty, 0) }
+                        h = HashExprId(arena, h, df.value, 0)
+                    }
+                }
+            }
+        }
+    }
+    return h
+}
+
+fun ModHashGet (vec heap::MutVec[ModHashEntry], key String, default_val u64) u64 {
+    sl = heap::MutVecAsSlice(vec)
+    repeat sl.len using i {
+        if {
+            text::Eq(sl[i].mod_name, key) => return sl[i].hash
+        }
+    }
+    return default_val
+}
+
+fun ModHashSet (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, vec heap::MutVec[ModHashEntry].&mut, key String, val u64) :none {
+    sl = heap::VecAsMutSlice(vec.*)
+    repeat sl.len using i {
+        if {
+            text::Eq(sl[i].mod_name, key) => {
+                sl[i].hash = val
+                return :none
+            }
+        }
+    }
+    heap::VecPush(vec,.{ mod_name key, hash val }).Must(@src Src!())
+    return :none
+}
+
+fun ComputeModuleInterfaceMaps (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, arena AstArena.&, files heap::MutVec[ParsedFile]) ModuleInterfaceMaps {
+    mut pub_hashes = heap::EmptyMutVec()[ModHashEntry]
+    mut all_hashes = heap::EmptyMutVec()[ModHashEntry]
+    fsl = heap::MutVecAsSlice(files)
+    repeat fsl.len using fi {
+        pf = fsl[fi]
+        mname = FileModuleName(pf)
+        prev_pub = ModHashGet(pub_hashes, mname, HashMixStr(Cast!(0)[u64], "hart-mod-pub-v2"))
+        prev_all = ModHashGet(all_hashes, mname, HashMixStr(Cast!(0)[u64], "hart-mod-all-v2"))
+        ModHashSet(pub_hashes.&mut, mname, HashFileInterface(arena, prev_pub, pf, :true))
+        ModHashSet(all_hashes.&mut, mname, HashFileInterface(arena, prev_all, pf, :false))
+    }
+
+    # Include imported module public hashes for each module (handles `pub use` re-exports soundly)
+    mut dep_pub_hashes = heap::EmptyMutVec()[ModHashEntry]
+    repeat fsl.len using fi {
+        pf = fsl[fi]
+        mname = FileModuleName(pf)
+        base_pub = ModHashGet(pub_hashes, mname, Cast!(0)[u64])
+        mut h = ModHashGet(dep_pub_hashes, mname, base_pub)
         for heap::MutVecAsSlice(pf.uses) using u {
-            for heap::MutVecAsSlice(u.path) using seg {
-                h = HashMixStr(h, seg)
-            }
-            if { u.is_glob => h = HashMixU64(h, 1) }
-            if { u.is_pub => h = HashMixU64(h, 2) }
+            uk = UseModuleKey(u)
+            uks = text::MutAsString(uk)
+            h = HashMixU64(h, ModHashGet(pub_hashes, uks, Cast!(0)[u64]))
+            text::MutFree(uk.&mut)
         }
-        for heap::MutVecAsSlice(pf.extern_fns) using ef {
-            h = HashMixStr(h, ef.name)
-            h = HashMixStr(h, ef.link_name)
-            if { ef.is_pub => h = HashMixU64(h, 3) }
-            h = HashMixU64(h, Cast!(ef.sig.parameters.len)[u64])
-            for heap::MutVecAsSlice(ef.sig.parameters) using p {
-                h = HashMixU64(h, Cast!(p.ty)[u64])
-            }
-            h = HashMixU64(h, Cast!(ef.sig.return_type)[u64])
-        }
-        for heap::MutVecAsSlice(pf.type_aliases) using ta {
-            h = HashMixStr(h, ta.name)
-            if { ta.is_pub => h = HashMixU64(h, 4) }
-            h = HashMixU64(h, Cast!(ta.type_params.len)[u64])
-            h = HashMixU64(h, Cast!(ta.target)[u64])
-        }
-        for heap::MutVecAsSlice(pf.definitions) using df {
-            if {
-                df.has_sig => {
-                    h = HashMixU64(h, FnSigHash(arena, df))
-                }
-                else => {
-                    h = HashMixStr(h, df.name)
-                    if { df.is_pub => h = HashMixU64(h, 5) }
-                    if { df.has_const_ty => h = HashMixU64(h, Cast!(df.const_ty)[u64]) }
-                    h = HashMixU64(h, Cast!(df.value)[u64])
-                }
-            }
-        }
+        ModHashSet(dep_pub_hashes.&mut, mname, h)
+    }
+    return.{
+        pub_hashes pub_hashes,
+        all_hashes all_hashes,
+        dep_pub_hashes dep_pub_hashes,
+    }
+}
+
+fun FileDependencyHash (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, maps ModuleInterfaceMaps, pf ParsedFile) u64 {
+    mname = FileModuleName(pf)
+    mut h = HashMixStr(Cast!(0)[u64], "hart-fdep-v2")
+    h = HashMixU64(h, ModHashGet(maps.all_hashes, mname, Cast!(0)[u64]))
+    for heap::MutVecAsSlice(pf.uses) using u {
+        uk = UseModuleKey(u)
+        uks = text::MutAsString(uk)
+        h = HashMixU64(h, ModHashGet(maps.dep_pub_hashes, uks, Cast!(0)[u64]))
+        text::MutFree(uk.&mut)
+    }
+    return h
+}
+
+fun DefCacheFingerprint (arena AstArena.&, mod_name String, df Definition, dep_h u64, base_salt u64) u64 {
+    mut h = HashMixU64(base_salt, dep_h)
+    h = HashMixStr(h, mod_name)
+    h = HashMixU64(h, FnSigHash(arena, df))
+    h = HashExprId(arena, h, df.value, 0)
+    return h
+}
+
+fun InterfaceFingerprint (arena AstArena.&, files heap::MutVec[ParsedFile]) u64 {
+    mut h = HashMixStr(Cast!(0)[u64], "hart-iface-v2")
+    for heap::MutVecAsSlice(files) using pf {
+        h = HashMixStr(h, FileModuleName(pf))
+        h = HashFileInterface(arena, h, pf, :false)
     }
     return h
 }
@@ -152,7 +633,7 @@ fun FnFingerprint (arena AstArena.&, mod_name String, df Definition, file_hash u
     h = HashMixStr(h, mod_name)
     h = HashMixU64(h, file_hash)
     h = HashMixU64(h, FnSigHash(arena, df))
-    h = HashMixU64(h, Cast!(df.value)[u64])
+    h = HashExprId(arena, h, df.value, 0)
     return h
 }
 
@@ -209,7 +690,7 @@ fun UpdateSemaCache (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, arena Ast
     mut total = Cast!(0)[usize]
 
     mut global_salt = text::EmptyMutDynamicString()
-    text::Push(global_salt.&mut, "hart-sema-v1").Must(@src Src!())
+    text::Push(global_salt.&mut, "hart-sema-v2").Must(@src Src!())
     defer text::MutFree(global_salt.&mut)
 
     for heap::MutVecAsSlice(files) using pf {
@@ -243,7 +724,7 @@ fun UpdateCodegenCache (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, arena 
     mut total = Cast!(0)[usize]
 
     mut salt = text::EmptyMutDynamicString()
-    text::Push(salt.&mut, "hart-cg-v1:").Must(@src Src!())
+    text::Push(salt.&mut, "hart-cg-v2:").Must(@src Src!())
     text::Push(salt.&mut, triple).Must(@src Src!())
     defer text::MutFree(salt.&mut)
 

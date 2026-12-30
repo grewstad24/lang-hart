@@ -15,8 +15,7 @@ fun CollectHartFiles (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, dir_path
     mut entries = match entries_res using m_val {
         heap::Vec[dir::DirEntry] => m_val
         Error[dir::DirError] => {
-            loc = Src!()
-            Log(.{ error m_val, dir dir_path, file loc.file, line loc.line })
+            Log(.{ error m_val, dir dir_path, ...Src!() })
             return.{ error "failed to list directory" }
         }
     }
@@ -154,17 +153,17 @@ fun EnsureEmbeddedToolchain (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, a
     libc_out = path::JoinPath(musl_dir, "libc.a").Must(@src Src!())
 
     have_all = And(
-        AssetExists(mold_out),
-        And(
-            AssetExists(crt1_out),
-            And(
-                AssetExists(crti_out),
-                And(
-                    AssetExists(crtn_out),
-                    AssetExists(libc_out)
-                )
-            )
-        )
+    AssetExists(mold_out),
+    And(
+    AssetExists(crt1_out),
+    And(
+    AssetExists(crti_out),
+    And(
+    AssetExists(crtn_out),
+    AssetExists(libc_out)
+    )
+    )
+    )
     )
     if {
         have_all => return base_dir
@@ -278,15 +277,13 @@ fun LinkObjectsForArch (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @proc 
     st = match st_res using m_val {
         proc::ExitStatus => m_val
         Error[proc::ProcError] => {
-            loc = Src!()
-            Log(.{ error m_val, cmd mold_bin, file loc.file, line loc.line })
+            Log(.{ error m_val, cmd mold_bin, ...Src!() })
             return.{ error "failed to invoke mold linker" }
         }
     }
     if {
         st.code != 0 => {
-            loc = Src!()
-            Log(.{ error "linker failed", cmd mold_bin, exit_code st.code, file loc.file, line loc.line })
+            Log(.{ error "linker failed", cmd mold_bin, exit_code st.code, ...Src!() })
             return.{ error "linker failed" }
         }
     }
@@ -299,7 +296,8 @@ fun DrvSysconf (name s32) s64 from "sysconf"
 fun DrvExit (code s32) never from "_exit"
 
 type DirtyUnit {
-    idx usize
+    file_idx usize
+    def_idx s64
     opath String
     fpath String
     fp_str String
@@ -315,7 +313,7 @@ fun DetectWorkerCount () usize {
     }
 }
 
-fun BuildAndLinkArchIncremental (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @proc proc::Proc.&, sc SemaContext.&mut, all_files heap::MutVec[ParsedFile], file_hashes heap::MutVec[u64], iface_fp u64, cache_dir String, source_dirs heap::Vec[String], precomp_dirs heap::Vec[String], opt_level OptLevel, triple String, arch String, cc_name String, out_path String) Result[:none, String] {
+fun BuildAndLinkArchIncremental (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @proc proc::Proc.&, sc SemaContext.&mut, all_files heap::MutVec[ParsedFile], file_hashes heap::MutVec[u64], cache_dir String, source_dirs heap::Vec[String], precomp_dirs heap::Vec[String], opt_level OptLevel, triple String, arch String, cc_name String, out_path String) Result[:none, String] {
     mut obj_dir = text::EmptyMutDynamicString()
     text::Push(obj_dir.&mut, cache_dir).Must(@src Src!())
     text::Push(obj_dir.&mut, "/obj.").Must(@src Src!())
@@ -324,70 +322,138 @@ fun BuildAndLinkArchIncremental (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.
     dir::MkdirAll(obj_dir_s).Discard()
 
     mut salt = text::EmptyMutDynamicString()
-    text::Push(salt.&mut, "hart-obj-v1:").Must(@src Src!())
+    text::Push(salt.&mut, "hart-fn-obj-v2:").Must(@src Src!())
     text::Push(salt.&mut, triple).Must(@src Src!())
-    salt_s = text::MutAsString(salt)
-    base_h = HashMixU64(HashMixStr(Cast!(0)[u64], salt_s), iface_fp)
+    base_salt = HashMixStr(Cast!(0)[u64], text::MutAsString(salt))
+
+    mut maps = ComputeModuleInterfaceMaps(sc.*.arena, all_files)
 
     files_sl = heap::MutVecAsSlice(all_files)
     hashes_sl = heap::MutVecAsSlice(file_hashes)
     mut obj_paths = heap::EmptyMutVec()[String]
     mut dirty = heap::EmptyMutVec()[DirtyUnit]
     mut hits = Cast!(0)[usize]
+    mut total_units = Cast!(0)[usize]
 
-    repeat files_sl.len using idx {
-        pf = files_sl[idx]
+    repeat files_sl.len using fi {
+        pf = files_sl[fi]
+        mname = if {
+            pf.has_module_name => pf.module_name
+            else => "main"
+        }
+        dep_h = FileDependencyHash(maps, pf)
         mut sf = SanitizeCacheName(pf.file_path).Must(@src Src!())
-        mut stem = text::EmptyMutDynamicString()
-        text::Push(stem.&mut, obj_dir_s).Must(@src Src!())
-        text::Push(stem.&mut, "/").Must(@src Src!())
-        text::Push(stem.&mut, text::MutAsString(sf)).Must(@src Src!())
-        text::Push(stem.&mut, ".").Must(@src Src!())
-        text::PushU64(stem.&mut, Cast!(idx)[u64]).Must(@src Src!())
+        mut fstem = text::EmptyMutDynamicString()
+        text::Push(fstem.&mut, obj_dir_s).Must(@src Src!())
+        text::Push(fstem.&mut, "/").Must(@src Src!())
+        text::Push(fstem.&mut, text::MutAsString(sf)).Must(@src Src!())
+        text::Push(fstem.&mut, ".").Must(@src Src!())
+        text::PushU64(fstem.&mut, Cast!(fi)[u64]).Must(@src Src!())
+        fstem_s = text::MutAsString(fstem)
         text::MutFree(sf.&mut)
 
-        mut opath = text::EmptyMutDynamicString()
-        text::Push(opath.&mut, text::MutAsString(stem)).Must(@src Src!())
-        text::Push(opath.&mut, ".o").Must(@src Src!())
-        opath_s = text::MutAsString(opath)
+        mut has_globals = Cast!(:false)[Bool]
+        mut glob_fp = HashMixU64(HashMixU64(base_salt, dep_h), hashes_sl[fi])
+        defs_sl = heap::MutVecAsSlice(pf.definitions)
+        repeat defs_sl.len using di {
+            df = defs_sl[di]
+            if {
+                df.has_sig.And(df.type_params.len == 0) => {
+                    mut sfn = SanitizeCacheName(df.name).Must(@src Src!())
+                    mut stem = text::EmptyMutDynamicString()
+                    text::Push(stem.&mut, fstem_s).Must(@src Src!())
+                    text::Push(stem.&mut, ".d").Must(@src Src!())
+                    text::PushU64(stem.&mut, Cast!(di)[u64]).Must(@src Src!())
+                    text::Push(stem.&mut, ".").Must(@src Src!())
+                    text::Push(stem.&mut, text::MutAsString(sfn)).Must(@src Src!())
+                    text::MutFree(sfn.&mut)
 
-        mut fpath = text::EmptyMutDynamicString()
-        text::Push(fpath.&mut, text::MutAsString(stem)).Must(@src Src!())
-        text::Push(fpath.&mut, ".fp").Must(@src Src!())
-        fpath_s = text::MutAsString(fpath)
+                    mut opath = text::EmptyMutDynamicString()
+                    text::Push(opath.&mut, text::MutAsString(stem)).Must(@src Src!())
+                    text::Push(opath.&mut, ".o").Must(@src Src!())
+                    opath_s = text::MutAsString(opath)
 
-        obj_fp = HashMixU64(base_h, hashes_sl[idx])
-        mut obj_fp_s = FormatHexU64(obj_fp).Must(@src Src!())
-        obj_fp_str = text::MutAsString(obj_fp_s)
+                    mut fpath = text::EmptyMutDynamicString()
+                    text::Push(fpath.&mut, text::MutAsString(stem)).Must(@src Src!())
+                    text::Push(fpath.&mut, ".fp").Must(@src Src!())
+                    fpath_s = text::MutAsString(fpath)
 
-        obj_exists = match dir::Exists(opath_s) using r {
-            Bool => r
-            Error[dir::DirError] => Cast!(:false)[Bool]
-        }
-        if {
-            And(obj_exists, IsCacheHit(fpath_s, obj_fp_str)) => hits += 1
-            else => {
-                heap::VecPush(dirty.&mut,.{
-                    idx idx,
-                    opath opath_s,
-                    fpath fpath_s,
-                    fp_str obj_fp_str,
-                    src_path pf.file_path,
-                }).Must(@src Src!())
+                    obj_fp = DefCacheFingerprint(sc.*.arena, mname, df, dep_h, base_salt)
+                    mut obj_fp_s = FormatHexU64(obj_fp).Must(@src Src!())
+                    obj_fp_str = text::MutAsString(obj_fp_s)
+
+                    total_units += 1
+                    obj_exists = AssetExists(opath_s)
+                    if {
+                        And(obj_exists, IsCacheHit(fpath_s, obj_fp_str)) => hits += 1
+                        else => {
+                            heap::VecPush(dirty.&mut,.{
+                                file_idx fi,
+                                def_idx Cast!(di)[s64],
+                                opath opath_s,
+                                fpath fpath_s,
+                                fp_str obj_fp_str,
+                                src_path df.name,
+                            }).Must(@src Src!())
+                        }
+                    }
+                    text::MutFree(stem.&mut)
+                    heap::VecPush(obj_paths.&mut, opath_s).Must(@src Src!())
+                }
+                df.has_sig.Not() => {
+                    has_globals = :true
+                }
             }
         }
-        text::MutFree(stem.&mut)
-        heap::VecPush(obj_paths.&mut, opath_s).Must(@src Src!())
+        if {
+            has_globals => {
+                mut stem = text::EmptyMutDynamicString()
+                text::Push(stem.&mut, fstem_s).Must(@src Src!())
+                text::Push(stem.&mut, ".globals").Must(@src Src!())
+
+                mut opath = text::EmptyMutDynamicString()
+                text::Push(opath.&mut, text::MutAsString(stem)).Must(@src Src!())
+                text::Push(opath.&mut, ".o").Must(@src Src!())
+                opath_s = text::MutAsString(opath)
+
+                mut fpath = text::EmptyMutDynamicString()
+                text::Push(fpath.&mut, text::MutAsString(stem)).Must(@src Src!())
+                text::Push(fpath.&mut, ".fp").Must(@src Src!())
+                fpath_s = text::MutAsString(fpath)
+
+                mut glob_fp_s = FormatHexU64(glob_fp).Must(@src Src!())
+                glob_fp_str = text::MutAsString(glob_fp_s)
+
+                total_units += 1
+                obj_exists = AssetExists(opath_s)
+                if {
+                    And(obj_exists, IsCacheHit(fpath_s, glob_fp_str)) => hits += 1
+                    else => {
+                        heap::VecPush(dirty.&mut,.{
+                            file_idx fi,
+                            def_idx 0 - 2,
+                            opath opath_s,
+                            fpath fpath_s,
+                            fp_str glob_fp_str,
+                            src_path pf.file_path,
+                        }).Must(@src Src!())
+                    }
+                }
+                text::MutFree(stem.&mut)
+                heap::VecPush(obj_paths.&mut, opath_s).Must(@src Src!())
+            }
+        }
+        text::MutFree(fstem.&mut)
     }
 
     dirty_sl = heap::MutVecAsSlice(dirty)
     if {
         dirty_sl.len == 1 => {
             u = dirty_sl[0]
-            match CompileFilesToObjectUnit(sc, all_files, triple, opt_level, u.opath, Cast!(u.idx)[s64]) using r {
+            match CompileFilesToObjectDef(sc, all_files, triple, opt_level, u.opath, Cast!(u.file_idx)[s64], u.def_idx) using r {
                 :none => :none
                 Error[String] => {
-                    Log(.{ error "CompileFilesToObjectUnit failed", file u.src_path, triple triple, err r })
+                    Log(.{ error "CompileFilesToObjectDef failed", unit u.src_path, triple triple, err r })
                     return r
                 }
             }
@@ -414,23 +480,23 @@ fun BuildAndLinkArchIncremental (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.
                 pid = DrvFork()
                 if {
                     pid == 0 => {
-                        match CompileFilesToObjectUnit(sc, all_files, triple, opt_level, u.opath, Cast!(u.idx)[s64]) using r {
+                        match CompileFilesToObjectDef(sc, all_files, triple, opt_level, u.opath, Cast!(u.file_idx)[s64], u.def_idx) using r {
                             :none => {
                                 SaveCacheFp(u.fpath, u.fp_str)
                                 DrvExit(0)
                             }
                             Error[String] => {
-                                Log(.{ error "CompileFilesToObjectUnit failed", file u.src_path, triple triple, err r })
+                                Log(.{ error "CompileFilesToObjectDef failed", unit u.src_path, triple triple, err r })
                                 DrvExit(1)
                             }
                         }
                     }
                     pid > 0 => active += 1
                     else => {
-                        match CompileFilesToObjectUnit(sc, all_files, triple, opt_level, u.opath, Cast!(u.idx)[s64]) using r {
+                        match CompileFilesToObjectDef(sc, all_files, triple, opt_level, u.opath, Cast!(u.file_idx)[s64], u.def_idx) using r {
                             :none => SaveCacheFp(u.fpath, u.fp_str)
                             Error[String] => {
-                                Log(.{ error "CompileFilesToObjectUnit failed", file u.src_path, triple triple, err r })
+                                Log(.{ error "CompileFilesToObjectDef failed", unit u.src_path, triple triple, err r })
                                 failed = :true
                             }
                         }
@@ -455,7 +521,7 @@ fun BuildAndLinkArchIncremental (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.
         }
     }
 
-    Log(.{ cache arch, obj_hit hits, total files_sl.len })
+    Log(.{ cache arch, obj_hit hits, total total_units })
     return LinkObjectsForArch(obj_paths, source_dirs, precomp_dirs, arch, cc_name, out_path)
 }
 
@@ -534,8 +600,7 @@ fun CompileProject (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @proc proc
                 src = match src_res using m_val {
                     text::DynamicString => m_val
                     Error[fs::FsError] => {
-                        loc = Src!()
-                        Log(.{ error m_val, path fpath, file loc.file, line loc.line })
+                        Log(.{ error m_val, path fpath, ...Src!() })
                         return.{ error "failed to read source file" }
                     }
                 }
@@ -564,8 +629,7 @@ fun CompileProject (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @proc proc
         src = match src_res using m_val {
             text::DynamicString => m_val
             Error[fs::FsError] => {
-                loc = Src!()
-                Log(.{ error m_val, path fpath, file loc.file, line loc.line })
+                Log(.{ error m_val, path fpath, ...Src!() })
                 return.{ error "failed to read source file" }
             }
         }
@@ -672,11 +736,10 @@ fun CompileProject (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @proc proc
         :debug => Cast!(:true)[Bool]
         :release => Cast!(:false)[Bool]
     }
-    iface_fp = InterfaceFingerprint(arena, all_parsed)
     match cfg.target {
         :x86_64 or :native or :both => {
             if {
-                is_debug_inc => sc.&mut.BuildAndLinkArchIncremental(all_parsed, parse_hashes, iface_fp, cache_dir, cfg.source_dirs, cfg.precomp_dirs, cfg.opt_level, "x86_64-unknown-linux-musl", "x86_64", "mold", out_bin).Must(@src Src!())
+                is_debug_inc => sc.&mut.BuildAndLinkArchIncremental(all_parsed, parse_hashes, cache_dir, cfg.source_dirs, cfg.precomp_dirs, cfg.opt_level, "x86_64-unknown-linux-musl", "x86_64", "mold", out_bin).Must(@src Src!())
                 else => sc.&mut.BuildAndLinkArch(all_parsed, cfg.source_dirs, cfg.precomp_dirs, cfg.output_dir, cfg.opt_level, "x86_64-unknown-linux-musl", "x86_64", "mold", out_bin).Must(@src Src!())
             }
         }
