@@ -1,22 +1,23 @@
 # Hart
 
-Hart is a self-hosted, statically typed systems language targeting static Linux `x86_64` binaries via MLIR (`func`, `arith`, `scf`, `llvm`), LLVM 22, musl libc, and `mold` (with ThinLTO + `ld.lld` in release builds).
+Hart is a self-hosted, statically typed systems language targeting static Linux `x86_64` binaries via MLIR (`func`, `arith`, `scf`, `cf`, `llvm`), LLVM 22, musl libc, and `mold`. `std/core`, `musl`, and `mold` are embedded directly in the compiler binary so builds stay self-contained with no host linker or libc dependency.
 
 It is early-stage software aimed at early adopters and contributors interested in fast native runtimes and fast edit-compile-run loops.
 
 ## Why?
 
-1. **Performance**: No garbage collector or managed runtime. Release builds lower through MLIR into LLVM IR with non-`main` internalization, ThinLTO (`--lto-O3`), and whole-program optimization.
-2. **Fast compilation**: Debug builds use coarse-grained per-file `.o` caching keyed by content and interface hashes, parallel `fork()` worker compilation across all CPU cores, direct `mold` linking, and a project-level fingerprint fast path for no-op rebuilds.
+1. **Performance**: No garbage collector or managed runtime. Release builds compile the whole program into a single module lowered through MLIR into LLVM IR with `-O3`, host CPU/features, `Reloc::Static`, `CodeModel::Small`, `NoUnwind`, non-`main` internalization, `MergeFunctions`, and `InlinerThreshold = 1000`.
+2. **Fast compilation**: Debug builds use per-function (and per-file `.globals.o`) incremental caching with structural AST/type and dependency-scoped module interface hashing, parallel `fork()` worker compilation across CPU cores, direct embedded `mold` linking, and a project-level fingerprint fast path for no-op rebuilds.
 3. **Modularity**: Runtime dependencies (`@logger`, `@fs`, `@heap`, `@proc`, `@src`) are passed explicitly as capabilities, so loggers, allocators, filesystems, and process runners can be swapped locally or mocked in tests without hidden globals.
 4. **Reliability**: Static type checking, compile-time stack-pointer escape analysis, exhaustive `match` over unions, exception-less `Result[T, E]` error handling that forbids silently discarding errors, no implicit operator precedence, and deterministic self-hosting (`Stage 2 == Stage 3`).
 
 ## Getting started
 
-Requirements on Linux `x86_64`: `just`, `zip`, `clang` (for rebuilding C/C++ deps), and `cargo` (only if cold-bootstrapping from `bootstrap/`).
+Requirements on Linux `x86_64`: `just`, `zip`, `clang` (only for rebuilding C/C++ deps), and `cargo` (only if cold-bootstrapping from `bootstrap/`).
 
 ```sh
-just build       # rebuild ./hart using ./hart
+just build       # rebuild ./hart (debug) using ./hart
+just release     # rebuild ./hart (release) using ./hart
 just install     # copy ./hart to ~/.local/bin/hart
 just test        # run tree-sitter grammar tests and self-host/regression suite
 just bootstrap   # cold-bootstrap ./hart from bootstrap/ (Rust)
@@ -32,16 +33,16 @@ hart fmt [--check] [files_or_dirs...]
 hart version
 ```
 
-### `build.toml`
+### Config TOML
 
-The compiled binary is written adjacent to `build.toml`. `output_dir` holds only the incremental cache, so `rm -rf build/` is safe.
+Pass any config file explicitly (the repo includes `debug.toml` and `release.toml`). The compiled binary is written adjacent to the config file; `output_dir` holds only the incremental cache, so `rm -rf build/` is safe.
 
 ```toml
 binary = "hart"
 output_dir = "build"
-profile = "debug"      # "debug" (incremental + parallel + mold) or "release" (-O3 + ThinLTO + ld.lld)
+profile = "debug"      # "debug" (per-function incremental + parallel + mold) or "release" (single-module -O3 + mold)
 target = "native"
-sources = ["src", "std/provisional"]
+sources = ["src", "std/mlir", "std/provisional"]
 ```
 
 ### Repository layout
