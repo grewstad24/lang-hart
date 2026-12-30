@@ -11,6 +11,20 @@ It is early-stage software aimed at early adopters and contributors interested i
 3. **Modularity**: Runtime dependencies (`@logger`, `@fs`, `@heap`, `@proc`, `@src`) are passed explicitly as capabilities, so loggers, allocators, filesystems, and process runners can be swapped locally or mocked in tests without hidden globals.
 4. **Reliability**: Static type checking, compile-time stack-pointer escape analysis, exhaustive `match` over unions, exception-less `Result[T, E]` error handling that forbids silently discarding errors, no implicit operator precedence, and deterministic self-hosting (`Stage 2 == Stage 3`).
 
+## Example
+
+```hart
+mod main
+use core::*
+
+fun Main () :none {
+    @fs = fs::default_fs.&       # filesystem capability for output
+    @heap = heap::default_heap.& # allocator capability for formatting
+    @logger = default_logger     # logging capability (uses @fs and @heap)
+    Log("hello, world")          # logs the value via @logger using compile-time TypeInfo
+}
+```
+
 ## Getting started
 
 Requirements on Linux `x86_64`: `just`, `zip`, `clang` (only for rebuilding C/C++ deps), and `cargo` (only if cold-bootstrapping from `bootstrap/`).
