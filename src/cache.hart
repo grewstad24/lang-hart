@@ -68,6 +68,10 @@ fun HashBinOp (seed u64, op BinOp) u64 {
         :mul => return HashMixU64(seed, 3)
         :div => return HashMixU64(seed, 4)
         :mod => return HashMixU64(seed, 5)
+        :bit_and => return HashMixU64(seed, 6)
+        :bit_or => return HashMixU64(seed, 7)
+        :shl => return HashMixU64(seed, 8)
+        :shr => return HashMixU64(seed, 9)
     }
 }
 
@@ -103,6 +107,8 @@ fun HashTypeId (arena AstArena.&, seed u64, tid TypeId, depth usize) u64 {
         :u16_ty => return HashMixU64(seed, 8)
         :u32_ty => return HashMixU64(seed, 9)
         :u64_ty => return HashMixU64(seed, 10)
+        :f32_ty => return HashMixU64(seed, 15)
+        :f64_ty => return HashMixU64(seed, 16)
         :usize_ty => return HashMixU64(seed, 11)
         :ssize_ty => return HashMixU64(seed, 12)
         :inferred_ty => return HashMixU64(seed, 13)
@@ -230,6 +236,7 @@ fun HashExprId (arena AstArena.&, seed u64, eid ExprId, depth usize) u64 {
         :break_expr => return HashMixU64(seed, 1)
         :continue_expr => return HashMixU64(seed, 2)
         { int_expr s64 } => return HashMixU64(HashMixU64(seed, 3), Cast!(v.int_expr)[u64])
+        { float_expr String } => return HashMixStr(HashMixU64(seed, 42), v.float_expr)
         { str_expr String } => return HashMixStr(HashMixU64(seed, 4), v.str_expr)
         { sym_expr String } => return HashMixStr(HashMixU64(seed, 5), v.sym_expr)
         { ident_expr String } => return HashMixStr(HashMixU64(seed, 6), v.ident_expr)

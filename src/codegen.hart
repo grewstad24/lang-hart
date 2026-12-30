@@ -71,7 +71,6 @@ type CodegenState {
     ti_depth usize
 }
 
-
 fun MCtx (p opaque.&mut) mlir::Context {
     return.{ raw p }
 }
@@ -208,6 +207,8 @@ fun ToLLVMTypeUncached (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @he
         :s16_ty or :u16_ty => return mlir::MakeIntType(MCtx(@cg.*.llvm_ctx), 16).raw
         :s32_ty or :u32_ty => return mlir::MakeIntType(MCtx(@cg.*.llvm_ctx), 32).raw
         :s64_ty or :u64_ty or :usize_ty or :ssize_ty => return mlir::MakeIntType(MCtx(@cg.*.llvm_ctx), 64).raw
+        :f32_ty => return mlir::MakeFloatType(MCtx(@cg.*.llvm_ctx), 32).raw
+        :f64_ty => return mlir::MakeFloatType(MCtx(@cg.*.llvm_ctx), 64).raw
         { sym_ty String } => return mlir::MakeStructType(MCtx(@cg.*.llvm_ctx), MTySlice(Cast!(0)[opaque.&mut.&mut], 0), :false).raw
         { ptr_ty PtrType } => return mlir::MakePtrType(MCtx(@cg.*.llvm_ctx)).raw
         { fn_ty FnType } => return mlir::MakePtrType(MCtx(@cg.*.llvm_ctx)).raw
@@ -355,7 +356,7 @@ fun EmitDefers (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap:
 fun MakeStringVal (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, s String) Result[opaque.&mut, String] {
     mut cs = cstr::ToCStr(s).Must(@src Src!())
     defer text::MutFree(cs.&mut)
-    gptr = mlir::GlobalStringPtr(MCtx(@cg.*.llvm_ctx), MMod(@cg.*.llvm_mod), .{ ptr s.ptr, len Cast!(Cast!(s.len)[u64])[usize] }).raw
+    gptr = mlir::GlobalStringPtr(MCtx(@cg.*.llvm_ctx), MMod(@cg.*.llvm_mod),.{ ptr s.ptr, len Cast!(Cast!(s.len)[u64])[usize] }).raw
     i64_ty = mlir::MakeIntType(MCtx(@cg.*.llvm_ctx), 64).raw
     len_val = mlir::ConstInt(MCtx(@cg.*.llvm_ctx), MTy(i64_ty), Cast!(s.len)[u64], :false).raw
     alloca = EntryAlloca(@cg.*.str_ty_llvm, "\0".ptr)
@@ -811,6 +812,27 @@ fun CastVal (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::He
                     }
                 }
                 else => return val
+            }
+        }
+        IsFloatType(snode).And(IsFloatType(dnode)) => {
+            sbits = FloatBits(snode)
+            dbits = FloatBits(dnode)
+            if {
+                dbits < sbits => return mlir::TruncF(MCtx(@cg.*.llvm_ctx), MVal(val), MTy(d_llvm)).raw
+                dbits > sbits => return mlir::ExtF(MCtx(@cg.*.llvm_ctx), MVal(val), MTy(d_llvm)).raw
+                else => return val
+            }
+        }
+        IsIntType(snode).And(IsFloatType(dnode)) => {
+            if {
+                IsSignedInt(snode) => return mlir::SIToFP(MCtx(@cg.*.llvm_ctx), MVal(val), MTy(d_llvm)).raw
+                else => return mlir::UIToFP(MCtx(@cg.*.llvm_ctx), MVal(val), MTy(d_llvm)).raw
+            }
+        }
+        IsFloatType(snode).And(IsIntType(dnode)) => {
+            if {
+                IsSignedInt(dnode) => return mlir::FPToSI(MCtx(@cg.*.llvm_ctx), MVal(val), MTy(d_llvm)).raw
+                else => return mlir::FPToUI(MCtx(@cg.*.llvm_ctx), MVal(val), MTy(d_llvm)).raw
             }
         }
     }
@@ -1891,6 +1913,10 @@ fun EmitExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::H
             lty = ToLLVMType(ety).Must(@src Src!())
             return mlir::ConstInt(MCtx(@cg.*.llvm_ctx), MTy(lty), Cast!(m.int_expr)[u64], :true).raw
         }
+        { float_expr String } => {
+            lty = ToLLVMType(ety).Must(@src Src!())
+            return mlir::ConstFloat(MCtx(@cg.*.llvm_ctx), MTy(lty), m.float_expr).raw
+        }
         { str_expr String } => return MakeStringVal(m.str_expr)
         { sym_expr String } => {
             match heap::MutVecAsSlice(@cg.*.arena.*.types)[ety] {
@@ -2247,6 +2273,18 @@ fun EmitExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::H
             r_ty = heap::MutVecAsSlice(@cg.*.expr_types)[bn.right]
             lhs = CastVal(raw_lhs, l_ty, ety).Must(@src Src!())
             rhs = CastVal(raw_rhs, r_ty, ety).Must(@src Src!())
+            if {
+                heap::MutVecAsSlice(@cg.*.arena.*.types)[ety].IsFloatType() => {
+                    match bn.op {
+                        :add => return mlir::AddF(MCtx(@cg.*.llvm_ctx), MVal(lhs), MVal(rhs)).raw
+                        :sub => return mlir::SubF(MCtx(@cg.*.llvm_ctx), MVal(lhs), MVal(rhs)).raw
+                        :mul => return mlir::MulF(MCtx(@cg.*.llvm_ctx), MVal(lhs), MVal(rhs)).raw
+                        :div => return mlir::DivF(MCtx(@cg.*.llvm_ctx), MVal(lhs), MVal(rhs)).raw
+                        :mod => return mlir::RemF(MCtx(@cg.*.llvm_ctx), MVal(lhs), MVal(rhs)).raw
+                        else => return mlir::NullVal(MCtx(@cg.*.llvm_ctx), MTy(ToLLVMType(ety).Must(@src Src!()))).raw
+                    }
+                }
+            }
             match bn.op {
                 :add => return mlir::AddI(MCtx(@cg.*.llvm_ctx), MVal(lhs), MVal(rhs)).raw
                 :sub => return mlir::SubI(MCtx(@cg.*.llvm_ctx), MVal(lhs), MVal(rhs)).raw
@@ -2263,6 +2301,16 @@ fun EmitExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::H
                     if {
                         is_signed => return mlir::RemSI(MCtx(@cg.*.llvm_ctx), MVal(lhs), MVal(rhs)).raw
                         else => return mlir::RemUI(MCtx(@cg.*.llvm_ctx), MVal(lhs), MVal(rhs)).raw
+                    }
+                }
+                :bit_and => return mlir::AndI(MCtx(@cg.*.llvm_ctx), MVal(lhs), MVal(rhs)).raw
+                :bit_or => return mlir::OrI(MCtx(@cg.*.llvm_ctx), MVal(lhs), MVal(rhs)).raw
+                :shl => return mlir::ShLI(MCtx(@cg.*.llvm_ctx), MVal(lhs), MVal(rhs)).raw
+                :shr => {
+                    is_signed = heap::MutVecAsSlice(@cg.*.arena.*.types)[ety].IsSignedInt()
+                    if {
+                        is_signed => return mlir::ShRSI(MCtx(@cg.*.llvm_ctx), MVal(lhs), MVal(rhs)).raw
+                        else => return mlir::ShRUI(MCtx(@cg.*.llvm_ctx), MVal(lhs), MVal(rhs)).raw
                     }
                 }
             }
@@ -2297,6 +2345,21 @@ fun EmitExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::H
                     }
                 }
                 else => :none
+            }
+            if {
+                heap::MutVecAsSlice(@cg.*.arena.*.types)[lty].IsFloatType() => {
+                    fpred = match cm.op {
+                        :eq => Cast!(:oeq)[mlir::CmpFPred]
+                        :ne => Cast!(:one)[mlir::CmpFPred]
+                        :lt => Cast!(:olt)[mlir::CmpFPred]
+                        :le => Cast!(:ole)[mlir::CmpFPred]
+                        :gt => Cast!(:ogt)[mlir::CmpFPred]
+                        :ge => Cast!(:oge)[mlir::CmpFPred]
+                    }
+                    cmp_f1 = mlir::CmpF(MCtx(@cg.*.llvm_ctx), fpred, MVal(cmp_lhs), MVal(cmp_rhs)).raw
+                    i32_ty = mlir::MakeIntType(MCtx(@cg.*.llvm_ctx), 32).raw
+                    return mlir::ExtUI(MCtx(@cg.*.llvm_ctx), MVal(cmp_f1), MTy(i32_ty)).raw
+                }
             }
             is_signed = heap::MutVecAsSlice(@cg.*.arena.*.types)[lty].IsSignedInt()
             mut pred = 32
@@ -2499,7 +2562,7 @@ fun MakeConstStrVal (@cg CodegenState.&mut, @heap heap::Heap.&, @logger Logger, 
             mut cgname = cstr::ToCStr(text::MutAsString(gname)).Must(@src Src!())
             mut gv = MOpOrNull(mlir::LookupGlobal(MMod(@cg.*.llvm_mod), MCStrToStr(text::MutAsString(cgname).ptr)))
             if {
-                Cast!(gv)[usize] == 0 => gv = mlir::AddBytesGlobal(MCtx(@cg.*.llvm_ctx), MMod(@cg.*.llvm_mod), MCStrToStr(text::MutAsString(cgname).ptr), .{ ptr s.ptr, len Cast!(Cast!(s.len)[u64])[usize] }, 1).raw
+                Cast!(gv)[usize] == 0 => gv = mlir::AddBytesGlobal(MCtx(@cg.*.llvm_ctx), MMod(@cg.*.llvm_mod), MCStrToStr(text::MutAsString(cgname).ptr),.{ ptr s.ptr, len Cast!(Cast!(s.len)[u64])[usize] }, 1).raw
             }
             text::MutFree(cgname.&mut)
             text::MutFree(gname.&mut)
@@ -2654,6 +2717,7 @@ fun ClassifyTypeInfoTag (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @h
     }
     match heap::MutVecAsSlice(@cg.*.arena.*.types)[rty] using tm {
         :s8_ty or :s16_ty or :s32_ty or :s64_ty or :u8_ty or :u16_ty or :u32_ty or :u64_ty or :usize_ty or :ssize_ty => return 0
+        :f32_ty or :f64_ty => return 12
         { sym_ty String } => return 1
         { ptr_ty PtrType } => return 4
         { arr_ty ArrType } => return 5

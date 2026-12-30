@@ -218,6 +218,14 @@ fun ParseSingleType (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, p Parser.
             NextTok(p)
             base = AllocType(p.*.arena, :u64_ty)
         }
+        TagEq(tag, :type_f32) => {
+            NextTok(p)
+            base = AllocType(p.*.arena, :f32_ty)
+        }
+        TagEq(tag, :type_f64) => {
+            NextTok(p)
+            base = AllocType(p.*.arena, :f64_ty)
+        }
         TagEq(tag, :type_usize) => {
             NextTok(p)
             base = AllocType(p.*.arena, :usize_ty)
@@ -611,6 +619,10 @@ fun ParsePrimary (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, p Parser.&mu
         TagEq(tag, :integer) => {
             NextTok(p)
             return AllocExpr(p.*.arena,.{ int_expr tok.kind.int_val }, span)
+        }
+        TagEq(tag, :float) => {
+            NextTok(p)
+            return AllocExpr(p.*.arena,.{ float_expr tok.kind.text }, span)
         }
         TagEq(tag, :string) => {
             NextTok(p)
@@ -1175,6 +1187,26 @@ fun ParseAdd (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, p Parser.&mut) R
                 NextTok(p)
                 right = ParseMul(p).Must(@src Src!())
                 left = AllocExpr(p.*.arena,.{ bin_expr.{ left left, op Cast!(:sub)[BinOp], right right } }, span)
+            }
+            TagEq(tag, :ampersand) => {
+                NextTok(p)
+                right = ParseMul(p).Must(@src Src!())
+                left = AllocExpr(p.*.arena,.{ bin_expr.{ left left, op Cast!(:bit_and)[BinOp], right right } }, span)
+            }
+            TagEq(tag, :pipe) => {
+                NextTok(p)
+                right = ParseMul(p).Must(@src Src!())
+                left = AllocExpr(p.*.arena,.{ bin_expr.{ left left, op Cast!(:bit_or)[BinOp], right right } }, span)
+            }
+            TagEq(tag, :shift_left) => {
+                NextTok(p)
+                right = ParseMul(p).Must(@src Src!())
+                left = AllocExpr(p.*.arena,.{ bin_expr.{ left left, op Cast!(:shl)[BinOp], right right } }, span)
+            }
+            TagEq(tag, :shift_right) => {
+                NextTok(p)
+                right = ParseMul(p).Must(@src Src!())
+                left = AllocExpr(p.*.arena,.{ bin_expr.{ left left, op Cast!(:shr)[BinOp], right right } }, span)
             }
             else => break
         }

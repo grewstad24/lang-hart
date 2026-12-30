@@ -5,7 +5,7 @@ use ascii::*
 type TypeId usize
 type ExprId usize
 
-type BinOp :add or :sub or :mul or :div or :mod
+type BinOp :add or :sub or :mul or :div or :mod or :bit_and or :bit_or or :shl or :shr
 type CmpOp :eq or :ne or :lt or :le or :gt or :ge
 
 type StructFieldType {
@@ -52,6 +52,7 @@ type TypeNode
 or :never_ty
 or :s8_ty or :s16_ty or :s32_ty or :s64_ty
 or :u8_ty or :u16_ty or :u32_ty or :u64_ty
+or :f32_ty or :f64_ty
 or :usize_ty or :ssize_ty
 or :inferred_ty
 or :self_ty
@@ -191,6 +192,7 @@ type ExprNode
 :break_expr
 or :continue_expr
 or { int_expr s64 }
+or { float_expr String }
 or { str_expr String }
 or { sym_expr String }
 or { ident_expr String }

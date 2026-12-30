@@ -32,6 +32,21 @@ fun IsSignedInt (node TypeNode) Bool {
     }
 }
 
+fun IsFloatType (node TypeNode) Bool {
+    match node {
+        :f32_ty or :f64_ty => return :true
+        else => return :false
+    }
+}
+
+fun FloatBits (node TypeNode) usize {
+    match node {
+        :f32_ty => return 32
+        :f64_ty => return 64
+        else => return 0
+    }
+}
+
 fun IntBits (node TypeNode, ptr_bits usize) usize {
     match node {
         :s8_ty or :u8_ty => return 8
@@ -85,6 +100,12 @@ fun TypesEqualDepth (arena AstArena.&, a TypeId, b TypeId, depth usize) Bool {
         }
         :u64_ty => {
             match nb { :u64_ty => return :true else => return :false }
+        }
+        :f32_ty => {
+            match nb { :f32_ty => return :true else => return :false }
+        }
+        :f64_ty => {
+            match nb { :f64_ty => return :true else => return :false }
         }
         :usize_ty => {
             match nb { :usize_ty => return :true else => return :false }
@@ -235,8 +256,8 @@ fun ComputeLayout (arena AstArena.&, ty TypeId, ptr_bytes usize) TypeLayout {
         :opaque_ty or :never_ty => return.{ size z, align u1 }
         :s8_ty or :u8_ty => return.{ size u1, align u1 }
         :s16_ty or :u16_ty => return.{ size u2, align u2 }
-        :s32_ty or :u32_ty => return.{ size u4, align u4 }
-        :s64_ty or :u64_ty => return.{ size u8_sz, align u8_sz }
+        :s32_ty or :u32_ty or :f32_ty => return.{ size u4, align u4 }
+        :s64_ty or :u64_ty or :f64_ty => return.{ size u8_sz, align u8_sz }
         :usize_ty or :ssize_ty => return.{ size ptr_bytes, align ptr_bytes }
         { sym_ty String } => return.{ size z, align u1 }
         { ptr_ty PtrType } => return.{ size ptr_bytes, align ptr_bytes }

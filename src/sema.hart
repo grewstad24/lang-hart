@@ -23,6 +23,7 @@ type SemaContext {
     resolve_depth usize
     s32_ty TypeId
     s64_ty TypeId
+    f64_ty TypeId
     u8_ty TypeId
     usize_ty TypeId
     bool_ty TypeId
@@ -35,6 +36,7 @@ type SemaContext {
 fun InitContext (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, arena AstArena.&mut, diag Diagnostics.&mut) Result[SemaContext, heap::HeapError] {
     s32_ty = AllocType(arena, :s32_ty)
     s64_ty = AllocType(arena, :s64_ty)
+    f64_ty = AllocType(arena, :f64_ty)
     u8_ty = AllocType(arena, :u8_ty)
     usize_ty = AllocType(arena, :usize_ty)
     never_ty = AllocType(arena, :never_ty)
@@ -74,6 +76,7 @@ fun InitContext (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, arena AstAren
         resolve_depth Cast!(0)[usize],
         s32_ty s32_ty,
         s64_ty s64_ty,
+        f64_ty f64_ty,
         u8_ty u8_ty,
         usize_ty usize_ty,
         bool_ty bool_ty,
@@ -455,6 +458,7 @@ fun StructFieldsCompat (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, ctx Se
                                 mut fc = Cast!(:false)[Bool]
                                 if {
                                     And(IsIntType(sn), IsIntType(dn)) => fc = :true
+                                    And(IsFloatType(sn), IsFloatType(dn)) => fc = :true
                                     else => {
                                         match dn {
                                             { union_ty heap::MutVec[TypeId] } => fc = :true
@@ -559,6 +563,7 @@ fun CheckCallExpr (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, ctx SemaCon
                                         mut compat = Cast!(:false)[Bool]
                                         if {
                                             And(IsIntType(na), IsIntType(np)) => compat = :true
+                                            And(IsFloatType(na), IsFloatType(np)) => compat = :true
                                             else => {
                                                 match np {
                                                     { union_ty heap::MutVec[TypeId] } => compat = :true
@@ -926,6 +931,18 @@ fun CheckExpr (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, ctx SemaContext
                     }
                 }
                 else => res_ty = ctx.*.s32_ty
+            }
+        }
+        { float_expr String } => {
+            if {
+                has_exp => {
+                    re = ResolveType(ctx, exp_ty).Must(@src Src!())
+                    if {
+                        heap::MutVecAsSlice(ctx.*.arena.*.types)[re].IsFloatType() => res_ty = re
+                        else => res_ty = ctx.*.f64_ty
+                    }
+                }
+                else => res_ty = ctx.*.f64_ty
             }
         }
         { str_expr String } => res_ty = ctx.*.str_ty
