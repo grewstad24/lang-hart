@@ -1441,6 +1441,13 @@ fun ParseFile (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, arena AstArena.
         SkipNewlines(p)
     }
 
+    if {
+        Not(has_mod) => {
+            RecordDiagnostic(diag, "missing module declaration", file_path, 1, 1, 0, "every file must belong to a module; no implicit module is assumed", "add a top-level `mod <name>` declaration")
+            return.{ error "missing module declaration" }
+        }
+    }
+
     return.{
         has_module_name has_mod,
         module_name mod_name,

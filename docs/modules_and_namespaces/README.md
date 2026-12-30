@@ -6,9 +6,7 @@ All modules in a Hart program share a **single global namespace**: any `pub` ite
 
 A Hart program consists of the built-in `core` library together with a set of `.hart` source files provided to the compiler.
 
-Each `.hart` file belongs to either:
-- **A named (optionally nested) logical module** via `mod <path>` at the top of the file, e.g. `mod core`, `mod core::libc`, or `mod mylib::math` (multiple files sharing the same `mod <path>` form one logical module and share all private and public symbols; module segments must be `snake_case`).
-- **An anonymous file-local module** if no `mod` declaration is present.
+Each `.hart` file must declare a named (optionally nested) logical module via `mod <path>` at the top of the file, e.g. `mod core`, `mod core::fs`, or `mod mylib::math`. There are no implicit or anonymous modules. Multiple files sharing the same `mod <path>` form one logical module and share all private and public symbols; module segments must be `snake_case`.
 
 ## `pub { ... }` and Qualified Access (`::`)
 
