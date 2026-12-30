@@ -77,6 +77,7 @@ fun TypeInfoSize (info TypeInfo.&) usize {
         { opaque_val OpaqueInfo } => ti.opaque_val.layout.size
         { never_val NeverInfo } => ti.never_val.layout.size
         { fun_val FunInfo } => ti.fun_val.layout.size
+        { float FloatInfo } => ti.float.layout.size
     }
 }
 
@@ -108,6 +109,13 @@ fun BufPushTypeName (@heap heap::Heap.&, @colors Bool, buf MutDynamicString.&mut
             return BufPushColor(buf, pretty_sym, name)
         }
         { bool BoolInfo } => BufPushColor(buf, pretty_sym, "Bool")
+        { float FloatInfo } => {
+            name = if {
+                ti.float.layout.size == 4 => "f32"
+                else => "f64"
+            }
+            return BufPushColor(buf, pretty_sym, name)
+        }
         { string StringInfo } => BufPushColor(buf, pretty_sym, "String")
         { symbol SymbolInfo } => {
             match BufPushStr(buf, ":") using err { Error[heap::HeapError] => return err else => :none }
@@ -204,6 +212,15 @@ fun ToStringWithInfo (@heap heap::Heap.&, @oneline Bool, @colors Bool, buf MutDy
         { bool BoolInfo } => match PrettyRead(data)[Bool] {
             :true => BufPushColor(buf, pretty_sym, ":true")
             :false => BufPushColor(buf, pretty_sym, ":false")
+        }
+        { float FloatInfo } => {
+            match BufPushColorOpen(buf, pretty_num) using err { Error[heap::HeapError] => return err else => :none }
+            fv = if {
+                ti.float.layout.size == 4 => Cast!(PrettyRead(data)[f32])[f64]
+                else => PrettyRead(data)[f64]
+            }
+            match text::PushF64(buf, fv) using err { Error[heap::HeapError] => return err else => :none }
+            return BufPushColorReset(buf)
         }
         { string StringInfo } => {
             match BufPushColorOpen(buf, pretty_str) using err { Error[heap::HeapError] => return err else => :none }

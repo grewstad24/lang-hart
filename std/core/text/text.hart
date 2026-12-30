@@ -52,6 +52,9 @@ pub {
     IsAsciiAlnum
     PushU64
     PushS64
+    PushF64
+    F64ToString
+    ParseF64
     U64ToString
     S64ToString
     ParseU64
@@ -771,4 +774,61 @@ fun ParseS64 (s String) Option[s64] {
             }
         }
     }
+}
+
+fun TxtSnprintf (buf u8.&mut, size usize, fmt u8.&, ...) s32 from "snprintf"
+fun TxtStrtod (nptr u8.&, endptr u8.&mut.&mut) f64 from "strtod"
+
+fun PushF64 (@heap heap::Heap.&, buf MutDynamicString.&mut, val f64) Result[:none, heap::HeapError] {
+    tmp = match heap::Alloc(.{ size Cast!(64)[usize], align Cast!(1)[usize] }) using r {
+        heap::MutHeapPtr[opaque] => r
+        Error[heap::HeapError] => return r
+    }
+    defer heap::Dealloc(tmp).Discard()
+    p = tmp.ptr.Cast!()[u8.&mut]
+    n = TxtSnprintf(p, Cast!(64)[usize], "%g\0".ptr, val)
+    if {
+        n <= 0 => return :none
+    }
+    mut len = Cast!(n)[usize]
+    if {
+        len >= Cast!(64)[usize] => len = Cast!(63)[usize]
+    }
+    sl =.{ ptr Cast!(p)[u8.&], len len }
+    return Push(buf, sl)
+}
+
+fun F64ToString (@heap heap::Heap.&, val f64) Result[DynamicString, heap::HeapError] {
+    mut buf = EmptyMutDynamicString()
+    match PushF64(buf.&mut, val) using err {
+        Error[heap::HeapError] => {
+            MutFree(buf.&mut)
+            return err
+        }
+        else => :none
+    }
+    return Freeze(buf)
+}
+
+fun ParseF64 (@heap heap::Heap.&, s String) Option[f64] {
+    if {
+        s.len == 0 => return :none
+    }
+    mut cs = EmptyMutDynamicString()
+    defer MutFree(cs.&mut)
+    match Push(cs.&mut, s) {
+        Error[heap::HeapError] => return :none
+        else => :none
+    }
+    match PushByte(cs.&mut, Cast!(0)[u8]) {
+        Error[heap::HeapError] => return :none
+        else => :none
+    }
+    cptr = MutAsString(cs).ptr
+    mut endp = Cast!(0)[u8.&mut]
+    val = TxtStrtod(cptr, endp.&mut)
+    if {
+        Cast!(endp)[usize] == Cast!(cptr)[usize] => return :none
+    }
+    return val
 }

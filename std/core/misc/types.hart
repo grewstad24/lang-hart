@@ -9,6 +9,7 @@ pub {
     Slice
     MutSlice
     Integer
+    Float
     SignedInteger
     UnsignedInteger
     Bool
@@ -19,6 +20,7 @@ pub {
     FieldInfo
     Layout
     IntInfo
+    FloatInfo
     SymbolInfo
     StringInfo
     BoolInfo
@@ -48,6 +50,7 @@ type MutSlice[T] {
 }
 
 type Integer SignedInteger or UnsignedInteger
+type Float f32 or f64
 
 type SignedInteger s8 or s16 or s32 or s64 or ssize
 
@@ -77,6 +80,10 @@ type FieldInfo {
 type IntInfo {
     layout Layout
     is_signed Bool
+}
+
+type FloatInfo {
+    layout Layout
 }
 
 type SymbolInfo {
@@ -150,6 +157,7 @@ or { union UnionInfo }
 or { opaque_val OpaqueInfo }
 or { never_val NeverInfo }
 or { fun_val FunInfo }
+or { float FloatInfo }
 
 type SourceLocation {
     line u64

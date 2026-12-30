@@ -36,6 +36,7 @@ fun JsonTypeSize (info TypeInfo.&) usize {
         { opaque_val OpaqueInfo } => ti.opaque_val.layout.size
         { never_val NeverInfo } => ti.never_val.layout.size
         { fun_val FunInfo } => ti.fun_val.layout.size
+        { float FloatInfo } => ti.float.layout.size
     }
 }
 
@@ -61,6 +62,13 @@ fun JsonWriteInfo (@heap heap::Heap.&, buf MutDynamicString.&mut, data opaque.&,
         { bool BoolInfo } => match Cast!(data)[Bool.&].* {
             :true => text::Push(buf, "true")
             :false => text::Push(buf, "false")
+        }
+        { float FloatInfo } => {
+            fv = if {
+                ti.float.layout.size == 4 => Cast!(Cast!(data)[f32.&].*)[f64]
+                else => Cast!(data)[f64.&].*
+            }
+            return text::PushF64(buf, fv)
         }
         { string StringInfo } => JsonPushEscaped(buf, Cast!(data)[String.&].*)
         { symbol SymbolInfo } => JsonPushEscaped(buf, ti.symbol.name)
