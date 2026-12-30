@@ -34,8 +34,7 @@ fun LoadBuildConfig (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, toml_path
     mut content = match content_res using m_val {
         text::DynamicString => m_val
         Error[fs::FsError] => {
-            loc = Src!()
-            Log(.{ error m_val, path toml_path, file loc.file, line loc.line })
+            Log(.{ error m_val, path toml_path, ...Src!() })
             return.{ error "failed to read build.toml" }
         }
     }
@@ -46,8 +45,7 @@ fun LoadBuildConfig (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, toml_path
     mut table = match table_res using m_val {
         toml::TomlTable => m_val
         Error[toml::TomlError] => {
-            loc = Src!()
-            Log(.{ error m_val, path toml_path, file loc.file, line loc.line })
+            Log(.{ error m_val, path toml_path, ...Src!() })
             return.{ error "failed to parse build.toml" }
         }
     }

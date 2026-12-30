@@ -641,8 +641,7 @@ fun FormatHartFile (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, file_path 
     mut src = match src_res using r {
         text::DynamicString => r
         Error[fs::FsError] => {
-            loc = Src!()
-            Log(.{ error r, path file_path, file loc.file, line loc.line })
+            Log(.{ error r, path file_path, ...Src!() })
             return.{ error "failed to read file" }
         }
     }
@@ -663,8 +662,7 @@ fun FormatHartFile (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, file_path 
     match fs::WriteFile(file_path, fmt_str) using r {
         :none => :none
         Error[fs::FsError] => {
-            loc = Src!()
-            Log(.{ error r, path file_path, file loc.file, line loc.line })
+            Log(.{ error r, path file_path, ...Src!() })
             return.{ error "failed to write formatted file" }
         }
     }

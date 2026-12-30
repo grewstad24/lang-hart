@@ -1264,6 +1264,21 @@ fun CheckExpr (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, ctx SemaContext
             }
             mut fields = heap::EmptyMutVec()[StructFieldType]
             for heap::MutVecAsSlice(m.struct_expr) using fi {
+                if {
+                    Not(fi.has_name) => {
+                        sp_raw = CheckExpr(ctx, fi.value, :false, Cast!(0)[TypeId]).Must(@src Src!())
+                        sp_ty = ResolveType(ctx, sp_raw).Must(@src Src!())
+                        match heap::MutVecAsSlice(ctx.*.arena.*.types)[sp_ty] using spm {
+                            { struct_ty heap::MutVec[StructFieldType] } => {
+                                for heap::MutVecAsSlice(spm.struct_ty) using ssf {
+                                    heap::VecPush(fields.&mut,.{ name ssf.name, ty ssf.ty }).Must(@src Src!())
+                                }
+                            }
+                            else => :none
+                        }
+                        continue
+                    }
+                }
                 mut f_has_exp = Cast!(:false)[Bool]
                 mut f_exp_ty = Cast!(0)[TypeId]
                 if {

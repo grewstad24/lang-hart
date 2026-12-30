@@ -71,6 +71,76 @@ type CodegenState {
     ti_depth usize
 }
 
+
+fun MCtx (p opaque.&mut) mlir::Context {
+    return.{ raw p }
+}
+
+fun MMod (p opaque.&mut) mlir::Module {
+    return.{ raw p }
+}
+
+fun MTy (p opaque.&mut) mlir::MlirType {
+    return.{ raw p }
+}
+
+fun MVal (p opaque.&mut) mlir::Value {
+    return.{ raw p }
+}
+
+fun MBlk (p opaque.&mut) mlir::Block {
+    return.{ raw p }
+}
+
+fun MOp (p opaque.&mut) mlir::Op {
+    return.{ raw p }
+}
+
+fun MValOpt (p opaque.&mut) Option[mlir::Value] {
+    if {
+        Cast!(p)[usize] == 0 => return :none
+    }
+    return.{ raw p }
+}
+
+fun MValSlice (ptr opaque.&mut.&mut, n u32) Slice[mlir::Value] {
+    return.{ ptr Cast!(ptr)[mlir::Value.&], len Cast!(n)[usize] }
+}
+
+fun MTySlice (ptr opaque.&mut.&mut, n u32) Slice[mlir::MlirType] {
+    return.{ ptr Cast!(ptr)[mlir::MlirType.&], len Cast!(n)[usize] }
+}
+
+fun MCStrToStr (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, p u8.&) String {
+    mut len = Cast!(0)[usize]
+    while p[len] != 0 {
+        len += 1
+    }
+    return.{ ptr p, len len }
+}
+
+fun MPred (pred s32) mlir::CmpPred {
+    if {
+        pred == 32 => return :eq
+        pred == 33 => return :ne
+        pred == 34 => return :ugt
+        pred == 35 => return :uge
+        pred == 36 => return :ult
+        pred == 37 => return :ule
+        pred == 38 => return :sgt
+        pred == 39 => return :sge
+        pred == 40 => return :slt
+        else => return :sle
+    }
+}
+
+fun MOpOrNull (opt Option[mlir::Op]) opaque.&mut {
+    match opt using o {
+        mlir::Op => return o.raw
+        :none => return Cast!(0)[opaque.&mut]
+    }
+}
+
 fun InitTargets () :none {
     mlir::InitTargets()
 }
@@ -111,7 +181,7 @@ fun IsVoidLike (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap:
 
 fun ToLLVMType (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, ty TypeId) Result[opaque.&mut, String] {
     if {
-        @cg.*.type_depth >= 24 => return mlir::IntType(@cg.*.llvm_ctx, 64)
+        @cg.*.type_depth >= 24 => return mlir::MakeIntType(MCtx(@cg.*.llvm_ctx), 64).raw
     }
     @cg.*.type_depth += 1
 
@@ -133,18 +203,18 @@ fun ToLLVMType (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap:
 fun ToLLVMTypeUncached (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, rty TypeId) Result[opaque.&mut, String] {
     node = heap::MutVecAsSlice(@cg.*.arena.*.types)[rty]
     match node using m {
-        :opaque_ty or :never_ty => return mlir::IntType(@cg.*.llvm_ctx, 8)
-        :s8_ty or :u8_ty => return mlir::IntType(@cg.*.llvm_ctx, 8)
-        :s16_ty or :u16_ty => return mlir::IntType(@cg.*.llvm_ctx, 16)
-        :s32_ty or :u32_ty => return mlir::IntType(@cg.*.llvm_ctx, 32)
-        :s64_ty or :u64_ty or :usize_ty or :ssize_ty => return mlir::IntType(@cg.*.llvm_ctx, 64)
-        { sym_ty String } => return mlir::StructType(@cg.*.llvm_ctx, Cast!(0)[opaque.&mut.&mut], 0, 0)
-        { ptr_ty PtrType } => return mlir::PtrType(@cg.*.llvm_ctx)
-        { fn_ty FnType } => return mlir::PtrType(@cg.*.llvm_ctx)
+        :opaque_ty or :never_ty => return mlir::MakeIntType(MCtx(@cg.*.llvm_ctx), 8).raw
+        :s8_ty or :u8_ty => return mlir::MakeIntType(MCtx(@cg.*.llvm_ctx), 8).raw
+        :s16_ty or :u16_ty => return mlir::MakeIntType(MCtx(@cg.*.llvm_ctx), 16).raw
+        :s32_ty or :u32_ty => return mlir::MakeIntType(MCtx(@cg.*.llvm_ctx), 32).raw
+        :s64_ty or :u64_ty or :usize_ty or :ssize_ty => return mlir::MakeIntType(MCtx(@cg.*.llvm_ctx), 64).raw
+        { sym_ty String } => return mlir::MakeStructType(MCtx(@cg.*.llvm_ctx), MTySlice(Cast!(0)[opaque.&mut.&mut], 0), :false).raw
+        { ptr_ty PtrType } => return mlir::MakePtrType(MCtx(@cg.*.llvm_ctx)).raw
+        { fn_ty FnType } => return mlir::MakePtrType(MCtx(@cg.*.llvm_ctx)).raw
         { arr_ty ArrType } => {
             ar = m.arr_ty
             et = ToLLVMType(ar.elem).Must(@src Src!())
-            return mlir::ArrayType(@cg.*.llvm_ctx, et, Cast!(ar.size)[u64])
+            return mlir::MakeArrayType(MCtx(@cg.*.llvm_ctx), MTy(et), Cast!(ar.size)[u64]).raw
         }
         { tuple_ty heap::MutVec[TypeId] } => {
             tps = heap::MutVecAsSlice(m.tuple_ty)
@@ -157,7 +227,7 @@ fun ToLLVMTypeUncached (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @he
             if {
                 elems.len > 0 => ptr = heap::VecAsMutSlice(elems).ptr
             }
-            return mlir::StructType(@cg.*.llvm_ctx, ptr, Cast!(elems.len)[u32], 0)
+            return mlir::MakeStructType(MCtx(@cg.*.llvm_ctx), MTySlice(ptr, Cast!(elems.len)[u32]), :false).raw
         }
         { struct_ty heap::MutVec[StructFieldType] } => {
             sts = heap::MutVecAsSlice(m.struct_ty)
@@ -170,12 +240,12 @@ fun ToLLVMTypeUncached (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @he
             if {
                 elems.len > 0 => ptr = heap::VecAsMutSlice(elems).ptr
             }
-            return mlir::StructType(@cg.*.llvm_ctx, ptr, Cast!(elems.len)[u32], 0)
+            return mlir::MakeStructType(MCtx(@cg.*.llvm_ctx), MTySlice(ptr, Cast!(elems.len)[u32]), :false).raw
         }
         { union_ty heap::MutVec[TypeId] } => {
             vars = heap::MutVecAsSlice(m.union_ty)
             if {
-                IsUnitUnion(vars) => return mlir::IntType(@cg.*.llvm_ctx, 32)
+                IsUnitUnion(vars) => return mlir::MakeIntType(MCtx(@cg.*.llvm_ctx), 32).raw
             }
             mut max_sz = Cast!(0)[u64]
             mut max_al = Cast!(1)[u64]
@@ -183,8 +253,8 @@ fun ToLLVMTypeUncached (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @he
                 if {
                     IsVoidLike(v).Not() => {
                         vt = ToLLVMType(v).Must(@src Src!())
-                        vsz = mlir::ABISizeOfType(@cg.*.llvm_ctx, vt)
-                        val = mlir::ABIAlignmentOfType(@cg.*.llvm_ctx, vt).Cast!()[u64]
+                        vsz = mlir::TypeABISize(MCtx(@cg.*.llvm_ctx), MTy(vt))
+                        val = mlir::TypeABIAlign(MCtx(@cg.*.llvm_ctx), MTy(vt)).Cast!()[u64]
                         if {
                             vsz > max_sz => max_sz = vsz
                         }
@@ -195,32 +265,32 @@ fun ToLLVMTypeUncached (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @he
                 }
             }
             mut ufields = heap::EmptyMutVec()[opaque.&mut]
-            heap::VecPush(ufields.&mut, mlir::IntType(@cg.*.llvm_ctx, 32)).Must(@src Src!())
+            heap::VecPush(ufields.&mut, mlir::MakeIntType(MCtx(@cg.*.llvm_ctx), 32).raw).Must(@src Src!())
             if {
                 max_sz > 0 => {
-                    mut pay_elem_ty = mlir::IntType(@cg.*.llvm_ctx, 8)
+                    mut pay_elem_ty = mlir::MakeIntType(MCtx(@cg.*.llvm_ctx), 8).raw
                     mut pay_cnt = max_sz
                     if {
                         max_al >= 8 => {
-                            pay_elem_ty = mlir::IntType(@cg.*.llvm_ctx, 64)
+                            pay_elem_ty = mlir::MakeIntType(MCtx(@cg.*.llvm_ctx), 64).raw
                             pay_cnt = (max_sz + 7) / 8
                         }
                         max_al >= 4 => {
-                            pay_elem_ty = mlir::IntType(@cg.*.llvm_ctx, 32)
+                            pay_elem_ty = mlir::MakeIntType(MCtx(@cg.*.llvm_ctx), 32).raw
                             pay_cnt = (max_sz + 3) / 4
                         }
                         max_al >= 2 => {
-                            pay_elem_ty = mlir::IntType(@cg.*.llvm_ctx, 16)
+                            pay_elem_ty = mlir::MakeIntType(MCtx(@cg.*.llvm_ctx), 16).raw
                             pay_cnt = (max_sz + 1) / 2
                         }
                     }
-                    arr_ty = mlir::ArrayType(@cg.*.llvm_ctx, pay_elem_ty, pay_cnt)
+                    arr_ty = mlir::MakeArrayType(MCtx(@cg.*.llvm_ctx), MTy(pay_elem_ty), pay_cnt).raw
                     heap::VecPush(ufields.&mut, arr_ty).Must(@src Src!())
                 }
             }
-            return mlir::StructType(@cg.*.llvm_ctx, heap::VecAsMutSlice(ufields).ptr, Cast!(ufields.len)[u32], 0)
+            return mlir::MakeStructType(MCtx(@cg.*.llvm_ctx), MTySlice(heap::VecAsMutSlice(ufields).ptr, Cast!(ufields.len)[u32]), :false).raw
         }
-        else => return mlir::IntType(@cg.*.llvm_ctx, 64)
+        else => return mlir::MakeIntType(MCtx(@cg.*.llvm_ctx), 64).raw
     }
 }
 
@@ -234,7 +304,7 @@ fun MakeFnType (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap:
         pt = ToLLVMType(par.ty).Must(@src Src!())
         heap::VecPush(p_tys.&mut, pt).Must(@src Src!())
     }
-    mut ret_llvm = mlir::VoidType(@cg.*.llvm_ctx)
+    mut ret_llvm = mlir::MakeVoidType(MCtx(@cg.*.llvm_ctx)).raw
     if {
         IsVoidLike(sig.return_type).Not() => ret_llvm = ToLLVMType(sig.return_type).Must(@src Src!())
     }
@@ -243,7 +313,7 @@ fun MakeFnType (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap:
         p_tys.len > 0 => ptr = heap::VecAsMutSlice(p_tys).ptr
     }
     is_var_i = if { sig.is_variadic => 1 else => 0 }
-    return mlir::LLVMFuncType(@cg.*.llvm_ctx, ptr, Cast!(p_tys.len)[u32], ret_llvm, is_var_i)
+    return mlir::MakeLLVMFuncType(MCtx(@cg.*.llvm_ctx), MTySlice(ptr, Cast!(p_tys.len)[u32]), MTy(ret_llvm), (is_var_i != 0)).raw
 }
 
 fun LookupCgVar (@cg CodegenState.&mut, name String) Option[CodegenVar] {
@@ -259,15 +329,15 @@ fun LookupCgVar (@cg CodegenState.&mut, name String) Option[CodegenVar] {
 }
 
 fun IsTerminated (@cg CodegenState.&mut) Bool {
-    cur_bb = mlir::GetInsertBlock(@cg.*.llvm_ctx)
+    cur_bb = mlir::CurrentBlock(MCtx(@cg.*.llvm_ctx)).raw
     if {
         Cast!(cur_bb)[usize] == 0 => return :true
     }
-    return mlir::BlockIsTerminated(cur_bb) != 0
+    return if { mlir::IsBlockTerminated(MBlk(cur_bb)) => 1 else => 0 } != 0
 }
 
 fun EntryAlloca (@cg CodegenState.&mut, ty opaque.&mut, name u8.&) opaque.&mut {
-    return mlir::LlvmAllocaInEntry(@cg.*.llvm_ctx, @cg.*.current_fn, ty)
+    return mlir::AllocaInEntry(MCtx(@cg.*.llvm_ctx), MOp(@cg.*.current_fn), MTy(ty)).raw
 }
 
 fun EmitDefers (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, mark usize) :none {
@@ -285,15 +355,15 @@ fun EmitDefers (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap:
 fun MakeStringVal (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, s String) Result[opaque.&mut, String] {
     mut cs = cstr::ToCStr(s).Must(@src Src!())
     defer text::MutFree(cs.&mut)
-    gptr = mlir::LlvmGlobalStringPtr(@cg.*.llvm_ctx, @cg.*.llvm_mod, s.ptr, Cast!(s.len)[u64])
-    i64_ty = mlir::IntType(@cg.*.llvm_ctx, 64)
-    len_val = mlir::ArithConstInt(@cg.*.llvm_ctx, i64_ty, Cast!(s.len)[u64], 0)
+    gptr = mlir::GlobalStringPtr(MCtx(@cg.*.llvm_ctx), MMod(@cg.*.llvm_mod), .{ ptr s.ptr, len Cast!(Cast!(s.len)[u64])[usize] }).raw
+    i64_ty = mlir::MakeIntType(MCtx(@cg.*.llvm_ctx), 64).raw
+    len_val = mlir::ConstInt(MCtx(@cg.*.llvm_ctx), MTy(i64_ty), Cast!(s.len)[u64], :false).raw
     alloca = EntryAlloca(@cg.*.str_ty_llvm, "\0".ptr)
-    p0 = mlir::LlvmStructGEP(@cg.*.llvm_ctx, @cg.*.str_ty_llvm, alloca, 0)
-    mlir::LlvmStore(@cg.*.llvm_ctx, gptr, p0)
-    p1 = mlir::LlvmStructGEP(@cg.*.llvm_ctx, @cg.*.str_ty_llvm, alloca, 1)
-    mlir::LlvmStore(@cg.*.llvm_ctx, len_val, p1)
-    return mlir::LlvmLoad(@cg.*.llvm_ctx, @cg.*.str_ty_llvm, alloca)
+    p0 = mlir::StructGEP(MCtx(@cg.*.llvm_ctx), MTy(@cg.*.str_ty_llvm), MVal(alloca), 0).raw
+    mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(gptr), MVal(p0))
+    p1 = mlir::StructGEP(MCtx(@cg.*.llvm_ctx), MTy(@cg.*.str_ty_llvm), MVal(alloca), 1).raw
+    mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(len_val), MVal(p1))
+    return mlir::Load(MCtx(@cg.*.llvm_ctx), MTy(@cg.*.str_ty_llvm), MVal(alloca)).raw
 }
 
 fun TypesEqualRes (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, a TypeId, b TypeId, depth usize) Bool {
@@ -386,10 +456,10 @@ fun WidenUnion (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap:
     s_llvm = ToLLVMType(rs).Must(@src Src!())
     d_llvm = ToLLVMType(rd).Must(@src Src!())
     src_alloca = EntryAlloca(s_llvm, "wu.src\0".ptr)
-    mlir::LlvmStore(@cg.*.llvm_ctx, val, src_alloca)
+    mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(val), MVal(src_alloca))
     dst_alloca = EntryAlloca(d_llvm, "wu.dst\0".ptr)
-    i32_ty = mlir::IntType(@cg.*.llvm_ctx, 32)
-    merge_bb = mlir::BlockAppend(@cg.*.current_fn)
+    i32_ty = mlir::MakeIntType(MCtx(@cg.*.llvm_ctx), 32).raw
+    merge_bb = mlir::AppendBlock(MOp(@cg.*.current_fn)).raw
 
     mut svars = heap::EmptyMutVec()[TypeId]
     match heap::MutVecAsSlice(@cg.*.arena.*.types)[rs] using sm {
@@ -398,37 +468,37 @@ fun WidenUnion (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap:
     }
     sv_sl = heap::MutVecAsSlice(svars)
     is_unit = IsUnitUnion(sv_sl)
-    mut src_tag = mlir::ArithConstInt(@cg.*.llvm_ctx, i32_ty, 0, 0)
+    mut src_tag = mlir::ConstInt(MCtx(@cg.*.llvm_ctx), MTy(i32_ty), 0, :false).raw
     if {
-        is_unit => src_tag = mlir::LlvmLoad(@cg.*.llvm_ctx, i32_ty, src_alloca)
+        is_unit => src_tag = mlir::Load(MCtx(@cg.*.llvm_ctx), MTy(i32_ty), MVal(src_alloca)).raw
         else => {
-            tp = mlir::LlvmStructGEP(@cg.*.llvm_ctx, s_llvm, src_alloca, 0)
-            src_tag = mlir::LlvmLoad(@cg.*.llvm_ctx, i32_ty, tp)
+            tp = mlir::StructGEP(MCtx(@cg.*.llvm_ctx), MTy(s_llvm), MVal(src_alloca), 0).raw
+            src_tag = mlir::Load(MCtx(@cg.*.llvm_ctx), MTy(i32_ty), MVal(tp)).raw
         }
     }
     repeat sv_sl.len using i {
         sv = ResolveType(@cg.*.sema, sv_sl[i]).Must(@src Src!())
-        then_bb = mlir::BlockAppend(@cg.*.current_fn)
-        next_bb = mlir::BlockAppend(@cg.*.current_fn)
-        c_eq = mlir::ArithCmpI(@cg.*.llvm_ctx, 32, src_tag, mlir::ArithConstInt(@cg.*.llvm_ctx, i32_ty, Cast!(i)[u64], 0))
-        mlir::LlvmCondBr(@cg.*.llvm_ctx, c_eq, then_bb, next_bb)
-        mlir::SetInsertEnd(@cg.*.llvm_ctx, then_bb)
+        then_bb = mlir::AppendBlock(MOp(@cg.*.current_fn)).raw
+        next_bb = mlir::AppendBlock(MOp(@cg.*.current_fn)).raw
+        c_eq = mlir::CmpI(MCtx(@cg.*.llvm_ctx), Cast!(:eq)[mlir::CmpPred], MVal(src_tag), MVal(mlir::ConstInt(MCtx(@cg.*.llvm_ctx), MTy(i32_ty), Cast!(i)[u64], :false).raw)).raw
+        mlir::CondBranch(MCtx(@cg.*.llvm_ctx), MVal(c_eq), MBlk(then_bb), MBlk(next_bb))
+        mlir::InsertAtEnd(MCtx(@cg.*.llvm_ctx), MBlk(then_bb))
         mut pay_val = @cg.*.null_ptr
         if {
             Not(is_unit).And(IsVoidLike(sv).Not()) => {
-                pay_ptr = mlir::LlvmStructGEP(@cg.*.llvm_ctx, s_llvm, src_alloca, 1)
+                pay_ptr = mlir::StructGEP(MCtx(@cg.*.llvm_ctx), MTy(s_llvm), MVal(src_alloca), 1).raw
                 sv_llvm = ToLLVMType(sv).Must(@src Src!())
-                pay_val = mlir::LlvmLoad(@cg.*.llvm_ctx, sv_llvm, pay_ptr)
+                pay_val = mlir::Load(MCtx(@cg.*.llvm_ctx), MTy(sv_llvm), MVal(pay_ptr)).raw
             }
         }
         wval = WrapInUnion(pay_val, sv, rd).Must(@src Src!())
-        mlir::LlvmStore(@cg.*.llvm_ctx, wval, dst_alloca)
-        mlir::LlvmBr(@cg.*.llvm_ctx, merge_bb)
-        mlir::SetInsertEnd(@cg.*.llvm_ctx, next_bb)
+        mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(wval), MVal(dst_alloca))
+        mlir::Branch(MCtx(@cg.*.llvm_ctx), MBlk(merge_bb))
+        mlir::InsertAtEnd(MCtx(@cg.*.llvm_ctx), MBlk(next_bb))
     }
-    mlir::LlvmBr(@cg.*.llvm_ctx, merge_bb)
-    mlir::SetInsertEnd(@cg.*.llvm_ctx, merge_bb)
-    return mlir::LlvmLoad(@cg.*.llvm_ctx, d_llvm, dst_alloca)
+    mlir::Branch(MCtx(@cg.*.llvm_ctx), MBlk(merge_bb))
+    mlir::InsertAtEnd(MCtx(@cg.*.llvm_ctx), MBlk(merge_bb))
+    return mlir::Load(MCtx(@cg.*.llvm_ctx), MTy(d_llvm), MVal(dst_alloca)).raw
 }
 
 fun TupleMatchesVariant (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, target_ty TypeId, src_ty TypeId) Bool {
@@ -465,9 +535,9 @@ fun CoerceTupleVal (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap h
     d_llvm = ToLLVMType(rt).Must(@src Src!())
     s_llvm = ToLLVMType(rs).Must(@src Src!())
     src_alloca = EntryAlloca(s_llvm, "\0".ptr)
-    mlir::LlvmStore(@cg.*.llvm_ctx, val, src_alloca)
+    mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(val), MVal(src_alloca))
     dst_alloca = EntryAlloca(d_llvm, "\0".ptr)
-    mlir::LlvmStore(@cg.*.llvm_ctx, mlir::LlvmNull(@cg.*.llvm_ctx, d_llvm), dst_alloca)
+    mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(mlir::NullVal(MCtx(@cg.*.llvm_ctx), MTy(d_llvm)).raw), MVal(dst_alloca))
     match heap::MutVecAsSlice(@cg.*.arena.*.types)[rt] using tm {
         { tuple_ty heap::MutVec[TypeId] } => {
             match heap::MutVecAsSlice(@cg.*.arena.*.types)[rs] using sm {
@@ -477,15 +547,15 @@ fun CoerceTupleVal (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap h
                     repeat t_els.len using k {
                         te = ResolveType(@cg.*.sema, t_els[k]).Must(@src Src!())
                         se = ResolveType(@cg.*.sema, s_els[k]).Must(@src Src!())
-                        sp = mlir::LlvmStructGEP(@cg.*.llvm_ctx, s_llvm, src_alloca, Cast!(k)[u32])
+                        sp = mlir::StructGEP(MCtx(@cg.*.llvm_ctx), MTy(s_llvm), MVal(src_alloca), Cast!(k)[u32]).raw
                         se_llvm = ToLLVMType(se).Must(@src Src!())
-                        sv = mlir::LlvmLoad(@cg.*.llvm_ctx, se_llvm, sp)
+                        sv = mlir::Load(MCtx(@cg.*.llvm_ctx), MTy(se_llvm), MVal(sp)).raw
                         mut cv = sv
                         if {
                             TypesEqualRes(te, se, 0).Not() => cv = WrapInUnion(sv, se, te).Must(@src Src!())
                         }
-                        dp = mlir::LlvmStructGEP(@cg.*.llvm_ctx, d_llvm, dst_alloca, Cast!(k)[u32])
-                        mlir::LlvmStore(@cg.*.llvm_ctx, cv, dp)
+                        dp = mlir::StructGEP(MCtx(@cg.*.llvm_ctx), MTy(d_llvm), MVal(dst_alloca), Cast!(k)[u32]).raw
+                        mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(cv), MVal(dp))
                     }
                 }
                 else => :none
@@ -493,7 +563,7 @@ fun CoerceTupleVal (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap h
         }
         else => :none
     }
-    return mlir::LlvmLoad(@cg.*.llvm_ctx, d_llvm, dst_alloca)
+    return mlir::Load(MCtx(@cg.*.llvm_ctx), MTy(d_llvm), MVal(dst_alloca)).raw
 }
 
 fun StructMatchesVariant (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, target_ty TypeId, src_ty TypeId) Bool {
@@ -547,9 +617,9 @@ fun CoerceStructVal (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap 
     d_llvm = ToLLVMType(rt).Must(@src Src!())
     s_llvm = ToLLVMType(rs).Must(@src Src!())
     src_alloca = EntryAlloca(s_llvm, "\0".ptr)
-    mlir::LlvmStore(@cg.*.llvm_ctx, val, src_alloca)
+    mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(val), MVal(src_alloca))
     dst_alloca = EntryAlloca(d_llvm, "\0".ptr)
-    mlir::LlvmStore(@cg.*.llvm_ctx, mlir::LlvmNull(@cg.*.llvm_ctx, d_llvm), dst_alloca)
+    mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(mlir::NullVal(MCtx(@cg.*.llvm_ctx), MTy(d_llvm)).raw), MVal(dst_alloca))
     match heap::MutVecAsSlice(@cg.*.arena.*.types)[rt] using tm {
         { struct_ty heap::MutVec[StructFieldType] } => {
             match heap::MutVecAsSlice(@cg.*.arena.*.types)[rs] using sm {
@@ -570,15 +640,15 @@ fun CoerceStructVal (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap 
                         }
                         te = ResolveType(@cg.*.sema, t_fs[k].ty).Must(@src Src!())
                         se = ResolveType(@cg.*.sema, s_ty).Must(@src Src!())
-                        sp = mlir::LlvmStructGEP(@cg.*.llvm_ctx, s_llvm, src_alloca, Cast!(s_idx)[u32])
+                        sp = mlir::StructGEP(MCtx(@cg.*.llvm_ctx), MTy(s_llvm), MVal(src_alloca), Cast!(s_idx)[u32]).raw
                         se_llvm = ToLLVMType(se).Must(@src Src!())
-                        sv = mlir::LlvmLoad(@cg.*.llvm_ctx, se_llvm, sp)
+                        sv = mlir::Load(MCtx(@cg.*.llvm_ctx), MTy(se_llvm), MVal(sp)).raw
                         mut cv = sv
                         if {
                             TypesEqualRes(te, se, 0).Not() => cv = CastVal(sv, se, te).Must(@src Src!())
                         }
-                        dp = mlir::LlvmStructGEP(@cg.*.llvm_ctx, d_llvm, dst_alloca, Cast!(k)[u32])
-                        mlir::LlvmStore(@cg.*.llvm_ctx, cv, dp)
+                        dp = mlir::StructGEP(MCtx(@cg.*.llvm_ctx), MTy(d_llvm), MVal(dst_alloca), Cast!(k)[u32]).raw
+                        mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(cv), MVal(dp))
                     }
                 }
                 else => :none
@@ -586,7 +656,7 @@ fun CoerceStructVal (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap 
         }
         else => :none
     }
-    return mlir::LlvmLoad(@cg.*.llvm_ctx, d_llvm, dst_alloca)
+    return mlir::Load(MCtx(@cg.*.llvm_ctx), MTy(d_llvm), MVal(dst_alloca)).raw
 }
 
 fun WrapInUnion (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, val opaque.&mut, val_ty TypeId, union_ty TypeId) Result[opaque.&mut, String] {
@@ -675,22 +745,22 @@ fun WrapInUnion (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap
                             }
                         }
                     }
-                    i32_ty = mlir::IntType(@cg.*.llvm_ctx, 32)
-                    return mlir::ArithConstInt(@cg.*.llvm_ctx, i32_ty, tag_idx, 0)
+                    i32_ty = mlir::MakeIntType(MCtx(@cg.*.llvm_ctx), 32).raw
+                    return mlir::ConstInt(MCtx(@cg.*.llvm_ctx), MTy(i32_ty), tag_idx, :false).raw
                 }
             }
             alloca = EntryAlloca(u_llvm, "\0".ptr)
-            tag_ptr = mlir::LlvmStructGEP(@cg.*.llvm_ctx, u_llvm, alloca, 0)
-            i32_ty = mlir::IntType(@cg.*.llvm_ctx, 32)
-            tag_val = mlir::ArithConstInt(@cg.*.llvm_ctx, i32_ty, tag_idx, 0)
-            mlir::LlvmStore(@cg.*.llvm_ctx, tag_val, tag_ptr)
+            tag_ptr = mlir::StructGEP(MCtx(@cg.*.llvm_ctx), MTy(u_llvm), MVal(alloca), 0).raw
+            i32_ty = mlir::MakeIntType(MCtx(@cg.*.llvm_ctx), 32).raw
+            tag_val = mlir::ConstInt(MCtx(@cg.*.llvm_ctx), MTy(i32_ty), tag_idx, :false).raw
+            mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(tag_val), MVal(tag_ptr))
             if {
                 IsVoidLike(store_ty).Not().And(Cast!(store_val)[usize] != 0) => {
-                    pay_ptr = mlir::LlvmStructGEP(@cg.*.llvm_ctx, u_llvm, alloca, 1)
-                    mlir::LlvmStore(@cg.*.llvm_ctx, store_val, pay_ptr)
+                    pay_ptr = mlir::StructGEP(MCtx(@cg.*.llvm_ctx), MTy(u_llvm), MVal(alloca), 1).raw
+                    mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(store_val), MVal(pay_ptr))
                 }
             }
-            return mlir::LlvmLoad(@cg.*.llvm_ctx, u_llvm, alloca)
+            return mlir::Load(MCtx(@cg.*.llvm_ctx), MTy(u_llvm), MVal(alloca)).raw
         }
         else => return val
     }
@@ -708,7 +778,7 @@ fun CastVal (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::He
     if {
         Cast!(val)[usize] == 0 => {
             d_llvm = ToLLVMType(rd).Must(@src Src!())
-            return mlir::LlvmNull(@cg.*.llvm_ctx, d_llvm)
+            return mlir::NullVal(MCtx(@cg.*.llvm_ctx), MTy(d_llvm)).raw
         }
     }
     snode = heap::MutVecAsSlice(@cg.*.arena.*.types)[rs]
@@ -733,11 +803,11 @@ fun CastVal (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::He
             sbits = IntBits(snode, 64)
             dbits = IntBits(dnode, 64)
             if {
-                dbits < sbits => return mlir::ArithTruncI(@cg.*.llvm_ctx, val, d_llvm)
+                dbits < sbits => return mlir::TruncI(MCtx(@cg.*.llvm_ctx), MVal(val), MTy(d_llvm)).raw
                 dbits > sbits => {
                     if {
-                        IsSignedInt(snode) => return mlir::ArithExtSI(@cg.*.llvm_ctx, val, d_llvm)
-                        else => return mlir::ArithExtUI(@cg.*.llvm_ctx, val, d_llvm)
+                        IsSignedInt(snode) => return mlir::ExtSI(MCtx(@cg.*.llvm_ctx), MVal(val), MTy(d_llvm)).raw
+                        else => return mlir::ExtUI(MCtx(@cg.*.llvm_ctx), MVal(val), MTy(d_llvm)).raw
                     }
                 }
                 else => return val
@@ -747,7 +817,7 @@ fun CastVal (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::He
     match snode {
         { ptr_ty PtrType } => {
             if {
-                IsIntType(dnode) => return mlir::LlvmPtrToInt(@cg.*.llvm_ctx, val, d_llvm)
+                IsIntType(dnode) => return mlir::PtrToInt(MCtx(@cg.*.llvm_ctx), MVal(val), MTy(d_llvm)).raw
             }
         }
         else => :none
@@ -755,7 +825,7 @@ fun CastVal (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::He
     match dnode {
         { ptr_ty PtrType } => {
             if {
-                IsIntType(snode) => return mlir::LlvmIntToPtr(@cg.*.llvm_ctx, val)
+                IsIntType(snode) => return mlir::IntToPtr(MCtx(@cg.*.llvm_ctx), MVal(val)).raw
                 else => return val
             }
         }
@@ -785,7 +855,7 @@ fun EmitLValue (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap:
                 CodegenVar => return v.alloca
                 :none => {
                     match LookupScoped(@cg.*.const_map, @cg.*.sema.*.current_mod, heap::MutVecAsSlice(@cg.*.sema.*.current_uses), m.ident_expr) using g {
-                        opaque.&mut => return mlir::LlvmAddressOf(@cg.*.llvm_ctx, g)
+                        opaque.&mut => return mlir::AddressOf(MCtx(@cg.*.llvm_ctx), MOp(g)).raw
                         :none => return @cg.*.null_ptr
                     }
                 }
@@ -810,14 +880,14 @@ fun EmitLValue (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap:
                             text::Eq(fsl[i].name, me.field) => fidx = Cast!(i)[u32]
                         }
                     }
-                    return mlir::LlvmStructGEP(@cg.*.llvm_ctx, b_llvm, base_ptr, fidx)
+                    return mlir::StructGEP(MCtx(@cg.*.llvm_ctx), MTy(b_llvm), MVal(base_ptr), fidx).raw
                 }
                 { tuple_ty heap::MutVec[TypeId] } => {
                     match text::ParseU64(me.field) using idx_opt {
                         u64 => fidx = Cast!(idx_opt)[u32]
                         :none => :none
                     }
-                    return mlir::LlvmStructGEP(@cg.*.llvm_ctx, b_llvm, base_ptr, fidx)
+                    return mlir::StructGEP(MCtx(@cg.*.llvm_ctx), MTy(b_llvm), MVal(base_ptr), fidx).raw
                 }
                 else => return @cg.*.null_ptr
             }
@@ -840,11 +910,11 @@ fun EmitLValue (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap:
                         Cast!(base_ptr)[usize] == 0 => return @cg.*.null_ptr
                     }
                     b_llvm = ToLLVMType(bty).Must(@src Src!())
-                    i64_ty = mlir::IntType(@cg.*.llvm_ctx, 64)
-                    z0 = mlir::ArithConstInt(@cg.*.llvm_ctx, i64_ty, 0, 0)
+                    i64_ty = mlir::MakeIntType(MCtx(@cg.*.llvm_ctx), 64).raw
+                    z0 = mlir::ConstInt(MCtx(@cg.*.llvm_ctx), MTy(i64_ty), 0, :false).raw
                     heap::VecPush(indices.&mut, z0).Must(@src Src!())
                     heap::VecPush(indices.&mut, idx_val).Must(@src Src!())
-                    return mlir::LlvmGEP(@cg.*.llvm_ctx, b_llvm, base_ptr, heap::VecAsMutSlice(indices).ptr, 2)
+                    return mlir::GEP(MCtx(@cg.*.llvm_ctx), MTy(b_llvm), MVal(base_ptr), MValSlice(heap::VecAsMutSlice(indices).ptr, 2)).raw
                 }
                 { ptr_ty PtrType } => {
                     ptr_val = EmitExpr(ix.expr).Must(@src Src!())
@@ -852,19 +922,19 @@ fun EmitLValue (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap:
                         Cast!(ptr_val)[usize] == 0 => return @cg.*.null_ptr
                     }
                     heap::VecPush(indices.&mut, idx_val).Must(@src Src!())
-                    return mlir::LlvmGEP(@cg.*.llvm_ctx, e_llvm, ptr_val, heap::VecAsMutSlice(indices).ptr, 1)
+                    return mlir::GEP(MCtx(@cg.*.llvm_ctx), MTy(e_llvm), MVal(ptr_val), MValSlice(heap::VecAsMutSlice(indices).ptr, 1)).raw
                 }
                 { struct_ty heap::MutVec[StructFieldType] } => {
                     sl_val = EmitExpr(ix.expr).Must(@src Src!())
                     if {
                         Cast!(sl_val)[usize] == 0 => return @cg.*.null_ptr
                     }
-                    ptr_val = mlir::LlvmExtractValue(@cg.*.llvm_ctx, sl_val, 0)
+                    ptr_val = mlir::ExtractValue(MCtx(@cg.*.llvm_ctx), MVal(sl_val), 0).raw
                     if {
                         Cast!(ptr_val)[usize] == 0 => return @cg.*.null_ptr
                     }
                     heap::VecPush(indices.&mut, idx_val).Must(@src Src!())
-                    return mlir::LlvmGEP(@cg.*.llvm_ctx, e_llvm, ptr_val, heap::VecAsMutSlice(indices).ptr, 1)
+                    return mlir::GEP(MCtx(@cg.*.llvm_ctx), MTy(e_llvm), MVal(ptr_val), MValSlice(heap::VecAsMutSlice(indices).ptr, 1)).raw
                 }
                 else => return @cg.*.null_ptr
             }
@@ -877,7 +947,7 @@ fun EmitLValue (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap:
             ety = ResolveType(@cg.*.sema, heap::MutVecAsSlice(@cg.*.expr_types)[eid]).Must(@src Src!())
             lty = ToLLVMType(ety).Must(@src Src!())
             alloca = EntryAlloca(lty, "\0".ptr)
-            mlir::LlvmStore(@cg.*.llvm_ctx, val, alloca)
+            mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(val), MVal(alloca))
             return alloca
         }
     }
@@ -965,6 +1035,22 @@ fun EmitStructExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap h
         Not(is_st) => {
             mut sfields = heap::EmptyMutVec()[StructFieldType]
             for inits using fi {
+                if {
+                    Not(fi.has_name) => {
+                        sp_raw = heap::MutVecAsSlice(@cg.*.expr_types)[fi.value]
+                        sp_ty = ResolveType(@cg.*.sema, SubstCgType(sp_raw)).Must(@src Src!())
+                        match heap::MutVecAsSlice(@cg.*.arena.*.types)[sp_ty] using spm {
+                            { struct_ty heap::MutVec[StructFieldType] } => {
+                                for heap::MutVecAsSlice(spm.struct_ty) using ssf {
+                                    sft = ResolveType(@cg.*.sema, SubstCgType(ssf.ty)).Must(@src Src!())
+                                    heap::VecPush(sfields.&mut,.{ name ssf.name, ty sft }).Must(@src Src!())
+                                }
+                            }
+                            else => :none
+                        }
+                        continue
+                    }
+                }
                 raw_ft = heap::MutVecAsSlice(@cg.*.expr_types)[fi.value]
                 ft = ResolveType(@cg.*.sema, SubstCgType(raw_ft)).Must(@src Src!())
                 heap::VecPush(sfields.&mut,.{ name fi.name, ty ft }).Must(@src Src!())
@@ -974,12 +1060,61 @@ fun EmitStructExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap h
     }
     s_llvm = ToLLVMType(st_ty).Must(@src Src!())
     alloca = EntryAlloca(s_llvm, empty_name)
+    mut out_idx = Cast!(0)[u32]
     repeat inits.len using i {
+        if {
+            Not(inits[i].has_name) => {
+                sp_val = EmitExpr(inits[i].value).Must(@src Src!())
+                sp_raw_ty = heap::MutVecAsSlice(@cg.*.expr_types)[inits[i].value].SubstCgType()
+                sp_ty = ResolveType(@cg.*.sema, sp_raw_ty).Must(@src Src!())
+                sp_llvm = ToLLVMType(sp_ty).Must(@src Src!())
+                sp_alloca = EntryAlloca(sp_llvm, empty_name)
+                mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(sp_val), MVal(sp_alloca))
+                match heap::MutVecAsSlice(@cg.*.arena.*.types)[sp_ty] using spm {
+                    { struct_ty heap::MutVec[StructFieldType] } => {
+                        sp_fs = heap::MutVecAsSlice(spm.struct_ty)
+                        repeat sp_fs.len using si {
+                            mut dst_idx = out_idx
+                            mut dst_fty = ResolveType(@cg.*.sema, SubstCgType(sp_fs[si].ty)).Must(@src Src!())
+                            match heap::MutVecAsSlice(@cg.*.arena.*.types)[st_ty] using sm {
+                                { struct_ty heap::MutVec[StructFieldType] } => {
+                                    sfs = heap::MutVecAsSlice(sm.struct_ty)
+                                    repeat sfs.len using j {
+                                        if {
+                                            text::Eq(sfs[j].name, sp_fs[si].name) => {
+                                                dst_idx = Cast!(j)[u32]
+                                                dst_fty = ResolveType(@cg.*.sema, SubstCgType(sfs[j].ty)).Must(@src Src!())
+                                                break
+                                            }
+                                        }
+                                    }
+                                }
+                                else => :none
+                            }
+                            src_fty = ResolveType(@cg.*.sema, SubstCgType(sp_fs[si].ty)).Must(@src Src!())
+                            src_f_llvm = ToLLVMType(src_fty).Must(@src Src!())
+                            sp_fp = mlir::StructGEP(MCtx(@cg.*.llvm_ctx), MTy(sp_llvm), MVal(sp_alloca), Cast!(si)[u32]).raw
+                            sp_fv = mlir::Load(MCtx(@cg.*.llvm_ctx), MTy(src_f_llvm), MVal(sp_fp)).raw
+                            fv = CastVal(sp_fv, src_fty, dst_fty).Must(@src Src!())
+                            if {
+                                Cast!(fv)[usize] != 0 => {
+                                    dp = mlir::StructGEP(MCtx(@cg.*.llvm_ctx), MTy(s_llvm), MVal(alloca), dst_idx).raw
+                                    mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(fv), MVal(dp))
+                                }
+                            }
+                            out_idx += 1
+                        }
+                    }
+                    else => :none
+                }
+                continue
+            }
+        }
         fv_raw = EmitExpr(inits[i].value).Must(@src Src!())
         raw_fty = heap::MutVecAsSlice(@cg.*.expr_types)[inits[i].value].SubstCgType()
         fty = ResolveType(@cg.*.sema, raw_fty).Must(@src Src!())
         mut dst_fty = fty
-        mut field_idx = Cast!(i)[u32]
+        mut field_idx = out_idx
         match heap::MutVecAsSlice(@cg.*.arena.*.types)[st_ty] using sm {
             { struct_ty heap::MutVec[StructFieldType] } => {
                 sfs = heap::MutVecAsSlice(sm.struct_ty)
@@ -998,12 +1133,13 @@ fun EmitStructExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap h
         fv = CastVal(fv_raw, fty, dst_fty).Must(@src Src!())
         if {
             Cast!(fv)[usize] != 0 => {
-                fp = mlir::LlvmStructGEP(@cg.*.llvm_ctx, s_llvm, alloca, field_idx)
-                mlir::LlvmStore(@cg.*.llvm_ctx, fv, fp)
+                fp = mlir::StructGEP(MCtx(@cg.*.llvm_ctx), MTy(s_llvm), MVal(alloca), field_idx).raw
+                mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(fv), MVal(fp))
             }
         }
+        out_idx += 1
     }
-    sval = mlir::LlvmLoad(@cg.*.llvm_ctx, s_llvm, alloca)
+    sval = mlir::Load(MCtx(@cg.*.llvm_ctx), MTy(s_llvm), MVal(alloca)).raw
     if {
         st_ty != ety => return WrapInUnion(sval, st_ty, ety)
         else => return sval
@@ -1094,7 +1230,7 @@ fun EmitCallExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap hea
                         :none => {
                             mft = MakeFnType(sub_sig).Must(@src Src!())
                             mut cmkey = cstr::ToCStr(mkey).Must(@src Src!())
-                            mfv = mlir::AddExternalOrFunc(@cg.*.llvm_ctx, @cg.*.llvm_mod, text::MutAsString(cmkey).ptr, mft, 1)
+                            mfv = mlir::DeclareExternalOrFunc(MCtx(@cg.*.llvm_ctx), MMod(@cg.*.llvm_mod), MCStrToStr(text::MutAsString(cmkey).ptr), MTy(mft), :true).raw
                             text::MutFree(cmkey.&mut)
                             hash::MapInsert(@cg.*.fn_map.&mut, mkey, mfv).Must(@src Src!())
                             hash::MapInsert(@cg.*.fn_ty_map.&mut, mkey, mft).Must(@src Src!())
@@ -1159,12 +1295,12 @@ fun EmitCallExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap hea
                         match text::MutAsString(cname).LookupCgVar() using cv {
                             CodegenVar => {
                                 cty = ToLLVMType(cv.ty).Must(@src Src!())
-                                cval = mlir::LlvmLoad(@cg.*.llvm_ctx, cty, cv.alloca)
+                                cval = mlir::Load(MCtx(@cg.*.llvm_ctx), MTy(cty), MVal(cv.alloca)).raw
                                 heap::VecPush(arg_vals.&mut, cval).Must(@src Src!())
                             }
                             :none => {
                                 cty = ToLLVMType(cap.ty).Must(@src Src!())
-                                cnull = mlir::LlvmNull(@cg.*.llvm_ctx, cty)
+                                cnull = mlir::NullVal(MCtx(@cg.*.llvm_ctx), MTy(cty)).raw
                                 heap::VecPush(arg_vals.&mut, cnull).Must(@src Src!())
                             }
                         }
@@ -1188,7 +1324,7 @@ fun EmitCallExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap hea
             Cast!(final_av)[usize] != 0 => heap::VecPush(arg_vals.&mut, final_av).Must(@src Src!())
             else => {
                 at_llvm = ToLLVMType(aty).Must(@src Src!())
-                heap::VecPush(arg_vals.&mut, mlir::LlvmNull(@cg.*.llvm_ctx, at_llvm)).Must(@src Src!())
+                heap::VecPush(arg_vals.&mut, mlir::NullVal(MCtx(@cg.*.llvm_ctx), MTy(at_llvm)).raw).Must(@src Src!())
             }
         }
     }
@@ -1217,8 +1353,8 @@ fun EmitCallExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap hea
                 arg_vals.len > 0 => aptr = heap::VecAsMutSlice(arg_vals).ptr
             }
             call_res = if {
-                is_indirect => mlir::LlvmCallIndirect(@cg.*.llvm_ctx, resolved_f, resolved_ft, aptr, Cast!(arg_vals.len)[u32])
-                else => mlir::CallOp(@cg.*.llvm_ctx, resolved_f, resolved_ft, aptr, Cast!(arg_vals.len)[u32])
+                is_indirect => mlir::CallIndirect(MCtx(@cg.*.llvm_ctx), MVal(resolved_f), MTy(resolved_ft), MValSlice(aptr, Cast!(arg_vals.len)[u32])).raw
+                else => mlir::CallAny(MCtx(@cg.*.llvm_ctx), MOp(resolved_f), MTy(resolved_ft), MValSlice(aptr, Cast!(arg_vals.len)[u32])).raw
             }
             if {
                 IsVoidLike(ety) => return @cg.*.null_ptr
@@ -1227,14 +1363,14 @@ fun EmitCallExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap hea
         }
         else => {
             tty = ToLLVMType(ety).Must(@src Src!())
-            return mlir::LlvmNull(@cg.*.llvm_ctx, tty)
+            return mlir::NullVal(MCtx(@cg.*.llvm_ctx), MTy(tty)).raw
         }
     }
 }
 
 fun EmitIfExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, arms Slice[IfArm], ety TypeId) Result[opaque.&mut, String] {
     empty_name = "\0".ptr
-    merge_bb = mlir::BlockAppend(@cg.*.current_fn)
+    merge_bb = mlir::AppendBlock(MOp(@cg.*.current_fn)).raw
     has_val = IsVoidLike(ety).Not()
     mut res_alloca = @cg.*.null_ptr
     if {
@@ -1251,8 +1387,8 @@ fun EmitIfExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap:
         match arm.cond using cm {
             { expr_cond ExprId } => {
                 raw_cond_val = EmitExpr(cm.expr_cond).Must(@src Src!())
-                i32_ty = mlir::IntType(@cg.*.llvm_ctx, 32)
-                zero = mlir::ArithConstInt(@cg.*.llvm_ctx, i32_ty, 0, 0)
+                i32_ty = mlir::MakeIntType(MCtx(@cg.*.llvm_ctx), 32).raw
+                zero = mlir::ConstInt(MCtx(@cg.*.llvm_ctx), MTy(i32_ty), 0, :false).raw
                 mut cond_val = if {
                     Cast!(raw_cond_val)[usize] == 0 => zero
                     else => raw_cond_val
@@ -1260,14 +1396,14 @@ fun EmitIfExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap:
                 match heap::MutVecAsSlice(@cg.*.arena.*.exprs)[cm.expr_cond].node using cn {
                     { ident_expr String } => :none
                     { str_expr String } => :none
-                    { sym_expr String } => cond_val = if { text::Eq(cn.sym_expr, "true") => mlir::ArithConstInt(@cg.*.llvm_ctx, i32_ty, 1, 0) else => zero }
+                    { sym_expr String } => cond_val = if { text::Eq(cn.sym_expr, "true") => mlir::ConstInt(MCtx(@cg.*.llvm_ctx), MTy(i32_ty), 1, :false).raw else => zero }
                     else => :none
                 }
-                c_bool = mlir::ArithCmpI(@cg.*.llvm_ctx, 33, cond_val, zero)
-                then_bb = mlir::BlockAppend(@cg.*.current_fn)
-                next_bb = mlir::BlockAppend(@cg.*.current_fn)
-                mlir::LlvmCondBr(@cg.*.llvm_ctx, c_bool, then_bb, next_bb)
-                mlir::SetInsertEnd(@cg.*.llvm_ctx, then_bb)
+                c_bool = mlir::CmpI(MCtx(@cg.*.llvm_ctx), Cast!(:ne)[mlir::CmpPred], MVal(cond_val), MVal(zero)).raw
+                then_bb = mlir::AppendBlock(MOp(@cg.*.current_fn)).raw
+                next_bb = mlir::AppendBlock(MOp(@cg.*.current_fn)).raw
+                mlir::CondBranch(MCtx(@cg.*.llvm_ctx), MVal(c_bool), MBlk(then_bb), MBlk(next_bb))
+                mlir::InsertAtEnd(MCtx(@cg.*.llvm_ctx), MBlk(then_bb))
                 bval = EmitExpr(arm.body).Must(@src Src!())
                 if {
                     IsTerminated().Not() => {
@@ -1276,13 +1412,13 @@ fun EmitIfExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap:
                                 raw_bty = heap::MutVecAsSlice(@cg.*.expr_types)[arm.body].SubstCgType()
                                 bty = ResolveType(@cg.*.sema, raw_bty).Must(@src Src!())
                                 cbval = CastVal(bval, bty, ety).Must(@src Src!())
-                                mlir::LlvmStore(@cg.*.llvm_ctx, cbval, res_alloca)
+                                mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(cbval), MVal(res_alloca))
                             }
                         }
-                        mlir::LlvmBr(@cg.*.llvm_ctx, merge_bb)
+                        mlir::Branch(MCtx(@cg.*.llvm_ctx), MBlk(merge_bb))
                     }
                 }
-                mlir::SetInsertEnd(@cg.*.llvm_ctx, next_bb)
+                mlir::InsertAtEnd(MCtx(@cg.*.llvm_ctx), MBlk(next_bb))
             }
             :else_cond => {
                 bval = EmitExpr(arm.body).Must(@src Src!())
@@ -1293,23 +1429,23 @@ fun EmitIfExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap:
                                 raw_bty = heap::MutVecAsSlice(@cg.*.expr_types)[arm.body].SubstCgType()
                                 bty = ResolveType(@cg.*.sema, raw_bty).Must(@src Src!())
                                 cbval = CastVal(bval, bty, ety).Must(@src Src!())
-                                mlir::LlvmStore(@cg.*.llvm_ctx, cbval, res_alloca)
+                                mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(cbval), MVal(res_alloca))
                             }
                         }
-                        mlir::LlvmBr(@cg.*.llvm_ctx, merge_bb)
+                        mlir::Branch(MCtx(@cg.*.llvm_ctx), MBlk(merge_bb))
                     }
                 }
             }
         }
     }
     if {
-        IsTerminated().Not() => mlir::LlvmBr(@cg.*.llvm_ctx, merge_bb)
+        IsTerminated().Not() => mlir::Branch(MCtx(@cg.*.llvm_ctx), MBlk(merge_bb))
     }
-    mlir::SetInsertEnd(@cg.*.llvm_ctx, merge_bb)
+    mlir::InsertAtEnd(MCtx(@cg.*.llvm_ctx), MBlk(merge_bb))
     if {
         has_val => {
             tty = ToLLVMType(ety).Must(@src Src!())
-            return mlir::LlvmLoad(@cg.*.llvm_ctx, tty, res_alloca)
+            return mlir::Load(MCtx(@cg.*.llvm_ctx), MTy(tty), MVal(res_alloca)).raw
         }
         else => return @cg.*.null_ptr
     }
@@ -1320,27 +1456,27 @@ fun EmitForExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap
     it_val = EmitExpr(fr.cond_or_iter).Must(@src Src!())
     raw_it_ty = heap::MutVecAsSlice(@cg.*.expr_types)[fr.cond_or_iter].SubstCgType()
     it_ty = ResolveType(@cg.*.sema, raw_it_ty).Must(@src Src!())
-    i64_ty = mlir::IntType(@cg.*.llvm_ctx, 64)
+    i64_ty = mlir::MakeIntType(MCtx(@cg.*.llvm_ctx), 64).raw
     idx_alloca = EntryAlloca(i64_ty, "fr.idx\0".ptr)
-    mlir::LlvmStore(@cg.*.llvm_ctx, mlir::ArithConstInt(@cg.*.llvm_ctx, i64_ty, 0, 0), idx_alloca)
-    mut len_val = mlir::ArithConstInt(@cg.*.llvm_ctx, i64_ty, 0, 0)
-    pty_f = mlir::PtrType(@cg.*.llvm_ctx)
-    mut ptr_val = mlir::LlvmNull(@cg.*.llvm_ctx, pty_f)
+    mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(mlir::ConstInt(MCtx(@cg.*.llvm_ctx), MTy(i64_ty), 0, :false).raw), MVal(idx_alloca))
+    mut len_val = mlir::ConstInt(MCtx(@cg.*.llvm_ctx), MTy(i64_ty), 0, :false).raw
+    pty_f = mlir::MakePtrType(MCtx(@cg.*.llvm_ctx)).raw
+    mut ptr_val = mlir::NullVal(MCtx(@cg.*.llvm_ctx), MTy(pty_f)).raw
     mut elem_ty = @cg.*.sema.*.usize_ty
     match heap::MutVecAsSlice(@cg.*.arena.*.types)[it_ty] using im {
         { arr_ty ArrType } => {
-            len_val = mlir::ArithConstInt(@cg.*.llvm_ctx, i64_ty, Cast!(im.arr_ty.size)[u64], 0)
+            len_val = mlir::ConstInt(MCtx(@cg.*.llvm_ctx), MTy(i64_ty), Cast!(im.arr_ty.size)[u64], :false).raw
             elem_ty = ResolveType(@cg.*.sema, im.arr_ty.elem).Must(@src Src!())
             arr_llvm = ToLLVMType(it_ty).Must(@src Src!())
             arr_alloca = EntryAlloca(arr_llvm, "fr.arr\0".ptr)
-            mlir::LlvmStore(@cg.*.llvm_ctx, it_val, arr_alloca)
+            mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(it_val), MVal(arr_alloca))
             ptr_val = arr_alloca
         }
         { struct_ty heap::MutVec[StructFieldType] } => {
             if {
                 Cast!(it_val)[usize] != 0 => {
-                    ptr_val = mlir::LlvmExtractValue(@cg.*.llvm_ctx, it_val, 0)
-                    len_val = mlir::LlvmExtractValue(@cg.*.llvm_ctx, it_val, 1)
+                    ptr_val = mlir::ExtractValue(MCtx(@cg.*.llvm_ctx), MVal(it_val), 0).raw
+                    len_val = mlir::ExtractValue(MCtx(@cg.*.llvm_ctx), MVal(it_val), 1).raw
                 }
             }
             for heap::MutVecAsSlice(im.struct_ty) using sf {
@@ -1357,30 +1493,30 @@ fun EmitForExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap
         }
         else => :none
     }
-    cond_bb = mlir::BlockAppend(@cg.*.current_fn)
-    body_bb = mlir::BlockAppend(@cg.*.current_fn)
-    step_bb = mlir::BlockAppend(@cg.*.current_fn)
-    end_bb = mlir::BlockAppend(@cg.*.current_fn)
+    cond_bb = mlir::AppendBlock(MOp(@cg.*.current_fn)).raw
+    body_bb = mlir::AppendBlock(MOp(@cg.*.current_fn)).raw
+    step_bb = mlir::AppendBlock(MOp(@cg.*.current_fn)).raw
+    end_bb = mlir::AppendBlock(MOp(@cg.*.current_fn)).raw
     prev_brk = @cg.*.loop_break_bb
     prev_cont = @cg.*.loop_cont_bb
     @cg.*.loop_break_bb = end_bb
     @cg.*.loop_cont_bb = step_bb
-    mlir::LlvmBr(@cg.*.llvm_ctx, cond_bb)
-    mlir::SetInsertEnd(@cg.*.llvm_ctx, cond_bb)
-    cur_idx = mlir::LlvmLoad(@cg.*.llvm_ctx, i64_ty, idx_alloca)
-    c_bool = mlir::ArithCmpI(@cg.*.llvm_ctx, 36, cur_idx, len_val)
-    mlir::LlvmCondBr(@cg.*.llvm_ctx, c_bool, body_bb, end_bb)
-    mlir::SetInsertEnd(@cg.*.llvm_ctx, body_bb)
+    mlir::Branch(MCtx(@cg.*.llvm_ctx), MBlk(cond_bb))
+    mlir::InsertAtEnd(MCtx(@cg.*.llvm_ctx), MBlk(cond_bb))
+    cur_idx = mlir::Load(MCtx(@cg.*.llvm_ctx), MTy(i64_ty), MVal(idx_alloca)).raw
+    c_bool = mlir::CmpI(MCtx(@cg.*.llvm_ctx), Cast!(:ult)[mlir::CmpPred], MVal(cur_idx), MVal(len_val)).raw
+    mlir::CondBranch(MCtx(@cg.*.llvm_ctx), MVal(c_bool), MBlk(body_bb), MBlk(end_bb))
+    mlir::InsertAtEnd(MCtx(@cg.*.llvm_ctx), MBlk(body_bb))
     heap::VecPush(@cg.*.scope_marks.&mut, @cg.*.vars.len).Must(@src Src!())
     if {
         fr.has_binder => {
             el_llvm = ToLLVMType(elem_ty).Must(@src Src!())
             mut idxs = heap::EmptyMutVec()[opaque.&mut]
             heap::VecPush(idxs.&mut, cur_idx).Must(@src Src!())
-            ep = mlir::LlvmGEP(@cg.*.llvm_ctx, el_llvm, ptr_val, heap::VecAsMutSlice(idxs).ptr, 1)
-            ev = mlir::LlvmLoad(@cg.*.llvm_ctx, el_llvm, ep)
+            ep = mlir::GEP(MCtx(@cg.*.llvm_ctx), MTy(el_llvm), MVal(ptr_val), MValSlice(heap::VecAsMutSlice(idxs).ptr, 1)).raw
+            ev = mlir::Load(MCtx(@cg.*.llvm_ctx), MTy(el_llvm), MVal(ep)).raw
             ba = EntryAlloca(el_llvm, "fr.el\0".ptr)
-            mlir::LlvmStore(@cg.*.llvm_ctx, ev, ba)
+            mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(ev), MVal(ba))
             heap::VecPush(@cg.*.vars.&mut,.{ name fr.binder, alloca ba, ty elem_ty }).Must(@src Src!())
         }
     }
@@ -1389,15 +1525,15 @@ fun EmitForExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap
     @cg.*.scope_marks.len -= 1
     @cg.*.vars.len = mark
     if {
-        IsTerminated().Not() => mlir::LlvmBr(@cg.*.llvm_ctx, step_bb)
+        IsTerminated().Not() => mlir::Branch(MCtx(@cg.*.llvm_ctx), MBlk(step_bb))
     }
-    mlir::SetInsertEnd(@cg.*.llvm_ctx, step_bb)
-    cur_idx = mlir::LlvmLoad(@cg.*.llvm_ctx, i64_ty, idx_alloca)
-    one_idx = mlir::ArithConstInt(@cg.*.llvm_ctx, i64_ty, 1, 0)
-    nxt_idx = mlir::ArithAddI(@cg.*.llvm_ctx, cur_idx, one_idx)
-    mlir::LlvmStore(@cg.*.llvm_ctx, nxt_idx, idx_alloca)
-    mlir::LlvmBr(@cg.*.llvm_ctx, cond_bb)
-    mlir::SetInsertEnd(@cg.*.llvm_ctx, end_bb)
+    mlir::InsertAtEnd(MCtx(@cg.*.llvm_ctx), MBlk(step_bb))
+    cur_idx = mlir::Load(MCtx(@cg.*.llvm_ctx), MTy(i64_ty), MVal(idx_alloca)).raw
+    one_idx = mlir::ConstInt(MCtx(@cg.*.llvm_ctx), MTy(i64_ty), 1, :false).raw
+    nxt_idx = mlir::AddI(MCtx(@cg.*.llvm_ctx), MVal(cur_idx), MVal(one_idx)).raw
+    mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(nxt_idx), MVal(idx_alloca))
+    mlir::Branch(MCtx(@cg.*.llvm_ctx), MBlk(cond_bb))
+    mlir::InsertAtEnd(MCtx(@cg.*.llvm_ctx), MBlk(end_bb))
     @cg.*.loop_break_bb = prev_brk
     @cg.*.loop_cont_bb = prev_cont
     return @cg.*.null_ptr
@@ -1408,7 +1544,7 @@ fun EmitMatchExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap he
     tval = EmitExpr(mc.target).Must(@src Src!())
     raw_tty = heap::MutVecAsSlice(@cg.*.expr_types)[mc.target].SubstCgType()
     tty = ResolveType(@cg.*.sema, raw_tty).Must(@src Src!())
-    merge_bb = mlir::BlockAppend(@cg.*.current_fn)
+    merge_bb = mlir::AppendBlock(MOp(@cg.*.current_fn)).raw
     has_val = IsVoidLike(ety).Not()
     mut res_alloca = @cg.*.null_ptr
     if {
@@ -1420,18 +1556,18 @@ fun EmitMatchExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap he
     t_llvm = ToLLVMType(tty).Must(@src Src!())
     t_alloca = EntryAlloca(t_llvm, "m.tgt\0".ptr)
     if {
-        Cast!(tval)[usize] != 0 => mlir::LlvmStore(@cg.*.llvm_ctx, tval, t_alloca)
+        Cast!(tval)[usize] != 0 => mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(tval), MVal(t_alloca))
     }
     mut is_tagged_union = Cast!(:false)[Bool]
-    i32_ty_m = mlir::IntType(@cg.*.llvm_ctx, 32)
-    mut tag_val = mlir::ArithConstInt(@cg.*.llvm_ctx, i32_ty_m, 0, 0)
+    i32_ty_m = mlir::MakeIntType(MCtx(@cg.*.llvm_ctx), 32).raw
+    mut tag_val = mlir::ConstInt(MCtx(@cg.*.llvm_ctx), MTy(i32_ty_m), 0, :false).raw
     match heap::MutVecAsSlice(@cg.*.arena.*.types)[tty] using tm {
         { union_ty heap::MutVec[TypeId] } => {
             if {
                 heap::MutVecAsSlice(tm.union_ty).IsUnitUnion().Not() => {
                     is_tagged_union = :true
                     if {
-                        Cast!(tval)[usize] != 0 => tag_val = mlir::LlvmExtractValue(@cg.*.llvm_ctx, tval, 0)
+                        Cast!(tval)[usize] != 0 => tag_val = mlir::ExtractValue(MCtx(@cg.*.llvm_ctx), MVal(tval), 0).raw
                     }
                 }
                 else => {
@@ -1626,7 +1762,7 @@ fun EmitMatchExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap he
                     mc.binding.len > 0 => {
                         if {
                             And(is_tagged_union, arm_bind_ty != tty).And(IsVoidLike(arm_bind_ty).Not()) => {
-                                pay_ptr = mlir::LlvmStructGEP(@cg.*.llvm_ctx, t_llvm, t_alloca, 1)
+                                pay_ptr = mlir::StructGEP(MCtx(@cg.*.llvm_ctx), MTy(t_llvm), MVal(t_alloca), 1).raw
                                 heap::VecPush(@cg.*.vars.&mut,.{ name mc.binding, alloca pay_ptr, ty arm_bind_ty }).Must(@src Src!())
                             }
                             else => heap::VecPush(@cg.*.vars.&mut,.{ name mc.binding, alloca t_alloca, ty arm_bind_ty }).Must(@src Src!())
@@ -1644,16 +1780,16 @@ fun EmitMatchExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap he
                                 raw_bty = heap::MutVecAsSlice(@cg.*.expr_types)[arm.body].SubstCgType()
                                 bty = ResolveType(@cg.*.sema, raw_bty).Must(@src Src!())
                                 cbval = CastVal(bval, bty, ety).Must(@src Src!())
-                                mlir::LlvmStore(@cg.*.llvm_ctx, cbval, res_alloca)
+                                mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(cbval), MVal(res_alloca))
                             }
                         }
-                        mlir::LlvmBr(@cg.*.llvm_ctx, merge_bb)
+                        mlir::Branch(MCtx(@cg.*.llvm_ctx), MBlk(merge_bb))
                     }
                 }
             }
             else => {
-                then_bb = mlir::BlockAppend(@cg.*.current_fn)
-                next_bb = mlir::BlockAppend(@cg.*.current_fn)
+                then_bb = mlir::AppendBlock(MOp(@cg.*.current_fn)).raw
+                next_bb = mlir::AppendBlock(MOp(@cg.*.current_fn)).raw
                 if {
                     Not(is_tagged_union) => {
                         match heap::MutVecAsSlice(@cg.*.arena.*.types)[tty] using btm {
@@ -1685,22 +1821,22 @@ fun EmitMatchExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap he
                         }
                     }
                 }
-                i32_ty = mlir::IntType(@cg.*.llvm_ctx, 32)
-                w_val = mlir::ArithConstInt(@cg.*.llvm_ctx, i32_ty, want_tag, 0)
+                i32_ty = mlir::MakeIntType(MCtx(@cg.*.llvm_ctx), 32).raw
+                w_val = mlir::ConstInt(MCtx(@cg.*.llvm_ctx), MTy(i32_ty), want_tag, :false).raw
                 mut cmp_tag = tag_val
-                ct_ty = mlir::TypeOf(cmp_tag)
+                ct_ty = mlir::ValueType(MVal(cmp_tag)).raw
                 if {
-                    Cast!(ct_ty)[usize] != Cast!(i32_ty)[usize] => cmp_tag = mlir::LlvmExtractValue(@cg.*.llvm_ctx, cmp_tag, 0)
+                    Cast!(ct_ty)[usize] != Cast!(i32_ty)[usize] => cmp_tag = mlir::ExtractValue(MCtx(@cg.*.llvm_ctx), MVal(cmp_tag), 0).raw
                 }
-                c_eq = mlir::ArithCmpI(@cg.*.llvm_ctx, 32, cmp_tag, w_val)
-                mlir::LlvmCondBr(@cg.*.llvm_ctx, c_eq, then_bb, next_bb)
-                mlir::SetInsertEnd(@cg.*.llvm_ctx, then_bb)
+                c_eq = mlir::CmpI(MCtx(@cg.*.llvm_ctx), Cast!(:eq)[mlir::CmpPred], MVal(cmp_tag), MVal(w_val)).raw
+                mlir::CondBranch(MCtx(@cg.*.llvm_ctx), MVal(c_eq), MBlk(then_bb), MBlk(next_bb))
+                mlir::InsertAtEnd(MCtx(@cg.*.llvm_ctx), MBlk(then_bb))
                 heap::VecPush(@cg.*.scope_marks.&mut, @cg.*.vars.len).Must(@src Src!())
                 if {
                     mc.binding.len > 0 => {
                         if {
                             And(is_tagged_union, IsVoidLike(arm_bind_ty).Not()) => {
-                                pay_ptr = mlir::LlvmStructGEP(@cg.*.llvm_ctx, t_llvm, t_alloca, 1)
+                                pay_ptr = mlir::StructGEP(MCtx(@cg.*.llvm_ctx), MTy(t_llvm), MVal(t_alloca), 1).raw
                                 heap::VecPush(@cg.*.vars.&mut,.{ name mc.binding, alloca pay_ptr, ty arm_bind_ty }).Must(@src Src!())
                             }
                             else => heap::VecPush(@cg.*.vars.&mut,.{ name mc.binding, alloca t_alloca, ty arm_bind_ty }).Must(@src Src!())
@@ -1718,24 +1854,24 @@ fun EmitMatchExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap he
                                 raw_bty = heap::MutVecAsSlice(@cg.*.expr_types)[arm.body].SubstCgType()
                                 bty = ResolveType(@cg.*.sema, raw_bty).Must(@src Src!())
                                 cbval = CastVal(bval, bty, ety).Must(@src Src!())
-                                mlir::LlvmStore(@cg.*.llvm_ctx, cbval, res_alloca)
+                                mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(cbval), MVal(res_alloca))
                             }
                         }
-                        mlir::LlvmBr(@cg.*.llvm_ctx, merge_bb)
+                        mlir::Branch(MCtx(@cg.*.llvm_ctx), MBlk(merge_bb))
                     }
                 }
-                mlir::SetInsertEnd(@cg.*.llvm_ctx, next_bb)
+                mlir::InsertAtEnd(MCtx(@cg.*.llvm_ctx), MBlk(next_bb))
             }
         }
     }
     if {
-        IsTerminated().Not() => mlir::LlvmBr(@cg.*.llvm_ctx, merge_bb)
+        IsTerminated().Not() => mlir::Branch(MCtx(@cg.*.llvm_ctx), MBlk(merge_bb))
     }
-    mlir::SetInsertEnd(@cg.*.llvm_ctx, merge_bb)
+    mlir::InsertAtEnd(MCtx(@cg.*.llvm_ctx), MBlk(merge_bb))
     if {
         has_val => {
             r_llvm = ToLLVMType(ety).Must(@src Src!())
-            return mlir::LlvmLoad(@cg.*.llvm_ctx, r_llvm, res_alloca)
+            return mlir::Load(MCtx(@cg.*.llvm_ctx), MTy(r_llvm), MVal(res_alloca)).raw
         }
         else => return @cg.*.null_ptr
     }
@@ -1753,20 +1889,20 @@ fun EmitExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::H
     match node using m {
         { int_expr s64 } => {
             lty = ToLLVMType(ety).Must(@src Src!())
-            return mlir::ArithConstInt(@cg.*.llvm_ctx, lty, Cast!(m.int_expr)[u64], 1)
+            return mlir::ConstInt(MCtx(@cg.*.llvm_ctx), MTy(lty), Cast!(m.int_expr)[u64], :true).raw
         }
         { str_expr String } => return MakeStringVal(m.str_expr)
         { sym_expr String } => {
             match heap::MutVecAsSlice(@cg.*.arena.*.types)[ety] {
                 { sym_ty String } => {
-                    empty_ty = mlir::StructType(@cg.*.llvm_ctx, Cast!(0)[opaque.&mut.&mut], 0, 0)
-                    return mlir::LlvmNull(@cg.*.llvm_ctx, empty_ty)
+                    empty_ty = mlir::MakeStructType(MCtx(@cg.*.llvm_ctx), MTySlice(Cast!(0)[opaque.&mut.&mut], 0), :false).raw
+                    return mlir::NullVal(MCtx(@cg.*.llvm_ctx), MTy(empty_ty)).raw
                 }
                 else => {
-                    i32_ty = mlir::IntType(@cg.*.llvm_ctx, 32)
+                    i32_ty = mlir::MakeIntType(MCtx(@cg.*.llvm_ctx), 32).raw
                     if {
-                        text::Eq(m.sym_expr, "true") => return mlir::ArithConstInt(@cg.*.llvm_ctx, i32_ty, 1, 0)
-                        else => return mlir::ArithConstInt(@cg.*.llvm_ctx, i32_ty, 0, 0)
+                        text::Eq(m.sym_expr, "true") => return mlir::ConstInt(MCtx(@cg.*.llvm_ctx), MTy(i32_ty), 1, :false).raw
+                        else => return mlir::ConstInt(MCtx(@cg.*.llvm_ctx), MTy(i32_ty), 0, :false).raw
                     }
                 }
             }
@@ -1776,14 +1912,14 @@ fun EmitExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::H
             match vopt using v {
                 CodegenVar => {
                     lty = ToLLVMType(v.ty).Must(@src Src!())
-                    return mlir::LlvmLoad(@cg.*.llvm_ctx, lty, v.alloca)
+                    return mlir::Load(MCtx(@cg.*.llvm_ctx), MTy(lty), MVal(v.alloca)).raw
                 }
                 :none => {
                     match LookupScoped(@cg.*.const_map, @cg.*.sema.*.current_mod, heap::MutVecAsSlice(@cg.*.sema.*.current_uses), m.ident_expr) using g {
                         opaque.&mut => {
                             lty = ToLLVMType(ety).Must(@src Src!())
-                            gptr = mlir::LlvmAddressOf(@cg.*.llvm_ctx, g)
-                            return mlir::LlvmLoad(@cg.*.llvm_ctx, lty, gptr)
+                            gptr = mlir::AddressOf(MCtx(@cg.*.llvm_ctx), MOp(g)).raw
+                            return mlir::Load(MCtx(@cg.*.llvm_ctx), MTy(lty), MVal(gptr)).raw
                         }
                         :none => {
                             match LookupScoped(@cg.*.fn_map, @cg.*.sema.*.current_mod, heap::MutVecAsSlice(@cg.*.sema.*.current_uses), m.ident_expr) using fp {
@@ -1805,11 +1941,11 @@ fun EmitExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::H
                                         }
                                         :none => :none
                                     }
-                                    return mlir::LlvmAddressOf(@cg.*.llvm_ctx, fp)
+                                    return mlir::AddressOf(MCtx(@cg.*.llvm_ctx), MOp(fp)).raw
                                 }
                                 :none => {
                                     tty = ToLLVMType(ety).Must(@src Src!())
-                                    return mlir::LlvmNull(@cg.*.llvm_ctx, tty)
+                                    return mlir::NullVal(MCtx(@cg.*.llvm_ctx), MTy(tty)).raw
                                 }
                             }
                         }
@@ -1828,7 +1964,7 @@ fun EmitExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::H
                 IsTerminated() => return @cg.*.null_ptr
             }
             if {
-                IsVoidLike(@cg.*.current_ret_ty) => mlir::ReturnAny(@cg.*.llvm_ctx, Cast!(0)[opaque.&mut])
+                IsVoidLike(@cg.*.current_ret_ty) => mlir::ReturnAnyVal(MCtx(@cg.*.llvm_ctx), MValOpt(Cast!(0)[opaque.&mut]))
                 else => {
                     raw_rty = heap::MutVecAsSlice(@cg.*.expr_types)[m.return_expr].SubstCgType()
                     rty = ResolveType(@cg.*.sema, raw_rty).Must(@src Src!())
@@ -1836,9 +1972,9 @@ fun EmitExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::H
                     if {
                         Cast!(casted)[usize] == 0 => {
                             r_llvm = ToLLVMType(@cg.*.current_ret_ty).Must(@src Src!())
-                            mlir::ReturnAny(@cg.*.llvm_ctx, mlir::LlvmNull(@cg.*.llvm_ctx, r_llvm))
+                            mlir::ReturnAnyVal(MCtx(@cg.*.llvm_ctx), MValOpt(mlir::NullVal(MCtx(@cg.*.llvm_ctx), MTy(r_llvm)).raw))
                         }
-                        else => mlir::ReturnAny(@cg.*.llvm_ctx, casted)
+                        else => mlir::ReturnAnyVal(MCtx(@cg.*.llvm_ctx), MValOpt(casted))
                     }
                 }
             }
@@ -1850,13 +1986,13 @@ fun EmitExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::H
         }
         :break_expr => {
             if {
-                IsTerminated().Not().And(Cast!(@cg.*.loop_break_bb)[usize] != 0) => mlir::LlvmBr(@cg.*.llvm_ctx, @cg.*.loop_break_bb)
+                IsTerminated().Not().And(Cast!(@cg.*.loop_break_bb)[usize] != 0) => mlir::Branch(MCtx(@cg.*.llvm_ctx), MBlk(@cg.*.loop_break_bb))
             }
             return @cg.*.null_ptr
         }
         :continue_expr => {
             if {
-                IsTerminated().Not().And(Cast!(@cg.*.loop_cont_bb)[usize] != 0) => mlir::LlvmBr(@cg.*.llvm_ctx, @cg.*.loop_cont_bb)
+                IsTerminated().Not().And(Cast!(@cg.*.loop_cont_bb)[usize] != 0) => mlir::Branch(MCtx(@cg.*.llvm_ctx), MBlk(@cg.*.loop_cont_bb))
             }
             return @cg.*.null_ptr
         }
@@ -1891,7 +2027,7 @@ fun EmitExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::H
                 vr.has_val => {
                     val_llvm = EmitExpr(vr.val).Must(@src Src!())
                     if {
-                        Cast!(val_llvm)[usize] != 0 => mlir::LlvmStore(@cg.*.llvm_ctx, val_llvm, alloca)
+                        Cast!(val_llvm)[usize] != 0 => mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(val_llvm), MVal(alloca))
                     }
                 }
             }
@@ -1912,7 +2048,7 @@ fun EmitExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::H
                             if {
                                 Cast!(val_llvm)[usize] != 0 => {
                                     cv_val = CastVal(val_llvm, vty, v.ty).Must(@src Src!())
-                                    mlir::LlvmStore(@cg.*.llvm_ctx, cv_val, v.alloca)
+                                    mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(cv_val), MVal(v.alloca))
                                 }
                             }
                         }
@@ -1922,7 +2058,7 @@ fun EmitExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::H
                             defer text::MutFree(cname.&mut)
                             alloca = EntryAlloca(lty, text::MutAsString(cname).ptr)
                             if {
-                                Cast!(val_llvm)[usize] != 0 => mlir::LlvmStore(@cg.*.llvm_ctx, val_llvm, alloca)
+                                Cast!(val_llvm)[usize] != 0 => mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(val_llvm), MVal(alloca))
                             }
                             heap::VecPush(@cg.*.vars.&mut,.{ name iname, alloca alloca, ty vty }).Must(@src Src!())
                         }
@@ -1935,7 +2071,7 @@ fun EmitExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::H
                             raw_tty = heap::MutVecAsSlice(@cg.*.expr_types)[asg.target].SubstCgType()
                             tty = ResolveType(@cg.*.sema, raw_tty).Must(@src Src!())
                             cv_val = CastVal(val_llvm, vty, tty).Must(@src Src!())
-                            mlir::LlvmStore(@cg.*.llvm_ctx, cv_val, lptr)
+                            mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(cv_val), MVal(lptr))
                         }
                     }
                 }
@@ -1946,23 +2082,23 @@ fun EmitExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::H
         { deref_expr ExprId } => {
             ptr_val = EmitExpr(m.deref_expr).Must(@src Src!())
             lty = ToLLVMType(ety).Must(@src Src!())
-            return mlir::LlvmLoad(@cg.*.llvm_ctx, lty, ptr_val)
+            return mlir::Load(MCtx(@cg.*.llvm_ctx), MTy(lty), MVal(ptr_val)).raw
         }
         { member_expr MemberExpr } => {
             lptr = EmitLValue(eid).Must(@src Src!())
             lty = ToLLVMType(ety).Must(@src Src!())
             if {
-                Cast!(lptr)[usize] == 0 => return mlir::LlvmNull(@cg.*.llvm_ctx, lty)
+                Cast!(lptr)[usize] == 0 => return mlir::NullVal(MCtx(@cg.*.llvm_ctx), MTy(lty)).raw
             }
-            return mlir::LlvmLoad(@cg.*.llvm_ctx, lty, lptr)
+            return mlir::Load(MCtx(@cg.*.llvm_ctx), MTy(lty), MVal(lptr)).raw
         }
         { index_expr IndexExpr } => {
             lptr = EmitLValue(eid).Must(@src Src!())
             lty = ToLLVMType(ety).Must(@src Src!())
             if {
-                Cast!(lptr)[usize] == 0 => return mlir::LlvmNull(@cg.*.llvm_ctx, lty)
+                Cast!(lptr)[usize] == 0 => return mlir::NullVal(MCtx(@cg.*.llvm_ctx), MTy(lty)).raw
             }
-            return mlir::LlvmLoad(@cg.*.llvm_ctx, lty, lptr)
+            return mlir::Load(MCtx(@cg.*.llvm_ctx), MTy(lty), MVal(lptr)).raw
         }
         { struct_expr heap::MutVec[StructFieldInit] } => return heap::MutVecAsSlice(m.struct_expr).EmitStructExpr(ety)
         { tuple_expr heap::MutVec[ExprId] } => {
@@ -1999,12 +2135,12 @@ fun EmitExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::H
                 fv = CastVal(fv_raw, fty, dst_fty).Must(@src Src!())
                 if {
                     Cast!(fv)[usize] != 0 => {
-                        fp = mlir::LlvmStructGEP(@cg.*.llvm_ctx, t_llvm, alloca, Cast!(i)[u32])
-                        mlir::LlvmStore(@cg.*.llvm_ctx, fv, fp)
+                        fp = mlir::StructGEP(MCtx(@cg.*.llvm_ctx), MTy(t_llvm), MVal(alloca), Cast!(i)[u32]).raw
+                        mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(fv), MVal(fp))
                     }
                 }
             }
-            tval = mlir::LlvmLoad(@cg.*.llvm_ctx, t_llvm, alloca)
+            tval = mlir::Load(MCtx(@cg.*.llvm_ctx), MTy(t_llvm), MVal(alloca)).raw
             if {
                 tp_ty != ety => return WrapInUnion(tval, tp_ty, ety)
                 else => return tval
@@ -2026,24 +2162,24 @@ fun EmitExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::H
                     Cast!(fv)[usize] != 0 => {
                         if {
                             is_hetero => {
-                                ep = mlir::LlvmStructGEP(@cg.*.llvm_ctx, lty, alloca, Cast!(i)[u32])
-                                mlir::LlvmStore(@cg.*.llvm_ctx, fv, ep)
+                                ep = mlir::StructGEP(MCtx(@cg.*.llvm_ctx), MTy(lty), MVal(alloca), Cast!(i)[u32]).raw
+                                mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(fv), MVal(ep))
                             }
                             else => {
                                 mut idxs = heap::EmptyMutVec()[opaque.&mut]
-                                i64_ty = mlir::IntType(@cg.*.llvm_ctx, 64)
-                                z0 = mlir::ArithConstInt(@cg.*.llvm_ctx, i64_ty, 0, 0)
-                                ci = mlir::ArithConstInt(@cg.*.llvm_ctx, i64_ty, Cast!(i)[u64], 0)
+                                i64_ty = mlir::MakeIntType(MCtx(@cg.*.llvm_ctx), 64).raw
+                                z0 = mlir::ConstInt(MCtx(@cg.*.llvm_ctx), MTy(i64_ty), 0, :false).raw
+                                ci = mlir::ConstInt(MCtx(@cg.*.llvm_ctx), MTy(i64_ty), Cast!(i)[u64], :false).raw
                                 heap::VecPush(idxs.&mut, z0).Must(@src Src!())
                                 heap::VecPush(idxs.&mut, ci).Must(@src Src!())
-                                ep = mlir::LlvmGEP(@cg.*.llvm_ctx, lty, alloca, heap::VecAsMutSlice(idxs).ptr, 2)
-                                mlir::LlvmStore(@cg.*.llvm_ctx, fv, ep)
+                                ep = mlir::GEP(MCtx(@cg.*.llvm_ctx), MTy(lty), MVal(alloca), MValSlice(heap::VecAsMutSlice(idxs).ptr, 2)).raw
+                                mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(fv), MVal(ep))
                             }
                         }
                     }
                 }
             }
-            return mlir::LlvmLoad(@cg.*.llvm_ctx, lty, alloca)
+            return mlir::Load(MCtx(@cg.*.llvm_ctx), MTy(lty), MVal(alloca)).raw
         }
         { cast_call_expr CastCallExpr } => {
             cc = m.cast_call_expr
@@ -2053,32 +2189,32 @@ fun EmitExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::H
         }
         { layout_of_expr TypeId } => {
             t_llvm = ToLLVMType(m.layout_of_expr).Must(@src Src!())
-            sz = mlir::ABISizeOfType(@cg.*.llvm_ctx, t_llvm)
-            al_u32 = mlir::ABIAlignmentOfType(@cg.*.llvm_ctx, t_llvm)
+            sz = mlir::TypeABISize(MCtx(@cg.*.llvm_ctx), MTy(t_llvm))
+            al_u32 = mlir::TypeABIAlign(MCtx(@cg.*.llvm_ctx), MTy(t_llvm))
             al = Cast!(al_u32)[u64]
             lty = ToLLVMType(ety).Must(@src Src!())
             alloca = EntryAlloca(lty, empty_name)
-            i64_ty = mlir::IntType(@cg.*.llvm_ctx, 64)
-            fp0 = mlir::LlvmStructGEP(@cg.*.llvm_ctx, lty, alloca, 0)
-            mlir::LlvmStore(@cg.*.llvm_ctx, mlir::ArithConstInt(@cg.*.llvm_ctx, i64_ty, sz, 0), fp0)
-            fp1 = mlir::LlvmStructGEP(@cg.*.llvm_ctx, lty, alloca, 1)
-            mlir::LlvmStore(@cg.*.llvm_ctx, mlir::ArithConstInt(@cg.*.llvm_ctx, i64_ty, al, 0), fp1)
-            return mlir::LlvmLoad(@cg.*.llvm_ctx, lty, alloca)
+            i64_ty = mlir::MakeIntType(MCtx(@cg.*.llvm_ctx), 64).raw
+            fp0 = mlir::StructGEP(MCtx(@cg.*.llvm_ctx), MTy(lty), MVal(alloca), 0).raw
+            mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(mlir::ConstInt(MCtx(@cg.*.llvm_ctx), MTy(i64_ty), sz, :false).raw), MVal(fp0))
+            fp1 = mlir::StructGEP(MCtx(@cg.*.llvm_ctx), MTy(lty), MVal(alloca), 1).raw
+            mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(mlir::ConstInt(MCtx(@cg.*.llvm_ctx), MTy(i64_ty), al, :false).raw), MVal(fp1))
+            return mlir::Load(MCtx(@cg.*.llvm_ctx), MTy(lty), MVal(alloca)).raw
         }
         { layout_of_val_expr ExprId } => {
             raw_vty = heap::MutVecAsSlice(@cg.*.expr_types)[m.layout_of_val_expr].SubstCgType()
             t_llvm = ToLLVMType(raw_vty).Must(@src Src!())
-            sz = mlir::ABISizeOfType(@cg.*.llvm_ctx, t_llvm)
-            al_u32 = mlir::ABIAlignmentOfType(@cg.*.llvm_ctx, t_llvm)
+            sz = mlir::TypeABISize(MCtx(@cg.*.llvm_ctx), MTy(t_llvm))
+            al_u32 = mlir::TypeABIAlign(MCtx(@cg.*.llvm_ctx), MTy(t_llvm))
             al = Cast!(al_u32)[u64]
             lty = ToLLVMType(ety).Must(@src Src!())
             alloca = EntryAlloca(lty, empty_name)
-            i64_ty = mlir::IntType(@cg.*.llvm_ctx, 64)
-            fp0 = mlir::LlvmStructGEP(@cg.*.llvm_ctx, lty, alloca, 0)
-            mlir::LlvmStore(@cg.*.llvm_ctx, mlir::ArithConstInt(@cg.*.llvm_ctx, i64_ty, sz, 0), fp0)
-            fp1 = mlir::LlvmStructGEP(@cg.*.llvm_ctx, lty, alloca, 1)
-            mlir::LlvmStore(@cg.*.llvm_ctx, mlir::ArithConstInt(@cg.*.llvm_ctx, i64_ty, al, 0), fp1)
-            return mlir::LlvmLoad(@cg.*.llvm_ctx, lty, alloca)
+            i64_ty = mlir::MakeIntType(MCtx(@cg.*.llvm_ctx), 64).raw
+            fp0 = mlir::StructGEP(MCtx(@cg.*.llvm_ctx), MTy(lty), MVal(alloca), 0).raw
+            mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(mlir::ConstInt(MCtx(@cg.*.llvm_ctx), MTy(i64_ty), sz, :false).raw), MVal(fp0))
+            fp1 = mlir::StructGEP(MCtx(@cg.*.llvm_ctx), MTy(lty), MVal(alloca), 1).raw
+            mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(mlir::ConstInt(MCtx(@cg.*.llvm_ctx), MTy(i64_ty), al, :false).raw), MVal(fp1))
+            return mlir::Load(MCtx(@cg.*.llvm_ctx), MTy(lty), MVal(alloca)).raw
         }
         { type_info_expr TypeId } => return EmitTypeInfo(m.type_info_expr, ety)
         { type_info_val_expr ExprId } => {
@@ -2088,14 +2224,14 @@ fun EmitExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::H
         { src_expr SrcExpr } => {
             lty = ToLLVMType(ety).Must(@src Src!())
             alloca = EntryAlloca(lty, empty_name)
-            i64_ty = mlir::IntType(@cg.*.llvm_ctx, 64)
-            line_val = mlir::ArithConstInt(@cg.*.llvm_ctx, i64_ty, m.src_expr.line, 0)
-            fp0 = mlir::LlvmStructGEP(@cg.*.llvm_ctx, lty, alloca, 0)
-            mlir::LlvmStore(@cg.*.llvm_ctx, line_val, fp0)
+            i64_ty = mlir::MakeIntType(MCtx(@cg.*.llvm_ctx), 64).raw
+            line_val = mlir::ConstInt(MCtx(@cg.*.llvm_ctx), MTy(i64_ty), m.src_expr.line, :false).raw
+            fp0 = mlir::StructGEP(MCtx(@cg.*.llvm_ctx), MTy(lty), MVal(alloca), 0).raw
+            mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(line_val), MVal(fp0))
             sv = MakeStringVal(m.src_expr.file).Must(@src Src!())
-            fp1 = mlir::LlvmStructGEP(@cg.*.llvm_ctx, lty, alloca, 1)
-            mlir::LlvmStore(@cg.*.llvm_ctx, sv, fp1)
-            return mlir::LlvmLoad(@cg.*.llvm_ctx, lty, alloca)
+            fp1 = mlir::StructGEP(MCtx(@cg.*.llvm_ctx), MTy(lty), MVal(alloca), 1).raw
+            mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(sv), MVal(fp1))
+            return mlir::Load(MCtx(@cg.*.llvm_ctx), MTy(lty), MVal(alloca)).raw
         }
         { bin_expr BinExpr } => {
             bn = m.bin_expr
@@ -2104,7 +2240,7 @@ fun EmitExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::H
             if {
                 (Cast!(raw_lhs)[usize] == 0).Or(Cast!(raw_rhs)[usize] == 0) => {
                     tty = ToLLVMType(ety).Must(@src Src!())
-                    return mlir::LlvmNull(@cg.*.llvm_ctx, tty)
+                    return mlir::NullVal(MCtx(@cg.*.llvm_ctx), MTy(tty)).raw
                 }
             }
             l_ty = heap::MutVecAsSlice(@cg.*.expr_types)[bn.left]
@@ -2112,21 +2248,21 @@ fun EmitExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::H
             lhs = CastVal(raw_lhs, l_ty, ety).Must(@src Src!())
             rhs = CastVal(raw_rhs, r_ty, ety).Must(@src Src!())
             match bn.op {
-                :add => return mlir::ArithAddI(@cg.*.llvm_ctx, lhs, rhs)
-                :sub => return mlir::ArithSubI(@cg.*.llvm_ctx, lhs, rhs)
-                :mul => return mlir::ArithMulI(@cg.*.llvm_ctx, lhs, rhs)
+                :add => return mlir::AddI(MCtx(@cg.*.llvm_ctx), MVal(lhs), MVal(rhs)).raw
+                :sub => return mlir::SubI(MCtx(@cg.*.llvm_ctx), MVal(lhs), MVal(rhs)).raw
+                :mul => return mlir::MulI(MCtx(@cg.*.llvm_ctx), MVal(lhs), MVal(rhs)).raw
                 :div => {
                     is_signed = heap::MutVecAsSlice(@cg.*.arena.*.types)[ety].IsSignedInt()
                     if {
-                        is_signed => return mlir::ArithDivSI(@cg.*.llvm_ctx, lhs, rhs)
-                        else => return mlir::ArithDivUI(@cg.*.llvm_ctx, lhs, rhs)
+                        is_signed => return mlir::DivSI(MCtx(@cg.*.llvm_ctx), MVal(lhs), MVal(rhs)).raw
+                        else => return mlir::DivUI(MCtx(@cg.*.llvm_ctx), MVal(lhs), MVal(rhs)).raw
                     }
                 }
                 :mod => {
                     is_signed = heap::MutVecAsSlice(@cg.*.arena.*.types)[ety].IsSignedInt()
                     if {
-                        is_signed => return mlir::ArithRemSI(@cg.*.llvm_ctx, lhs, rhs)
-                        else => return mlir::ArithRemUI(@cg.*.llvm_ctx, lhs, rhs)
+                        is_signed => return mlir::RemSI(MCtx(@cg.*.llvm_ctx), MVal(lhs), MVal(rhs)).raw
+                        else => return mlir::RemUI(MCtx(@cg.*.llvm_ctx), MVal(lhs), MVal(rhs)).raw
                     }
                 }
             }
@@ -2137,8 +2273,8 @@ fun EmitExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::H
             raw_rhs = EmitExpr(cm.right).Must(@src Src!())
             if {
                 (Cast!(lhs)[usize] == 0).Or(Cast!(raw_rhs)[usize] == 0) => {
-                    i32_ty = mlir::IntType(@cg.*.llvm_ctx, 32)
-                    return mlir::ArithConstInt(@cg.*.llvm_ctx, i32_ty, 0, 0)
+                    i32_ty = mlir::MakeIntType(MCtx(@cg.*.llvm_ctx), 32).raw
+                    return mlir::ConstInt(MCtx(@cg.*.llvm_ctx), MTy(i32_ty), 0, :false).raw
                 }
             }
             raw_lty = heap::MutVecAsSlice(@cg.*.expr_types)[cm.left].SubstCgType()
@@ -2152,10 +2288,10 @@ fun EmitExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::H
                     if {
                         heap::MutVecAsSlice(ltm.union_ty).IsUnitUnion().Not() => {
                             if {
-                                Cast!(lhs)[usize] != 0 => cmp_lhs = mlir::LlvmExtractValue(@cg.*.llvm_ctx, lhs, 0)
+                                Cast!(lhs)[usize] != 0 => cmp_lhs = mlir::ExtractValue(MCtx(@cg.*.llvm_ctx), MVal(lhs), 0).raw
                             }
                             if {
-                                Cast!(cmp_rhs)[usize] != 0 => cmp_rhs = mlir::LlvmExtractValue(@cg.*.llvm_ctx, cmp_rhs, 0)
+                                Cast!(cmp_rhs)[usize] != 0 => cmp_rhs = mlir::ExtractValue(MCtx(@cg.*.llvm_ctx), MVal(cmp_rhs), 0).raw
                             }
                         }
                     }
@@ -2180,26 +2316,26 @@ fun EmitExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::H
                     if { is_signed => pred = 39 else => pred = 35 }
                 }
             }
-            cmp_i1 = mlir::ArithCmpI(@cg.*.llvm_ctx, pred, cmp_lhs, cmp_rhs)
-            i32_ty = mlir::IntType(@cg.*.llvm_ctx, 32)
-            return mlir::ArithExtUI(@cg.*.llvm_ctx, cmp_i1, i32_ty)
+            cmp_i1 = mlir::CmpI(MCtx(@cg.*.llvm_ctx), MPred(pred), MVal(cmp_lhs), MVal(cmp_rhs)).raw
+            i32_ty = mlir::MakeIntType(MCtx(@cg.*.llvm_ctx), 32).raw
+            return mlir::ExtUI(MCtx(@cg.*.llvm_ctx), MVal(cmp_i1), MTy(i32_ty)).raw
         }
         { call_expr CallExpr } => return EmitCallExpr(m.call_expr, ety)
         { if_expr heap::MutVec[IfArm] } => return heap::MutVecAsSlice(m.if_expr).EmitIfExpr(ety)
         { until_expr LoopExpr } => {
             un = m.until_expr
-            cond_bb = mlir::BlockAppend(@cg.*.current_fn)
-            body_bb = mlir::BlockAppend(@cg.*.current_fn)
-            end_bb = mlir::BlockAppend(@cg.*.current_fn)
+            cond_bb = mlir::AppendBlock(MOp(@cg.*.current_fn)).raw
+            body_bb = mlir::AppendBlock(MOp(@cg.*.current_fn)).raw
+            end_bb = mlir::AppendBlock(MOp(@cg.*.current_fn)).raw
             prev_brk = @cg.*.loop_break_bb
             prev_cont = @cg.*.loop_cont_bb
             @cg.*.loop_break_bb = end_bb
             @cg.*.loop_cont_bb = cond_bb
-            mlir::LlvmBr(@cg.*.llvm_ctx, cond_bb)
-            mlir::SetInsertEnd(@cg.*.llvm_ctx, cond_bb)
+            mlir::Branch(MCtx(@cg.*.llvm_ctx), MBlk(cond_bb))
+            mlir::InsertAtEnd(MCtx(@cg.*.llvm_ctx), MBlk(cond_bb))
             raw_cv = EmitExpr(un.cond_or_iter).Must(@src Src!())
-            i32_ty = mlir::IntType(@cg.*.llvm_ctx, 32)
-            zero = mlir::ArithConstInt(@cg.*.llvm_ctx, i32_ty, 0, 0)
+            i32_ty = mlir::MakeIntType(MCtx(@cg.*.llvm_ctx), 32).raw
+            zero = mlir::ConstInt(MCtx(@cg.*.llvm_ctx), MTy(i32_ty), 0, :false).raw
             mut cv = if {
                 Cast!(raw_cv)[usize] == 0 => zero
                 else => raw_cv
@@ -2207,17 +2343,17 @@ fun EmitExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::H
             match heap::MutVecAsSlice(@cg.*.arena.*.exprs)[un.cond_or_iter].node using cn {
                 { ident_expr String } => :none
                 { str_expr String } => :none
-                { sym_expr String } => cv = if { text::Eq(cn.sym_expr, "true") => mlir::ArithConstInt(@cg.*.llvm_ctx, i32_ty, 1, 0) else => zero }
+                { sym_expr String } => cv = if { text::Eq(cn.sym_expr, "true") => mlir::ConstInt(MCtx(@cg.*.llvm_ctx), MTy(i32_ty), 1, :false).raw else => zero }
                 else => :none
             }
-            c_bool = mlir::ArithCmpI(@cg.*.llvm_ctx, 32, cv, zero)
-            mlir::LlvmCondBr(@cg.*.llvm_ctx, c_bool, body_bb, end_bb)
-            mlir::SetInsertEnd(@cg.*.llvm_ctx, body_bb)
+            c_bool = mlir::CmpI(MCtx(@cg.*.llvm_ctx), Cast!(:eq)[mlir::CmpPred], MVal(cv), MVal(zero)).raw
+            mlir::CondBranch(MCtx(@cg.*.llvm_ctx), MVal(c_bool), MBlk(body_bb), MBlk(end_bb))
+            mlir::InsertAtEnd(MCtx(@cg.*.llvm_ctx), MBlk(body_bb))
             EmitExpr(un.body).Must(@src Src!())
             if {
-                IsTerminated().Not() => mlir::LlvmBr(@cg.*.llvm_ctx, cond_bb)
+                IsTerminated().Not() => mlir::Branch(MCtx(@cg.*.llvm_ctx), MBlk(cond_bb))
             }
-            mlir::SetInsertEnd(@cg.*.llvm_ctx, end_bb)
+            mlir::InsertAtEnd(MCtx(@cg.*.llvm_ctx), MBlk(end_bb))
             @cg.*.loop_break_bb = prev_brk
             @cg.*.loop_cont_bb = prev_cont
             return @cg.*.null_ptr
@@ -2226,18 +2362,18 @@ fun EmitExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::H
         { match_expr MatchExpr } => return EmitMatchExpr(m.match_expr, ety)
         { while_expr LoopExpr } => {
             wh = m.while_expr
-            cond_bb = mlir::BlockAppend(@cg.*.current_fn)
-            body_bb = mlir::BlockAppend(@cg.*.current_fn)
-            end_bb = mlir::BlockAppend(@cg.*.current_fn)
+            cond_bb = mlir::AppendBlock(MOp(@cg.*.current_fn)).raw
+            body_bb = mlir::AppendBlock(MOp(@cg.*.current_fn)).raw
+            end_bb = mlir::AppendBlock(MOp(@cg.*.current_fn)).raw
             prev_brk = @cg.*.loop_break_bb
             prev_cont = @cg.*.loop_cont_bb
             @cg.*.loop_break_bb = end_bb
             @cg.*.loop_cont_bb = cond_bb
-            mlir::LlvmBr(@cg.*.llvm_ctx, cond_bb)
-            mlir::SetInsertEnd(@cg.*.llvm_ctx, cond_bb)
+            mlir::Branch(MCtx(@cg.*.llvm_ctx), MBlk(cond_bb))
+            mlir::InsertAtEnd(MCtx(@cg.*.llvm_ctx), MBlk(cond_bb))
             raw_cv = EmitExpr(wh.cond_or_iter).Must(@src Src!())
-            i32_ty = mlir::IntType(@cg.*.llvm_ctx, 32)
-            zero = mlir::ArithConstInt(@cg.*.llvm_ctx, i32_ty, 0, 0)
+            i32_ty = mlir::MakeIntType(MCtx(@cg.*.llvm_ctx), 32).raw
+            zero = mlir::ConstInt(MCtx(@cg.*.llvm_ctx), MTy(i32_ty), 0, :false).raw
             mut cv = if {
                 Cast!(raw_cv)[usize] == 0 => zero
                 else => raw_cv
@@ -2245,17 +2381,17 @@ fun EmitExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::H
             match heap::MutVecAsSlice(@cg.*.arena.*.exprs)[wh.cond_or_iter].node using cn {
                 { ident_expr String } => :none
                 { str_expr String } => :none
-                { sym_expr String } => cv = if { text::Eq(cn.sym_expr, "true") => mlir::ArithConstInt(@cg.*.llvm_ctx, i32_ty, 1, 0) else => zero }
+                { sym_expr String } => cv = if { text::Eq(cn.sym_expr, "true") => mlir::ConstInt(MCtx(@cg.*.llvm_ctx), MTy(i32_ty), 1, :false).raw else => zero }
                 else => :none
             }
-            c_bool = mlir::ArithCmpI(@cg.*.llvm_ctx, 33, cv, zero)
-            mlir::LlvmCondBr(@cg.*.llvm_ctx, c_bool, body_bb, end_bb)
-            mlir::SetInsertEnd(@cg.*.llvm_ctx, body_bb)
+            c_bool = mlir::CmpI(MCtx(@cg.*.llvm_ctx), Cast!(:ne)[mlir::CmpPred], MVal(cv), MVal(zero)).raw
+            mlir::CondBranch(MCtx(@cg.*.llvm_ctx), MVal(c_bool), MBlk(body_bb), MBlk(end_bb))
+            mlir::InsertAtEnd(MCtx(@cg.*.llvm_ctx), MBlk(body_bb))
             EmitExpr(wh.body).Must(@src Src!())
             if {
-                IsTerminated().Not() => mlir::LlvmBr(@cg.*.llvm_ctx, cond_bb)
+                IsTerminated().Not() => mlir::Branch(MCtx(@cg.*.llvm_ctx), MBlk(cond_bb))
             }
-            mlir::SetInsertEnd(@cg.*.llvm_ctx, end_bb)
+            mlir::InsertAtEnd(MCtx(@cg.*.llvm_ctx), MBlk(end_bb))
             @cg.*.loop_break_bb = prev_brk
             @cg.*.loop_cont_bb = prev_cont
             return @cg.*.null_ptr
@@ -2263,23 +2399,23 @@ fun EmitExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::H
         { repeat_expr LoopExpr } => {
             rp = m.repeat_expr
             cnt_val = EmitExpr(rp.cond_or_iter).Must(@src Src!())
-            i64_ty = mlir::IntType(@cg.*.llvm_ctx, 64)
+            i64_ty = mlir::MakeIntType(MCtx(@cg.*.llvm_ctx), 64).raw
             idx_alloca = EntryAlloca(i64_ty, "rp.idx\0".ptr)
-            mlir::LlvmStore(@cg.*.llvm_ctx, mlir::ArithConstInt(@cg.*.llvm_ctx, i64_ty, 0, 0), idx_alloca)
-            cond_bb = mlir::BlockAppend(@cg.*.current_fn)
-            body_bb = mlir::BlockAppend(@cg.*.current_fn)
-            step_bb = mlir::BlockAppend(@cg.*.current_fn)
-            end_bb = mlir::BlockAppend(@cg.*.current_fn)
+            mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(mlir::ConstInt(MCtx(@cg.*.llvm_ctx), MTy(i64_ty), 0, :false).raw), MVal(idx_alloca))
+            cond_bb = mlir::AppendBlock(MOp(@cg.*.current_fn)).raw
+            body_bb = mlir::AppendBlock(MOp(@cg.*.current_fn)).raw
+            step_bb = mlir::AppendBlock(MOp(@cg.*.current_fn)).raw
+            end_bb = mlir::AppendBlock(MOp(@cg.*.current_fn)).raw
             prev_brk = @cg.*.loop_break_bb
             prev_cont = @cg.*.loop_cont_bb
             @cg.*.loop_break_bb = end_bb
             @cg.*.loop_cont_bb = step_bb
-            mlir::LlvmBr(@cg.*.llvm_ctx, cond_bb)
-            mlir::SetInsertEnd(@cg.*.llvm_ctx, cond_bb)
-            cur_idx = mlir::LlvmLoad(@cg.*.llvm_ctx, i64_ty, idx_alloca)
-            c_bool = mlir::ArithCmpI(@cg.*.llvm_ctx, 36, cur_idx, cnt_val)
-            mlir::LlvmCondBr(@cg.*.llvm_ctx, c_bool, body_bb, end_bb)
-            mlir::SetInsertEnd(@cg.*.llvm_ctx, body_bb)
+            mlir::Branch(MCtx(@cg.*.llvm_ctx), MBlk(cond_bb))
+            mlir::InsertAtEnd(MCtx(@cg.*.llvm_ctx), MBlk(cond_bb))
+            cur_idx = mlir::Load(MCtx(@cg.*.llvm_ctx), MTy(i64_ty), MVal(idx_alloca)).raw
+            c_bool = mlir::CmpI(MCtx(@cg.*.llvm_ctx), Cast!(:ult)[mlir::CmpPred], MVal(cur_idx), MVal(cnt_val)).raw
+            mlir::CondBranch(MCtx(@cg.*.llvm_ctx), MVal(c_bool), MBlk(body_bb), MBlk(end_bb))
+            mlir::InsertAtEnd(MCtx(@cg.*.llvm_ctx), MBlk(body_bb))
             heap::VecPush(@cg.*.scope_marks.&mut, @cg.*.vars.len).Must(@src Src!())
             if {
                 rp.has_binder => heap::VecPush(@cg.*.vars.&mut,.{ name rp.binder, alloca idx_alloca, ty @cg.*.sema.*.usize_ty }).Must(@src Src!())
@@ -2289,15 +2425,15 @@ fun EmitExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::H
             @cg.*.scope_marks.len -= 1
             @cg.*.vars.len = mark
             if {
-                IsTerminated().Not() => mlir::LlvmBr(@cg.*.llvm_ctx, step_bb)
+                IsTerminated().Not() => mlir::Branch(MCtx(@cg.*.llvm_ctx), MBlk(step_bb))
             }
-            mlir::SetInsertEnd(@cg.*.llvm_ctx, step_bb)
-            cur_idx = mlir::LlvmLoad(@cg.*.llvm_ctx, i64_ty, idx_alloca)
-            one_idx = mlir::ArithConstInt(@cg.*.llvm_ctx, i64_ty, 1, 0)
-            nxt_idx = mlir::ArithAddI(@cg.*.llvm_ctx, cur_idx, one_idx)
-            mlir::LlvmStore(@cg.*.llvm_ctx, nxt_idx, idx_alloca)
-            mlir::LlvmBr(@cg.*.llvm_ctx, cond_bb)
-            mlir::SetInsertEnd(@cg.*.llvm_ctx, end_bb)
+            mlir::InsertAtEnd(MCtx(@cg.*.llvm_ctx), MBlk(step_bb))
+            cur_idx = mlir::Load(MCtx(@cg.*.llvm_ctx), MTy(i64_ty), MVal(idx_alloca)).raw
+            one_idx = mlir::ConstInt(MCtx(@cg.*.llvm_ctx), MTy(i64_ty), 1, :false).raw
+            nxt_idx = mlir::AddI(MCtx(@cg.*.llvm_ctx), MVal(cur_idx), MVal(one_idx)).raw
+            mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(nxt_idx), MVal(idx_alloca))
+            mlir::Branch(MCtx(@cg.*.llvm_ctx), MBlk(cond_bb))
+            mlir::InsertAtEnd(MCtx(@cg.*.llvm_ctx), MBlk(end_bb))
             @cg.*.loop_break_bb = prev_brk
             @cg.*.loop_cont_bb = prev_cont
             return @cg.*.null_ptr
@@ -2307,7 +2443,7 @@ fun EmitExpr (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap heap::H
                 IsVoidLike(ety) => return @cg.*.null_ptr
                 else => {
                     tty = ToLLVMType(ety).Must(@src Src!())
-                    return mlir::LlvmNull(@cg.*.llvm_ctx, tty)
+                    return mlir::NullVal(MCtx(@cg.*.llvm_ctx), MTy(tty)).raw
                 }
             }
         }
@@ -2328,7 +2464,7 @@ fun MakeConstStruct (@cg CodegenState.&mut, struct_ty opaque.&mut, vals heap::Mu
     if {
         v.len > 0 => ptr = heap::VecAsMutSlice(v).ptr
     }
-    return mlir::LlvmConstStruct(@cg.*.llvm_ctx, struct_ty, ptr, Cast!(v.len)[u32])
+    return mlir::ConstStruct(MCtx(@cg.*.llvm_ctx), MTy(struct_ty), MValSlice(ptr, Cast!(v.len)[u32])).raw
 }
 
 fun MakeLlvmStructType (@cg CodegenState.&mut, tys heap::MutVec[opaque.&mut]) opaque.&mut {
@@ -2337,13 +2473,13 @@ fun MakeLlvmStructType (@cg CodegenState.&mut, tys heap::MutVec[opaque.&mut]) op
     if {
         t.len > 0 => ptr = heap::VecAsMutSlice(t).ptr
     }
-    return mlir::StructType(@cg.*.llvm_ctx, ptr, Cast!(t.len)[u32], 0)
+    return mlir::MakeStructType(MCtx(@cg.*.llvm_ctx), MTySlice(ptr, Cast!(t.len)[u32]), :false).raw
 }
 
 fun MakeConstStrVal (@cg CodegenState.&mut, @heap heap::Heap.&, @logger Logger, @fs fs::Fs.&, s String) opaque.&mut {
-    i64_ty = mlir::IntType(@cg.*.llvm_ctx, 64)
-    ptr_ty = mlir::PtrType(@cg.*.llvm_ctx)
-    mut sptr = mlir::LlvmNull(@cg.*.llvm_ctx, ptr_ty)
+    i64_ty = mlir::MakeIntType(MCtx(@cg.*.llvm_ctx), 64).raw
+    ptr_ty = mlir::MakePtrType(MCtx(@cg.*.llvm_ctx)).raw
+    mut sptr = mlir::NullVal(MCtx(@cg.*.llvm_ctx), MTy(ptr_ty)).raw
     if {
         s.len > 0 => {
             mut h1 = Cast!(5381)[u64]
@@ -2361,87 +2497,87 @@ fun MakeConstStrVal (@cg CodegenState.&mut, @heap heap::Heap.&, @logger Logger, 
             text::Push(gname.&mut, ".").Must(@src Src!())
             text::PushU64(gname.&mut, Cast!(s.len)[u64]).Must(@src Src!())
             mut cgname = cstr::ToCStr(text::MutAsString(gname)).Must(@src Src!())
-            mut gv = mlir::LlvmGlobalLookup(@cg.*.llvm_mod, text::MutAsString(cgname).ptr)
+            mut gv = MOpOrNull(mlir::LookupGlobal(MMod(@cg.*.llvm_mod), MCStrToStr(text::MutAsString(cgname).ptr)))
             if {
-                Cast!(gv)[usize] == 0 => gv = mlir::LlvmAddBytesGlobal(@cg.*.llvm_ctx, @cg.*.llvm_mod, text::MutAsString(cgname).ptr, s.ptr, Cast!(s.len)[u64], 1)
+                Cast!(gv)[usize] == 0 => gv = mlir::AddBytesGlobal(MCtx(@cg.*.llvm_ctx), MMod(@cg.*.llvm_mod), MCStrToStr(text::MutAsString(cgname).ptr), .{ ptr s.ptr, len Cast!(Cast!(s.len)[u64])[usize] }, 1).raw
             }
             text::MutFree(cgname.&mut)
             text::MutFree(gname.&mut)
-            sptr = mlir::LlvmAddressOf(@cg.*.llvm_ctx, gv)
+            sptr = mlir::AddressOf(MCtx(@cg.*.llvm_ctx), MOp(gv)).raw
         }
     }
     mut fields = heap::EmptyMutVec()[opaque.&mut]
     heap::VecPush(fields.&mut, sptr).Must(@src Src!())
-    heap::VecPush(fields.&mut, mlir::ArithConstInt(@cg.*.llvm_ctx, i64_ty, Cast!(s.len)[u64], 0)).Must(@src Src!())
+    heap::VecPush(fields.&mut, mlir::ConstInt(MCtx(@cg.*.llvm_ctx), MTy(i64_ty), Cast!(s.len)[u64], :false).raw).Must(@src Src!())
     return MakeConstStruct(@cg.*.str_ty_llvm, fields)
 }
 
 fun MakeConstLayout (@cg CodegenState.&mut, @heap heap::Heap.&, @logger Logger, @fs fs::Fs.&, rty TypeId) opaque.&mut {
-    i64_ty = mlir::IntType(@cg.*.llvm_ctx, 64)
+    i64_ty = mlir::MakeIntType(MCtx(@cg.*.llvm_ctx), 64).raw
     mut sz = Cast!(0)[u64]
     mut al = Cast!(1)[u64]
     if {
         IsVoidLike(rty).Not() => {
             lty = ToLLVMType(rty).Must(@src Src!())
-            sz = mlir::ABISizeOfType(@cg.*.llvm_ctx, lty)
-            al = mlir::ABIAlignmentOfType(@cg.*.llvm_ctx, lty)
+            sz = mlir::TypeABISize(MCtx(@cg.*.llvm_ctx), MTy(lty))
+            al = mlir::TypeABIAlign(MCtx(@cg.*.llvm_ctx), MTy(lty))
         }
     }
     mut fields = heap::EmptyMutVec()[opaque.&mut]
-    heap::VecPush(fields.&mut, mlir::ArithConstInt(@cg.*.llvm_ctx, i64_ty, sz, 0)).Must(@src Src!())
-    heap::VecPush(fields.&mut, mlir::ArithConstInt(@cg.*.llvm_ctx, i64_ty, al, 0)).Must(@src Src!())
+    heap::VecPush(fields.&mut, mlir::ConstInt(MCtx(@cg.*.llvm_ctx), MTy(i64_ty), sz, :false).raw).Must(@src Src!())
+    heap::VecPush(fields.&mut, mlir::ConstInt(MCtx(@cg.*.llvm_ctx), MTy(i64_ty), al, :false).raw).Must(@src Src!())
     return MakeConstStruct(LayoutLlvmType(), fields)
 }
 
 fun MakeConstSlice (@cg CodegenState.&mut, @heap heap::Heap.&, @logger Logger, @fs fs::Fs.&, elem_ty opaque.&mut, elems heap::MutVec[opaque.&mut]) opaque.&mut {
     mut e = elems
-    i64_ty = mlir::IntType(@cg.*.llvm_ctx, 64)
-    ptr_ty = mlir::PtrType(@cg.*.llvm_ctx)
+    i64_ty = mlir::MakeIntType(MCtx(@cg.*.llvm_ctx), 64).raw
+    ptr_ty = mlir::MakePtrType(MCtx(@cg.*.llvm_ctx)).raw
     mut sl_tys = heap::EmptyMutVec()[opaque.&mut]
     heap::VecPush(sl_tys.&mut, ptr_ty).Must(@src Src!())
     heap::VecPush(sl_tys.&mut, i64_ty).Must(@src Src!())
     sl_ty = MakeLlvmStructType(sl_tys)
-    mut dptr = mlir::LlvmNull(@cg.*.llvm_ctx, ptr_ty)
+    mut dptr = mlir::NullVal(MCtx(@cg.*.llvm_ctx), MTy(ptr_ty)).raw
     if {
         e.len > 0 => {
-            arr_ty = mlir::ArrayType(@cg.*.llvm_ctx, elem_ty, Cast!(e.len)[u64])
+            arr_ty = mlir::MakeArrayType(MCtx(@cg.*.llvm_ctx), MTy(elem_ty), Cast!(e.len)[u64]).raw
             mut gname = text::EmptyMutDynamicString()
             text::Push(gname.&mut, ".ti.arr.").Must(@src Src!())
             text::PushU64(gname.&mut, Cast!(@cg.*.ti_depth)[u64]).Must(@src Src!())
             text::Push(gname.&mut, ".").Must(@src Src!())
             text::PushU64(gname.&mut, Cast!(e.len)[u64]).Must(@src Src!())
             mut cgname = cstr::ToCStr(text::MutAsString(gname)).Must(@src Src!())
-            gv = mlir::LlvmGlobalAddUnique(@cg.*.llvm_ctx, @cg.*.llvm_mod, text::MutAsString(cgname).ptr, arr_ty, 1, 1)
+            gv = mlir::AddUniqueGlobal(MCtx(@cg.*.llvm_ctx), MMod(@cg.*.llvm_mod), MCStrToStr(text::MutAsString(cgname).ptr), MTy(arr_ty), :true, :true).raw
             text::MutFree(cgname.&mut)
             text::MutFree(gname.&mut)
-            saved_bb = mlir::GetInsertBlock(@cg.*.llvm_ctx)
-            mlir::LlvmGlobalBeginInit(@cg.*.llvm_ctx, gv)
-            arr_val = mlir::LlvmConstArray(@cg.*.llvm_ctx, arr_ty, heap::VecAsMutSlice(e).ptr, Cast!(e.len)[u32])
-            mlir::LlvmReturn(@cg.*.llvm_ctx, arr_val)
+            saved_bb = mlir::CurrentBlock(MCtx(@cg.*.llvm_ctx)).raw
+            mlir::GlobalBeginInit(MCtx(@cg.*.llvm_ctx), MOp(gv)).raw
+            arr_val = mlir::ConstArray(MCtx(@cg.*.llvm_ctx), MTy(arr_ty), MValSlice(heap::VecAsMutSlice(e).ptr, Cast!(e.len)[u32])).raw
+            mlir::ReturnLlvm(MCtx(@cg.*.llvm_ctx), MValOpt(arr_val))
             if {
-                Cast!(saved_bb)[usize] != 0 => mlir::SetInsertEnd(@cg.*.llvm_ctx, saved_bb)
+                Cast!(saved_bb)[usize] != 0 => mlir::InsertAtEnd(MCtx(@cg.*.llvm_ctx), MBlk(saved_bb))
             }
-            dptr = mlir::LlvmAddressOf(@cg.*.llvm_ctx, gv)
+            dptr = mlir::AddressOf(MCtx(@cg.*.llvm_ctx), MOp(gv)).raw
         }
     }
     mut fields = heap::EmptyMutVec()[opaque.&mut]
     heap::VecPush(fields.&mut, dptr).Must(@src Src!())
-    heap::VecPush(fields.&mut, mlir::ArithConstInt(@cg.*.llvm_ctx, i64_ty, Cast!(e.len)[u64], 0)).Must(@src Src!())
+    heap::VecPush(fields.&mut, mlir::ConstInt(MCtx(@cg.*.llvm_ctx), MTy(i64_ty), Cast!(e.len)[u64], :false).raw).Must(@src Src!())
     return MakeConstStruct(sl_ty, fields)
 }
 
 fun MakeConstFieldInfo (@cg CodegenState.&mut, @heap heap::Heap.&, @logger Logger, @fs fs::Fs.&, name String, offset u64, info_ptr opaque.&mut) opaque.&mut {
-    i64_ty = mlir::IntType(@cg.*.llvm_ctx, 64)
+    i64_ty = mlir::MakeIntType(MCtx(@cg.*.llvm_ctx), 64).raw
     mut fields = heap::EmptyMutVec()[opaque.&mut]
     heap::VecPush(fields.&mut, MakeConstStrVal(name)).Must(@src Src!())
-    heap::VecPush(fields.&mut, mlir::ArithConstInt(@cg.*.llvm_ctx, i64_ty, offset, 0)).Must(@src Src!())
+    heap::VecPush(fields.&mut, mlir::ConstInt(MCtx(@cg.*.llvm_ctx), MTy(i64_ty), offset, :false).raw).Must(@src Src!())
     heap::VecPush(fields.&mut, info_ptr).Must(@src Src!())
     return MakeConstStruct(FieldInfoLlvmType(), fields)
 }
 
 fun FieldInfoLlvmType (@cg CodegenState.&mut, @heap heap::Heap.&, @logger Logger, @fs fs::Fs.&) opaque.&mut {
-    i64_ty = mlir::IntType(@cg.*.llvm_ctx, 64)
-    ptr_ty = mlir::PtrType(@cg.*.llvm_ctx)
+    i64_ty = mlir::MakeIntType(MCtx(@cg.*.llvm_ctx), 64).raw
+    ptr_ty = mlir::MakePtrType(MCtx(@cg.*.llvm_ctx)).raw
     mut f = heap::EmptyMutVec()[opaque.&mut]
     heap::VecPush(f.&mut, @cg.*.str_ty_llvm).Must(@src Src!())
     heap::VecPush(f.&mut, i64_ty).Must(@src Src!())
@@ -2450,7 +2586,7 @@ fun FieldInfoLlvmType (@cg CodegenState.&mut, @heap heap::Heap.&, @logger Logger
 }
 
 fun LayoutLlvmType (@cg CodegenState.&mut, @heap heap::Heap.&, @logger Logger, @fs fs::Fs.&) opaque.&mut {
-    i64_ty = mlir::IntType(@cg.*.llvm_ctx, 64)
+    i64_ty = mlir::MakeIntType(MCtx(@cg.*.llvm_ctx), 64).raw
     mut f = heap::EmptyMutVec()[opaque.&mut]
     heap::VecPush(f.&mut, i64_ty).Must(@src Src!())
     heap::VecPush(f.&mut, i64_ty).Must(@src Src!())
@@ -2458,9 +2594,9 @@ fun LayoutLlvmType (@cg CodegenState.&mut, @heap heap::Heap.&, @logger Logger, @
 }
 
 fun TypeInfoPayloadType (@cg CodegenState.&mut, @heap heap::Heap.&, @logger Logger, @fs fs::Fs.&, tag u64) opaque.&mut {
-    i32_ty = mlir::IntType(@cg.*.llvm_ctx, 32)
-    i64_ty = mlir::IntType(@cg.*.llvm_ctx, 64)
-    ptr_ty = mlir::PtrType(@cg.*.llvm_ctx)
+    i32_ty = mlir::MakeIntType(MCtx(@cg.*.llvm_ctx), 32).raw
+    i64_ty = mlir::MakeIntType(MCtx(@cg.*.llvm_ctx), 64).raw
+    ptr_ty = mlir::MakePtrType(MCtx(@cg.*.llvm_ctx)).raw
     layout_ty = LayoutLlvmType()
     str_ty = @cg.*.str_ty_llvm
     slice_ty = @cg.*.str_ty_llvm
@@ -2562,9 +2698,9 @@ fun EmitTypeInfoGlobal (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @he
         opaque.&mut => return cached_gv
         :none => :none
     }
-    i32_ty = mlir::IntType(@cg.*.llvm_ctx, 32)
-    i64_ty = mlir::IntType(@cg.*.llvm_ctx, 64)
-    ptr_ty = mlir::PtrType(@cg.*.llvm_ctx)
+    i32_ty = mlir::MakeIntType(MCtx(@cg.*.llvm_ctx), 32).raw
+    i64_ty = mlir::MakeIntType(MCtx(@cg.*.llvm_ctx), 64).raw
+    ptr_ty = mlir::MakePtrType(MCtx(@cg.*.llvm_ctx)).raw
     tag = ClassifyTypeInfoTag(rty)
     pay_ty = TypeInfoPayloadType(tag)
     mut gv_fields = heap::EmptyMutVec()[opaque.&mut]
@@ -2578,7 +2714,7 @@ fun EmitTypeInfoGlobal (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @he
     gname_s = text::MutAsString(gname)
     mut cgname = cstr::ToCStr(gname_s).Must(@src Src!())
     cgname_s = text::MutAsString(cgname)
-    gv = mlir::LlvmGlobalAdd(@cg.*.llvm_ctx, @cg.*.llvm_mod, cgname_s.ptr, concrete_ty, 1, 1)
+    gv = mlir::AddGlobal(MCtx(@cg.*.llvm_ctx), MMod(@cg.*.llvm_mod), MCStrToStr(cgname_s.ptr), MTy(concrete_ty), :true, :true).raw
     text::MutFree(cgname.&mut)
     text::MutFree(gname.&mut)
     hash::MapInsert(@cg.*.ti_cache.&mut, rty, gv).Must(@src Src!())
@@ -2587,8 +2723,8 @@ fun EmitTypeInfoGlobal (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @he
         @cg.*.ti_depth >= 12 => return gv
     }
     @cg.*.ti_depth += 1
-    saved_ti_bb = mlir::GetInsertBlock(@cg.*.llvm_ctx)
-    mlir::LlvmGlobalBeginInit(@cg.*.llvm_ctx, gv)
+    saved_ti_bb = mlir::CurrentBlock(MCtx(@cg.*.llvm_ctx)).raw
+    mlir::GlobalBeginInit(MCtx(@cg.*.llvm_ctx), MOp(gv)).raw
 
     layout_val = MakeConstLayout(rty)
     mut pay_vals = heap::EmptyMutVec()[opaque.&mut]
@@ -2597,7 +2733,7 @@ fun EmitTypeInfoGlobal (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @he
         tag == 0 => {
             signed_val = if { IsSignedInt(node) => Cast!(1)[u64] else => Cast!(0)[u64] }
             heap::VecPush(pay_vals.&mut, layout_val).Must(@src Src!())
-            heap::VecPush(pay_vals.&mut, mlir::ArithConstInt(@cg.*.llvm_ctx, i32_ty, signed_val, 0)).Must(@src Src!())
+            heap::VecPush(pay_vals.&mut, mlir::ConstInt(MCtx(@cg.*.llvm_ctx), MTy(i32_ty), signed_val, :false).raw).Must(@src Src!())
         }
         tag == 1 => {
             mut sname = ""
@@ -2610,30 +2746,30 @@ fun EmitTypeInfoGlobal (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @he
         }
         tag == 4 => {
             mut is_mut_u = Cast!(0)[u64]
-            mut elem_gv = mlir::LlvmNull(@cg.*.llvm_ctx, ptr_ty)
+            mut elem_gv = mlir::NullVal(MCtx(@cg.*.llvm_ctx), MTy(ptr_ty)).raw
             match node using pm {
                 { ptr_ty PtrType } => {
                     is_mut_u = if { pm.ptr_ty.is_mut => Cast!(1)[u64] else => Cast!(0)[u64] }
-                    elem_gv = mlir::LlvmAddressOf(@cg.*.llvm_ctx, EmitTypeInfoGlobal(pm.ptr_ty.elem, ti_ty).Must(@src Src!()))
+                    elem_gv = mlir::AddressOf(MCtx(@cg.*.llvm_ctx), MOp(EmitTypeInfoGlobal(pm.ptr_ty.elem, ti_ty).Must(@src Src!()))).raw
                 }
                 else => :none
             }
             heap::VecPush(pay_vals.&mut, layout_val).Must(@src Src!())
-            heap::VecPush(pay_vals.&mut, mlir::ArithConstInt(@cg.*.llvm_ctx, i32_ty, is_mut_u, 0)).Must(@src Src!())
+            heap::VecPush(pay_vals.&mut, mlir::ConstInt(MCtx(@cg.*.llvm_ctx), MTy(i32_ty), is_mut_u, :false).raw).Must(@src Src!())
             heap::VecPush(pay_vals.&mut, elem_gv).Must(@src Src!())
         }
         tag == 5 => {
             mut alen = Cast!(0)[u64]
-            mut elem_gv = mlir::LlvmNull(@cg.*.llvm_ctx, ptr_ty)
+            mut elem_gv = mlir::NullVal(MCtx(@cg.*.llvm_ctx), MTy(ptr_ty)).raw
             match node using am {
                 { arr_ty ArrType } => {
                     alen = Cast!(am.arr_ty.size)[u64]
-                    elem_gv = mlir::LlvmAddressOf(@cg.*.llvm_ctx, EmitTypeInfoGlobal(am.arr_ty.elem, ti_ty).Must(@src Src!()))
+                    elem_gv = mlir::AddressOf(MCtx(@cg.*.llvm_ctx), MOp(EmitTypeInfoGlobal(am.arr_ty.elem, ti_ty).Must(@src Src!()))).raw
                 }
                 else => :none
             }
             heap::VecPush(pay_vals.&mut, layout_val).Must(@src Src!())
-            heap::VecPush(pay_vals.&mut, mlir::ArithConstInt(@cg.*.llvm_ctx, i64_ty, alen, 0)).Must(@src Src!())
+            heap::VecPush(pay_vals.&mut, mlir::ConstInt(MCtx(@cg.*.llvm_ctx), MTy(i64_ty), alen, :false).raw).Must(@src Src!())
             heap::VecPush(pay_vals.&mut, elem_gv).Must(@src Src!())
         }
         tag == 6 => {
@@ -2644,8 +2780,8 @@ fun EmitTypeInfoGlobal (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @he
                 { struct_ty heap::MutVec[StructFieldType] } => {
                     sfs = heap::MutVecAsSlice(sm.struct_ty)
                     repeat sfs.len using i {
-                        off = mlir::OffsetOfElement(@cg.*.llvm_ctx, s_llvm, Cast!(i)[u32])
-                        f_ti = mlir::LlvmAddressOf(@cg.*.llvm_ctx, EmitTypeInfoGlobal(sfs[i].ty, ti_ty).Must(@src Src!()))
+                        off = mlir::StructElemOffset(MCtx(@cg.*.llvm_ctx), MTy(s_llvm), Cast!(i)[u32])
+                        f_ti = mlir::AddressOf(MCtx(@cg.*.llvm_ctx), MOp(EmitTypeInfoGlobal(sfs[i].ty, ti_ty).Must(@src Src!()))).raw
                         heap::VecPush(fi_vals.&mut, MakeConstFieldInfo(sfs[i].name, off, f_ti)).Must(@src Src!())
                     }
                 }
@@ -2663,10 +2799,10 @@ fun EmitTypeInfoGlobal (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @he
                 { tuple_ty heap::MutVec[TypeId] } => {
                     els = heap::MutVecAsSlice(tm.tuple_ty)
                     repeat els.len using i {
-                        off = mlir::OffsetOfElement(@cg.*.llvm_ctx, t_llvm, Cast!(i)[u32])
+                        off = mlir::StructElemOffset(MCtx(@cg.*.llvm_ctx), MTy(t_llvm), Cast!(i)[u32])
                         mut idx_s = text::EmptyMutDynamicString()
                         text::PushU64(idx_s.&mut, Cast!(i)[u64]).Discard()
-                        f_ti = mlir::LlvmAddressOf(@cg.*.llvm_ctx, EmitTypeInfoGlobal(els[i], ti_ty).Must(@src Src!()))
+                        f_ti = mlir::AddressOf(MCtx(@cg.*.llvm_ctx), MOp(EmitTypeInfoGlobal(els[i], ti_ty).Must(@src Src!()))).raw
                         idx_str = text::MutAsString(idx_s)
                         heap::VecPush(fi_vals.&mut, MakeConstFieldInfo(idx_str, off, f_ti)).Must(@src Src!())
                         text::MutFree(idx_s.&mut)
@@ -2683,7 +2819,7 @@ fun EmitTypeInfoGlobal (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @he
                 { union_ty heap::MutVec[TypeId] } => {
                     vars = heap::MutVecAsSlice(um.union_ty)
                     repeat vars.len using i {
-                        v_ti = mlir::LlvmAddressOf(@cg.*.llvm_ctx, EmitTypeInfoGlobal(vars[i], ti_ty).Must(@src Src!()))
+                        v_ti = mlir::AddressOf(MCtx(@cg.*.llvm_ctx), MOp(EmitTypeInfoGlobal(vars[i], ti_ty).Must(@src Src!()))).raw
                         heap::VecPush(v_ptrs.&mut, v_ti).Must(@src Src!())
                     }
                 }
@@ -2697,21 +2833,21 @@ fun EmitTypeInfoGlobal (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @he
             fi_ty = FieldInfoLlvmType()
             mut cap_vals = heap::EmptyMutVec()[opaque.&mut]
             mut par_ptrs = heap::EmptyMutVec()[opaque.&mut]
-            mut ret_ptr = mlir::LlvmNull(@cg.*.llvm_ctx, ptr_ty)
+            mut ret_ptr = mlir::NullVal(MCtx(@cg.*.llvm_ctx), MTy(ptr_ty)).raw
             mut is_var = Cast!(0)[u64]
             match node using fm {
                 { fn_ty FnType } => {
                     caps = heap::MutVecAsSlice(fm.fn_ty.captured)
                     repeat caps.len using i {
-                        c_ti = mlir::LlvmAddressOf(@cg.*.llvm_ctx, EmitTypeInfoGlobal(caps[i].ty, ti_ty).Must(@src Src!()))
+                        c_ti = mlir::AddressOf(MCtx(@cg.*.llvm_ctx), MOp(EmitTypeInfoGlobal(caps[i].ty, ti_ty).Must(@src Src!()))).raw
                         heap::VecPush(cap_vals.&mut, MakeConstFieldInfo(caps[i].name, 0, c_ti)).Must(@src Src!())
                     }
                     pars = heap::MutVecAsSlice(fm.fn_ty.params)
                     repeat pars.len using i {
-                        p_ti = mlir::LlvmAddressOf(@cg.*.llvm_ctx, EmitTypeInfoGlobal(pars[i], ti_ty).Must(@src Src!()))
+                        p_ti = mlir::AddressOf(MCtx(@cg.*.llvm_ctx), MOp(EmitTypeInfoGlobal(pars[i], ti_ty).Must(@src Src!()))).raw
                         heap::VecPush(par_ptrs.&mut, p_ti).Must(@src Src!())
                     }
-                    ret_ptr = mlir::LlvmAddressOf(@cg.*.llvm_ctx, EmitTypeInfoGlobal(fm.fn_ty.ret, ti_ty).Must(@src Src!()))
+                    ret_ptr = mlir::AddressOf(MCtx(@cg.*.llvm_ctx), MOp(EmitTypeInfoGlobal(fm.fn_ty.ret, ti_ty).Must(@src Src!()))).raw
                     is_var = if { fm.fn_ty.is_variadic => Cast!(1)[u64] else => Cast!(0)[u64] }
                 }
                 else => :none
@@ -2720,7 +2856,7 @@ fun EmitTypeInfoGlobal (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @he
             heap::VecPush(pay_vals.&mut, MakeConstSlice(fi_ty, cap_vals)).Must(@src Src!())
             heap::VecPush(pay_vals.&mut, MakeConstSlice(ptr_ty, par_ptrs)).Must(@src Src!())
             heap::VecPush(pay_vals.&mut, ret_ptr).Must(@src Src!())
-            heap::VecPush(pay_vals.&mut, mlir::ArithConstInt(@cg.*.llvm_ctx, i32_ty, is_var, 0)).Must(@src Src!())
+            heap::VecPush(pay_vals.&mut, mlir::ConstInt(MCtx(@cg.*.llvm_ctx), MTy(i32_ty), is_var, :false).raw).Must(@src Src!())
         }
         else => {
             heap::VecPush(pay_vals.&mut, layout_val).Must(@src Src!())
@@ -2729,11 +2865,11 @@ fun EmitTypeInfoGlobal (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @he
     @cg.*.ti_depth -= 1
 
     mut init_fields = heap::EmptyMutVec()[opaque.&mut]
-    heap::VecPush(init_fields.&mut, mlir::ArithConstInt(@cg.*.llvm_ctx, i32_ty, tag, 0)).Must(@src Src!())
+    heap::VecPush(init_fields.&mut, mlir::ConstInt(MCtx(@cg.*.llvm_ctx), MTy(i32_ty), tag, :false).raw).Must(@src Src!())
     heap::VecPush(init_fields.&mut, MakeConstStruct(pay_ty, pay_vals)).Must(@src Src!())
-    mlir::LlvmReturn(@cg.*.llvm_ctx, MakeConstStruct(concrete_ty, init_fields))
+    mlir::ReturnLlvm(MCtx(@cg.*.llvm_ctx), MValOpt(MakeConstStruct(concrete_ty, init_fields)))
     if {
-        Cast!(saved_ti_bb)[usize] != 0 => mlir::SetInsertEnd(@cg.*.llvm_ctx, saved_ti_bb)
+        Cast!(saved_ti_bb)[usize] != 0 => mlir::InsertAtEnd(MCtx(@cg.*.llvm_ctx), MBlk(saved_ti_bb))
     }
     return gv
 }
@@ -2745,57 +2881,56 @@ fun EmitTypeInfo (@cg CodegenState.&mut, @logger Logger, @fs fs::Fs.&, @heap hea
     rty = ResolveType(@cg.*.sema, sty).Must(@src Src!())
     tag = ClassifyTypeInfoTag(rty)
     pay_ty = TypeInfoPayloadType(tag)
-    i32_ty = mlir::IntType(@cg.*.llvm_ctx, 32)
+    i32_ty = mlir::MakeIntType(MCtx(@cg.*.llvm_ctx), 32).raw
     mut gv_fields = heap::EmptyMutVec()[opaque.&mut]
     heap::VecPush(gv_fields.&mut, i32_ty).Must(@src Src!())
     heap::VecPush(gv_fields.&mut, pay_ty).Must(@src Src!())
     concrete_ty = MakeLlvmStructType(gv_fields)
 
-    gptr = mlir::LlvmAddressOf(@cg.*.llvm_ctx, gv)
+    gptr = mlir::AddressOf(MCtx(@cg.*.llvm_ctx), MOp(gv)).raw
     alloca = EntryAlloca(lty, "ti\0".ptr)
-    mlir::LlvmStore(@cg.*.llvm_ctx, mlir::LlvmNull(@cg.*.llvm_ctx, lty), alloca)
-    cval = mlir::LlvmLoad(@cg.*.llvm_ctx, concrete_ty, gptr)
-    mlir::LlvmStore(@cg.*.llvm_ctx, cval, alloca)
-    return mlir::LlvmLoad(@cg.*.llvm_ctx, lty, alloca)
+    mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(mlir::NullVal(MCtx(@cg.*.llvm_ctx), MTy(lty)).raw), MVal(alloca))
+    cval = mlir::Load(MCtx(@cg.*.llvm_ctx), MTy(concrete_ty), MVal(gptr)).raw
+    mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(cval), MVal(alloca))
+    return mlir::Load(MCtx(@cg.*.llvm_ctx), MTy(lty), MVal(alloca)).raw
 }
 
 fun CompileFilesToObject (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, sema SemaContext.&mut, files heap::MutVec[ParsedFile], triple String, opt_level OptLevel, out_obj_path String) Result[:none, String] {
-    return CompileFilesToObjectUnit(sema, files, triple, opt_level, out_obj_path, 0 - 1)
+    return CompileFilesToObjectDef(sema, files, triple, opt_level, out_obj_path, 0 - 1, 0 - 1)
 }
 
 fun CompileFilesToObjectUnit (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, sema SemaContext.&mut, files heap::MutVec[ParsedFile], triple String, opt_level OptLevel, out_obj_path String, only_file_idx s64) Result[:none, String] {
+    return CompileFilesToObjectDef(sema, files, triple, opt_level, out_obj_path, only_file_idx, 0 - 1)
+}
+
+fun CompileFilesToObjectDef (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, sema SemaContext.&mut, files heap::MutVec[ParsedFile], triple String, opt_level OptLevel, out_obj_path String, only_file_idx s64, only_def_idx s64) Result[:none, String] {
     is_unit = only_file_idx >= 0
+    is_single_def = only_def_idx >= 0
+    is_globals_only = only_def_idx == (0 - 2)
     InitTargets()
 
-    mut ctriple = cstr::ToCStr(triple).Must(@src Src!())
-    defer text::MutFree(ctriple.&mut)
-    mut opt_c = 0
-    match opt_level {
-        :none => opt_c = 0
-        :less => opt_c = 1
-        :default => opt_c = 2
-        :aggressive => opt_c = 3
+    opt_m = match opt_level {
+        :none => Cast!(:o0)[mlir::OptLevel]
+        :less => Cast!(:o1)[mlir::OptLevel]
+        :default => Cast!(:o2)[mlir::OptLevel]
+        :aggressive => Cast!(:o3)[mlir::OptLevel]
     }
 
-    llvm_ctx = mlir::ContextCreate()
-    defer mlir::ContextDispose(llvm_ctx)
-    mut terr = Cast!(0)[u8.&mut]
-    trc = mlir::SetTarget(llvm_ctx, text::MutAsString(ctriple).ptr, opt_c, terr.&mut)
-    if {
-        Cast!(terr)[usize] != 0 => mlir::DisposeMessage(terr)
+    llvm_ctx = mlir::NewContext().raw
+    defer mlir::FreeContext(MCtx(llvm_ctx))
+    match mlir::ConfigureTarget(MCtx(llvm_ctx), triple, opt_m) using r {
+        :none => :none
+        Error[String] => return r
     }
-    if {
-        trc != 0 => return.{ error "failed to configure MLIR target machine" }
-    }
-    llvm_mod = mlir::ModuleCreate(llvm_ctx, "hart_mod\0".ptr)
-    defer mlir::ModuleDispose(llvm_mod)
+    llvm_mod = mlir::CreateModule(MCtx(llvm_ctx), MCStrToStr("hart_mod\0".ptr)).raw
+    defer mlir::FreeModule(MMod(llvm_mod))
     builder = llvm_ctx
     td = llvm_ctx
 
     mut str_fields = heap::EmptyMutVec()[opaque.&mut]
-    heap::VecPush(str_fields.&mut, mlir::PtrType(llvm_ctx)).Must(@src Src!())
-    heap::VecPush(str_fields.&mut, mlir::IntType(llvm_ctx, 64)).Must(@src Src!())
-    str_ty_llvm = mlir::StructType(llvm_ctx, heap::VecAsMutSlice(str_fields).ptr, 2, 0)
+    heap::VecPush(str_fields.&mut, mlir::MakePtrType(MCtx(llvm_ctx)).raw).Must(@src Src!())
+    heap::VecPush(str_fields.&mut, mlir::MakeIntType(MCtx(llvm_ctx), 64).raw).Must(@src Src!())
+    str_ty_llvm = mlir::MakeStructType(MCtx(llvm_ctx), MTySlice(heap::VecAsMutSlice(str_fields).ptr, 2), :false).raw
 
     mut cg_s =.{
         llvm_ctx llvm_ctx,
@@ -2879,17 +3014,17 @@ fun CompileFilesToObjectUnit (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, 
                 text::Eq(ef.link_name, "__hostos") => {
                     # Linux-only runtime: no Cosmopolitan __hostos global
                     mut cname = cstr::ToCStr(ef.link_name).Must(@src Src!())
-                    fv = mlir::FuncOrLlvmLookup(llvm_mod, text::MutAsString(cname).ptr)
+                    fv = MOpOrNull(mlir::LookupAnyFunc(MMod(llvm_mod), MCStrToStr(text::MutAsString(cname).ptr)))
                     if {
-                        Cast!(fv)[usize] == 0 => fv = mlir::AddExternalOrFunc(llvm_ctx, llvm_mod, text::MutAsString(cname).ptr, ft, 0)
+                        Cast!(fv)[usize] == 0 => fv = mlir::DeclareExternalOrFunc(MCtx(llvm_ctx), MMod(llvm_mod), MCStrToStr(text::MutAsString(cname).ptr), MTy(ft), :false).raw
                     }
                     text::MutFree(cname.&mut)
                 }
                 else => {
                     mut cname = cstr::ToCStr(ef.link_name).Must(@src Src!())
-                    fv = mlir::FuncOrLlvmLookup(llvm_mod, text::MutAsString(cname).ptr)
+                    fv = MOpOrNull(mlir::LookupAnyFunc(MMod(llvm_mod), MCStrToStr(text::MutAsString(cname).ptr)))
                     if {
-                        Cast!(fv)[usize] == 0 => fv = mlir::AddExternalOrFunc(llvm_ctx, llvm_mod, text::MutAsString(cname).ptr, ft, 0)
+                        Cast!(fv)[usize] == 0 => fv = mlir::DeclareExternalOrFunc(MCtx(llvm_ctx), MMod(llvm_mod), MCStrToStr(text::MutAsString(cname).ptr), MTy(ft), :false).raw
                     }
                     text::MutFree(cname.&mut)
                 }
@@ -2899,15 +3034,18 @@ fun CompileFilesToObjectUnit (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, 
             hash::MapInsert(cg_s.fn_ty_map.&mut, qef, ft).Must(@src Src!())
             hash::MapInsert(cg_s.fn_sigs.&mut, qef, ef.sig).Must(@src Src!())
         }
+        mut di = Cast!(0)[s64]
         for heap::MutVecAsSlice(f.definitions) using df {
+            owns_fn = And(is_owner, Or(Not(is_unit), Or(only_def_idx == (0 - 1), di == only_def_idx)))
+            owns_glob = And(is_owner, Or(Not(is_unit), Or(only_def_idx == (0 - 1), is_globals_only)))
             if {
                 df.has_sig.And(df.type_params.len == 0) => {
                     ft = MakeFnType(df.sig).Must(@src Src!())
                     llvm_name = MangleLlvmName(mname, df.name)
                     mut cname = cstr::ToCStr(llvm_name).Must(@src Src!())
-                    mut fv = mlir::FuncOrLlvmLookup(llvm_mod, text::MutAsString(cname).ptr)
+                    mut fv = MOpOrNull(mlir::LookupAnyFunc(MMod(llvm_mod), MCStrToStr(text::MutAsString(cname).ptr)))
                     if {
-                        Cast!(fv)[usize] == 0 => fv = mlir::AddExternalOrFunc(llvm_ctx, llvm_mod, text::MutAsString(cname).ptr, ft, 1)
+                        Cast!(fv)[usize] == 0 => fv = mlir::DeclareExternalOrFunc(MCtx(llvm_ctx), MMod(llvm_mod), MCStrToStr(text::MutAsString(cname).ptr), MTy(ft), :true).raw
                     }
                     text::MutFree(cname.&mut)
                     qdf = QualifyName(mname, df.name)
@@ -2919,13 +3057,13 @@ fun CompileFilesToObjectUnit (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, 
                     if {
                         is_unit => {
                             if {
-                                is_owner => {
-                                    mlir::SetFuncPublic(fv)
+                                owns_fn.And(Not(is_globals_only)) => {
+                                    mlir::SetPublic(MOp(fv))
                                     hash::MapInsert(cg_s.emitted_fns.&mut, qdf, :true).Must(@src Src!())
                                     heap::VecPush(cg_s.emit_queue.&mut, qdf).Must(@src Src!())
                                 }
                                 else => {
-                                    # Pre-mark cross-file non-poly functions as emitted so we call their extern decl
+                                    # Pre-mark non-owned non-poly functions as emitted so we call their extern decl
                                     hash::MapInsert(cg_s.emitted_fns.&mut, qdf, :true).Must(@src Src!())
                                 }
                             }
@@ -2947,14 +3085,15 @@ fun CompileFilesToObjectUnit (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, 
                     llvm_name = MangleLlvmName(mname, df.name)
                     mut cname = cstr::ToCStr(llvm_name).Must(@src Src!())
                     gv = if {
-                        is_owner => mlir::LlvmGlobalAdd(llvm_ctx, llvm_mod, text::MutAsString(cname).ptr, cllvm, 0, 0)
-                        else => mlir::LlvmGlobalAddDecl(llvm_ctx, llvm_mod, text::MutAsString(cname).ptr, cllvm)
+                        owns_glob.And(Not(is_single_def)) => mlir::AddGlobal(MCtx(llvm_ctx), MMod(llvm_mod), MCStrToStr(text::MutAsString(cname).ptr), MTy(cllvm), :false, :false).raw
+                        else => mlir::AddGlobalDecl(MCtx(llvm_ctx), MMod(llvm_mod), MCStrToStr(text::MutAsString(cname).ptr), MTy(cllvm)).raw
                     }
                     text::MutFree(cname.&mut)
                     hash::MapInsert(cg_s.const_map.&mut, QualifyName(mname, df.name), gv).Must(@src Src!())
                     heap::VecPush(cg_s.const_defs.&mut,.{ gv gv, val df.value, mname mname }).Must(@src Src!())
                 }
             }
+            di += 1
         }
         fi += 1
     }
@@ -3042,8 +3181,8 @@ fun CompileFilesToObjectUnit (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, 
                                 cg_s.scope_marks.len = 0
                                 cg_s.defer_exprs.len = 0
                                 cg_s.defer_marks.len = 0
-                                entry = mlir::FuncAddEntryAny(fv_opt)
-                                mlir::SetInsertEnd(@cg.*.llvm_ctx, entry)
+                                entry = mlir::AddAnyEntry(MOp(fv_opt)).raw
+                                mlir::InsertAtEnd(MCtx(@cg.*.llvm_ctx), MBlk(entry))
                                 mut pidx = Cast!(0)[u32]
                                 for heap::MutVecAsSlice(df.sig.captured) using cap {
                                     pt = ToLLVMType(cap.ty).Must(@src Src!())
@@ -3052,18 +3191,18 @@ fun CompileFilesToObjectUnit (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, 
                                     text::Push(cname.&mut, cap.name).Must(@src Src!())
                                     cname_s = text::MutAsString(cname)
                                     mut c_cname = cstr::ToCStr(cname_s).Must(@src Src!())
-                                    alloca = mlir::LlvmAlloca(@cg.*.llvm_ctx, pt)
+                                    alloca = mlir::Alloca(MCtx(@cg.*.llvm_ctx), MTy(pt)).raw
                                     text::MutFree(c_cname.&mut)
-                                    mlir::LlvmStore(@cg.*.llvm_ctx, mlir::BlockGetArg(mlir::BlockGetEntry(fv_opt), pidx), alloca)
+                                    mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(mlir::BlockArg(MBlk(mlir::EntryBlock(MOp(fv_opt)).raw), pidx).raw), MVal(alloca))
                                     heap::VecPush(cg_s.vars.&mut,.{ name cname_s, alloca alloca, ty cap.ty }).Must(@src Src!())
                                     pidx += 1
                                 }
                                 for heap::MutVecAsSlice(df.sig.parameters) using par {
                                     pt = ToLLVMType(par.ty).Must(@src Src!())
                                     mut c_pname = cstr::ToCStr(par.name).Must(@src Src!())
-                                    alloca = mlir::LlvmAlloca(@cg.*.llvm_ctx, pt)
+                                    alloca = mlir::Alloca(MCtx(@cg.*.llvm_ctx), MTy(pt)).raw
                                     text::MutFree(c_pname.&mut)
-                                    mlir::LlvmStore(@cg.*.llvm_ctx, mlir::BlockGetArg(mlir::BlockGetEntry(fv_opt), pidx), alloca)
+                                    mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(mlir::BlockArg(MBlk(mlir::EntryBlock(MOp(fv_opt)).raw), pidx).raw), MVal(alloca))
                                     heap::VecPush(cg_s.vars.&mut,.{ name par.name, alloca alloca, ty par.ty }).Must(@src Src!())
                                     pidx += 1
                                 }
@@ -3081,30 +3220,30 @@ fun CompileFilesToObjectUnit (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, 
                                 if {
                                     IsTerminated().Not() => {
                                         if {
-                                            IsVoidLike(df.sig.return_type) => mlir::ReturnAny(@cg.*.llvm_ctx, Cast!(0)[opaque.&mut])
+                                            IsVoidLike(df.sig.return_type) => mlir::ReturnAnyVal(MCtx(@cg.*.llvm_ctx), MValOpt(Cast!(0)[opaque.&mut]))
                                             And(has_body_eid, Cast!(body_val)[usize] != 0) => {
                                                 raw_bty = heap::MutVecAsSlice(cg_s.expr_types)[body_eid].SubstCgType()
                                                 bty = ResolveType(cg_s.sema, raw_bty).Must(@src Src!())
                                                 casted = CastVal(body_val, bty, df.sig.return_type).Must(@src Src!())
-                                                mlir::ReturnAny(@cg.*.llvm_ctx, casted)
+                                                mlir::ReturnAnyVal(MCtx(@cg.*.llvm_ctx), MValOpt(casted))
                                             }
-                                            else => mlir::LlvmUnreachable(@cg.*.llvm_ctx)
+                                            else => mlir::Unreachable(MCtx(@cg.*.llvm_ctx))
                                         }
                                     }
                                 }
                                 if {
                                     text::Eq(df.name, "Main") => {
-                                        i32_ty = mlir::IntType(llvm_ctx, 32)
-                                        i64_ty = mlir::IntType(llvm_ctx, 64)
-                                        ptr_ty = mlir::PtrType(llvm_ctx)
+                                        i32_ty = mlir::MakeIntType(MCtx(llvm_ctx), 32).raw
+                                        i64_ty = mlir::MakeIntType(MCtx(llvm_ctx), 64).raw
+                                        ptr_ty = mlir::MakePtrType(MCtx(llvm_ctx)).raw
                                         mut mp = heap::EmptyMutVec()[opaque.&mut]
                                         heap::VecPush(mp.&mut, i32_ty).Must(@src Src!())
                                         heap::VecPush(mp.&mut, ptr_ty).Must(@src Src!())
-                                        c_main_ty = mlir::LLVMFuncType(@cg.*.llvm_ctx, heap::VecAsMutSlice(mp).ptr, 2, i32_ty, 0)
-                                        c_main_fn = mlir::AddExternalOrFunc(llvm_ctx, llvm_mod, "main\0".ptr, c_main_ty, 0)
+                                        c_main_ty = mlir::MakeLLVMFuncType(MCtx(@cg.*.llvm_ctx), MTySlice(heap::VecAsMutSlice(mp).ptr, 2), MTy(i32_ty), :false).raw
+                                        c_main_fn = mlir::DeclareExternalOrFunc(MCtx(llvm_ctx), MMod(llvm_mod), MCStrToStr("main\0".ptr), MTy(c_main_ty), :false).raw
                                         cg_s.current_fn = c_main_fn
-                                        c_entry = mlir::FuncAddEntryAny(c_main_fn)
-                                        mlir::SetInsertEnd(@cg.*.llvm_ctx, c_entry)
+                                        c_entry = mlir::AddAnyEntry(MOp(c_main_fn)).raw
+                                        mlir::InsertAtEnd(MCtx(@cg.*.llvm_ctx), MBlk(c_entry))
 
                                         # Initialize global constants
                                         for heap::MutVecAsSlice(cg_s.const_defs) using cd {
@@ -3119,8 +3258,8 @@ fun CompileFilesToObjectUnit (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, 
                                             c_val = EmitExpr(cd.val).Must(@src Src!())
                                             if {
                                                 Cast!(c_val)[usize] != 0 => {
-                                                    gptr = mlir::LlvmAddressOf(@cg.*.llvm_ctx, cd.gv)
-                                                    mlir::LlvmStore(@cg.*.llvm_ctx, c_val, gptr)
+                                                    gptr = mlir::AddressOf(MCtx(@cg.*.llvm_ctx), MOp(cd.gv)).raw
+                                                    mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(c_val), MVal(gptr))
                                                 }
                                             }
                                         }
@@ -3141,119 +3280,119 @@ fun CompileFilesToObjectUnit (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, 
                                                 text::Eq(cap.name, "logger") => {
                                                     match hash::MapGet(cg_s.const_map, "core::default_logger") using lg {
                                                         opaque.&mut => {
-                                                            lptr = mlir::LlvmAddressOf(@cg.*.llvm_ctx, lg)
-                                                            lv = mlir::LlvmLoad(@cg.*.llvm_ctx, ct, lptr)
+                                                            lptr = mlir::AddressOf(MCtx(@cg.*.llvm_ctx), MOp(lg)).raw
+                                                            lv = mlir::Load(MCtx(@cg.*.llvm_ctx), MTy(ct), MVal(lptr)).raw
                                                             heap::VecPush(main_args.&mut, lv).Must(@src Src!())
                                                         }
                                                         :none => {
-                                                            cnull = mlir::LlvmNull(@cg.*.llvm_ctx, ct)
+                                                            cnull = mlir::NullVal(MCtx(@cg.*.llvm_ctx), MTy(ct)).raw
                                                             heap::VecPush(main_args.&mut, cnull).Must(@src Src!())
                                                         }
                                                     }
                                                 }
                                                 text::Eq(cap.name, "fs") => {
                                                     match hash::MapGet(cg_s.const_map, "core::fs::default_fs") using fg {
-                                                        opaque.&mut => heap::VecPush(main_args.&mut, mlir::LlvmAddressOf(@cg.*.llvm_ctx, fg)).Must(@src Src!())
+                                                        opaque.&mut => heap::VecPush(main_args.&mut, mlir::AddressOf(MCtx(@cg.*.llvm_ctx), MOp(fg)).raw).Must(@src Src!())
                                                         :none => {
-                                                            cnull = mlir::LlvmNull(@cg.*.llvm_ctx, ct)
+                                                            cnull = mlir::NullVal(MCtx(@cg.*.llvm_ctx), MTy(ct)).raw
                                                             heap::VecPush(main_args.&mut, cnull).Must(@src Src!())
                                                         }
                                                     }
                                                 }
                                                 text::Eq(cap.name, "heap") => {
                                                     match hash::MapGet(cg_s.const_map, "core::heap::default_heap") using hg {
-                                                        opaque.&mut => heap::VecPush(main_args.&mut, mlir::LlvmAddressOf(@cg.*.llvm_ctx, hg)).Must(@src Src!())
+                                                        opaque.&mut => heap::VecPush(main_args.&mut, mlir::AddressOf(MCtx(@cg.*.llvm_ctx), MOp(hg)).raw).Must(@src Src!())
                                                         :none => {
-                                                            cnull = mlir::LlvmNull(@cg.*.llvm_ctx, ct)
+                                                            cnull = mlir::NullVal(MCtx(@cg.*.llvm_ctx), MTy(ct)).raw
                                                             heap::VecPush(main_args.&mut, cnull).Must(@src Src!())
                                                         }
                                                     }
                                                 }
                                                 text::Eq(cap.name, "proc") => {
                                                     match hash::MapGet(cg_s.const_map, "core::proc::default_proc") using pg {
-                                                        opaque.&mut => heap::VecPush(main_args.&mut, mlir::LlvmAddressOf(@cg.*.llvm_ctx, pg)).Must(@src Src!())
+                                                        opaque.&mut => heap::VecPush(main_args.&mut, mlir::AddressOf(MCtx(@cg.*.llvm_ctx), MOp(pg)).raw).Must(@src Src!())
                                                         :none => {
-                                                            cnull = mlir::LlvmNull(@cg.*.llvm_ctx, ct)
+                                                            cnull = mlir::NullVal(MCtx(@cg.*.llvm_ctx), MTy(ct)).raw
                                                             heap::VecPush(main_args.&mut, cnull).Must(@src Src!())
                                                         }
                                                     }
                                                 }
                                                 text::Eq(cap.name, "src") => {
-                                                    sa = mlir::LlvmAlloca(@cg.*.llvm_ctx, ct)
-                                                    l1 = mlir::ArithConstInt(@cg.*.llvm_ctx, i64_ty, 1, 0)
-                                                    sp0 = mlir::LlvmStructGEP(@cg.*.llvm_ctx, ct, sa, 0)
-                                                    mlir::LlvmStore(@cg.*.llvm_ctx, l1, sp0)
+                                                    sa = mlir::Alloca(MCtx(@cg.*.llvm_ctx), MTy(ct)).raw
+                                                    l1 = mlir::ConstInt(MCtx(@cg.*.llvm_ctx), MTy(i64_ty), 1, :false).raw
+                                                    sp0 = mlir::StructGEP(MCtx(@cg.*.llvm_ctx), MTy(ct), MVal(sa), 0).raw
+                                                    mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(l1), MVal(sp0))
                                                     sv = MakeStringVal("main.hart").Must(@src Src!())
-                                                    sp1 = mlir::LlvmStructGEP(@cg.*.llvm_ctx, ct, sa, 1)
-                                                    mlir::LlvmStore(@cg.*.llvm_ctx, sv, sp1)
-                                                    sval = mlir::LlvmLoad(@cg.*.llvm_ctx, ct, sa)
+                                                    sp1 = mlir::StructGEP(MCtx(@cg.*.llvm_ctx), MTy(ct), MVal(sa), 1).raw
+                                                    mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(sv), MVal(sp1))
+                                                    sval = mlir::Load(MCtx(@cg.*.llvm_ctx), MTy(ct), MVal(sa)).raw
                                                     heap::VecPush(main_args.&mut, sval).Must(@src Src!())
                                                 }
                                                 else => {
-                                                    cnull = mlir::LlvmNull(@cg.*.llvm_ctx, ct)
+                                                    cnull = mlir::NullVal(MCtx(@cg.*.llvm_ctx), MTy(ct)).raw
                                                     heap::VecPush(main_args.&mut, cnull).Must(@src Src!())
                                                 }
                                             }
                                         }
                                         if {
                                             df.sig.parameters.len == 1 => {
-                                                argc_v = mlir::BlockGetArg(mlir::BlockGetEntry(c_main_fn), 0)
-                                                argv_v = mlir::BlockGetArg(mlir::BlockGetEntry(c_main_fn), 1)
-                                                argc_64 = mlir::ArithExtSI(@cg.*.llvm_ctx, argc_v, i64_ty)
+                                                argc_v = mlir::BlockArg(MBlk(mlir::EntryBlock(MOp(c_main_fn)).raw), 0).raw
+                                                argv_v = mlir::BlockArg(MBlk(mlir::EntryBlock(MOp(c_main_fn)).raw), 1).raw
+                                                argc_64 = mlir::ExtSI(MCtx(@cg.*.llvm_ctx), MVal(argc_v), MTy(i64_ty)).raw
                                                 mut sl_pars_m = heap::EmptyMutVec()[opaque.&mut]
                                                 heap::VecPush(sl_pars_m.&mut, i64_ty).Must(@src Src!())
-                                                malloc_ty = mlir::LLVMFuncType(@cg.*.llvm_ctx, heap::VecAsMutSlice(sl_pars_m).ptr, 1, ptr_ty, 0)
-                                                mut malloc_fn = mlir::FuncOrLlvmLookup(llvm_mod, "malloc\0".ptr)
+                                                malloc_ty = mlir::MakeLLVMFuncType(MCtx(@cg.*.llvm_ctx), MTySlice(heap::VecAsMutSlice(sl_pars_m).ptr, 1), MTy(ptr_ty), :false).raw
+                                                mut malloc_fn = MOpOrNull(mlir::LookupAnyFunc(MMod(llvm_mod), MCStrToStr("malloc\0".ptr)))
                                                 if {
-                                                    Cast!(malloc_fn)[usize] == 0 => malloc_fn = mlir::AddExternalOrFunc(llvm_ctx, llvm_mod, "malloc\0".ptr, malloc_ty, 0)
+                                                    Cast!(malloc_fn)[usize] == 0 => malloc_fn = mlir::DeclareExternalOrFunc(MCtx(llvm_ctx), MMod(llvm_mod), MCStrToStr("malloc\0".ptr), MTy(malloc_ty), :false).raw
                                                 }
                                                 mut st_pars = heap::EmptyMutVec()[opaque.&mut]
                                                 heap::VecPush(st_pars.&mut, ptr_ty).Must(@src Src!())
-                                                strlen_ty = mlir::LLVMFuncType(@cg.*.llvm_ctx, heap::VecAsMutSlice(st_pars).ptr, 1, i64_ty, 0)
-                                                mut strlen_fn = mlir::FuncOrLlvmLookup(llvm_mod, "strlen\0".ptr)
+                                                strlen_ty = mlir::MakeLLVMFuncType(MCtx(@cg.*.llvm_ctx), MTySlice(heap::VecAsMutSlice(st_pars).ptr, 1), MTy(i64_ty), :false).raw
+                                                mut strlen_fn = MOpOrNull(mlir::LookupAnyFunc(MMod(llvm_mod), MCStrToStr("strlen\0".ptr)))
                                                 if {
-                                                    Cast!(strlen_fn)[usize] == 0 => strlen_fn = mlir::AddExternalOrFunc(llvm_ctx, llvm_mod, "strlen\0".ptr, strlen_ty, 0)
+                                                    Cast!(strlen_fn)[usize] == 0 => strlen_fn = mlir::DeclareExternalOrFunc(MCtx(llvm_ctx), MMod(llvm_mod), MCStrToStr("strlen\0".ptr), MTy(strlen_ty), :false).raw
                                                 }
-                                                sz16 = mlir::ArithConstInt(@cg.*.llvm_ctx, i64_ty, 16, 0)
-                                                tot_bytes = mlir::ArithMulI(@cg.*.llvm_ctx, argc_64, sz16)
+                                                sz16 = mlir::ConstInt(MCtx(@cg.*.llvm_ctx), MTy(i64_ty), 16, :false).raw
+                                                tot_bytes = mlir::MulI(MCtx(@cg.*.llvm_ctx), MVal(argc_64), MVal(sz16)).raw
                                                 mut ma = heap::EmptyMutVec()[opaque.&mut]
                                                 heap::VecPush(ma.&mut, tot_bytes).Must(@src Src!())
-                                                buf_ptr = mlir::CallOp(@cg.*.llvm_ctx, malloc_fn, malloc_ty, heap::VecAsMutSlice(ma).ptr, 1)
-                                                idx_a = mlir::LlvmAlloca(@cg.*.llvm_ctx, i64_ty)
-                                                z0 = mlir::ArithConstInt(@cg.*.llvm_ctx, i64_ty, 0, 0)
-                                                mlir::LlvmStore(@cg.*.llvm_ctx, z0, idx_a)
-                                                l_cond = mlir::BlockAppend(c_main_fn)
-                                                l_body = mlir::BlockAppend(c_main_fn)
-                                                l_end = mlir::BlockAppend(c_main_fn)
-                                                mlir::LlvmBr(@cg.*.llvm_ctx, l_cond)
-                                                mlir::SetInsertEnd(@cg.*.llvm_ctx, l_cond)
-                                                ci = mlir::LlvmLoad(@cg.*.llvm_ctx, i64_ty, idx_a)
-                                                cc = mlir::ArithCmpI(@cg.*.llvm_ctx, 40, ci, argc_64)
-                                                mlir::LlvmCondBr(@cg.*.llvm_ctx, cc, l_body, l_end)
-                                                mlir::SetInsertEnd(@cg.*.llvm_ctx, l_body)
+                                                buf_ptr = mlir::CallAny(MCtx(@cg.*.llvm_ctx), MOp(malloc_fn), MTy(malloc_ty), MValSlice(heap::VecAsMutSlice(ma).ptr, 1)).raw
+                                                idx_a = mlir::Alloca(MCtx(@cg.*.llvm_ctx), MTy(i64_ty)).raw
+                                                z0 = mlir::ConstInt(MCtx(@cg.*.llvm_ctx), MTy(i64_ty), 0, :false).raw
+                                                mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(z0), MVal(idx_a))
+                                                l_cond = mlir::AppendBlock(MOp(c_main_fn)).raw
+                                                l_body = mlir::AppendBlock(MOp(c_main_fn)).raw
+                                                l_end = mlir::AppendBlock(MOp(c_main_fn)).raw
+                                                mlir::Branch(MCtx(@cg.*.llvm_ctx), MBlk(l_cond))
+                                                mlir::InsertAtEnd(MCtx(@cg.*.llvm_ctx), MBlk(l_cond))
+                                                ci = mlir::Load(MCtx(@cg.*.llvm_ctx), MTy(i64_ty), MVal(idx_a)).raw
+                                                cc = mlir::CmpI(MCtx(@cg.*.llvm_ctx), Cast!(:slt)[mlir::CmpPred], MVal(ci), MVal(argc_64)).raw
+                                                mlir::CondBranch(MCtx(@cg.*.llvm_ctx), MVal(cc), MBlk(l_body), MBlk(l_end))
+                                                mlir::InsertAtEnd(MCtx(@cg.*.llvm_ctx), MBlk(l_body))
                                                 mut g1 = heap::EmptyMutVec()[opaque.&mut]
                                                 heap::VecPush(g1.&mut, ci).Must(@src Src!())
-                                                arg_pp = mlir::LlvmGEP(@cg.*.llvm_ctx, ptr_ty, argv_v, heap::VecAsMutSlice(g1).ptr, 1)
-                                                arg_p = mlir::LlvmLoad(@cg.*.llvm_ctx, ptr_ty, arg_pp)
+                                                arg_pp = mlir::GEP(MCtx(@cg.*.llvm_ctx), MTy(ptr_ty), MVal(argv_v), MValSlice(heap::VecAsMutSlice(g1).ptr, 1)).raw
+                                                arg_p = mlir::Load(MCtx(@cg.*.llvm_ctx), MTy(ptr_ty), MVal(arg_pp)).raw
                                                 mut sa_args = heap::EmptyMutVec()[opaque.&mut]
                                                 heap::VecPush(sa_args.&mut, arg_p).Must(@src Src!())
-                                                slen = mlir::CallOp(@cg.*.llvm_ctx, strlen_fn, strlen_ty, heap::VecAsMutSlice(sa_args).ptr, 1)
-                                                slot_p = mlir::LlvmGEP(@cg.*.llvm_ctx, str_ty_llvm, buf_ptr, heap::VecAsMutSlice(g1).ptr, 1)
-                                                sf0 = mlir::LlvmStructGEP(@cg.*.llvm_ctx, str_ty_llvm, slot_p, 0)
-                                                mlir::LlvmStore(@cg.*.llvm_ctx, arg_p, sf0)
-                                                sf1 = mlir::LlvmStructGEP(@cg.*.llvm_ctx, str_ty_llvm, slot_p, 1)
-                                                mlir::LlvmStore(@cg.*.llvm_ctx, slen, sf1)
-                                                c1 = mlir::ArithConstInt(@cg.*.llvm_ctx, i64_ty, 1, 0)
-                                                ni = mlir::ArithAddI(@cg.*.llvm_ctx, ci, c1)
-                                                mlir::LlvmStore(@cg.*.llvm_ctx, ni, idx_a)
-                                                mlir::LlvmBr(@cg.*.llvm_ctx, l_cond)
-                                                mlir::SetInsertEnd(@cg.*.llvm_ctx, l_end)
-                                                sl_a = mlir::LlvmAlloca(@cg.*.llvm_ctx, str_ty_llvm)
-                                                sp_0 = mlir::LlvmStructGEP(@cg.*.llvm_ctx, str_ty_llvm, sl_a, 0)
-                                                mlir::LlvmStore(@cg.*.llvm_ctx, buf_ptr, sp_0)
-                                                sp_1 = mlir::LlvmStructGEP(@cg.*.llvm_ctx, str_ty_llvm, sl_a, 1)
-                                                mlir::LlvmStore(@cg.*.llvm_ctx, argc_64, sp_1)
-                                                sl_val = mlir::LlvmLoad(@cg.*.llvm_ctx, str_ty_llvm, sl_a)
+                                                slen = mlir::CallAny(MCtx(@cg.*.llvm_ctx), MOp(strlen_fn), MTy(strlen_ty), MValSlice(heap::VecAsMutSlice(sa_args).ptr, 1)).raw
+                                                slot_p = mlir::GEP(MCtx(@cg.*.llvm_ctx), MTy(str_ty_llvm), MVal(buf_ptr), MValSlice(heap::VecAsMutSlice(g1).ptr, 1)).raw
+                                                sf0 = mlir::StructGEP(MCtx(@cg.*.llvm_ctx), MTy(str_ty_llvm), MVal(slot_p), 0).raw
+                                                mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(arg_p), MVal(sf0))
+                                                sf1 = mlir::StructGEP(MCtx(@cg.*.llvm_ctx), MTy(str_ty_llvm), MVal(slot_p), 1).raw
+                                                mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(slen), MVal(sf1))
+                                                c1 = mlir::ConstInt(MCtx(@cg.*.llvm_ctx), MTy(i64_ty), 1, :false).raw
+                                                ni = mlir::AddI(MCtx(@cg.*.llvm_ctx), MVal(ci), MVal(c1)).raw
+                                                mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(ni), MVal(idx_a))
+                                                mlir::Branch(MCtx(@cg.*.llvm_ctx), MBlk(l_cond))
+                                                mlir::InsertAtEnd(MCtx(@cg.*.llvm_ctx), MBlk(l_end))
+                                                sl_a = mlir::Alloca(MCtx(@cg.*.llvm_ctx), MTy(str_ty_llvm)).raw
+                                                sp_0 = mlir::StructGEP(MCtx(@cg.*.llvm_ctx), MTy(str_ty_llvm), MVal(sl_a), 0).raw
+                                                mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(buf_ptr), MVal(sp_0))
+                                                sp_1 = mlir::StructGEP(MCtx(@cg.*.llvm_ctx), MTy(str_ty_llvm), MVal(sl_a), 1).raw
+                                                mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(argc_64), MVal(sp_1))
+                                                sl_val = mlir::Load(MCtx(@cg.*.llvm_ctx), MTy(str_ty_llvm), MVal(sl_a)).raw
                                                 heap::VecPush(main_args.&mut, sl_val).Must(@src Src!())
                                             }
                                         }
@@ -3261,13 +3400,13 @@ fun CompileFilesToObjectUnit (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, 
                                         if {
                                             main_args.len > 0 => aptr = heap::VecAsMutSlice(main_args).ptr
                                         }
-                                        res_main = mlir::CallOp(@cg.*.llvm_ctx, fv_opt, ft_main, aptr, Cast!(main_args.len)[u32])
+                                        res_main = mlir::CallAny(MCtx(@cg.*.llvm_ctx), MOp(fv_opt), MTy(ft_main), MValSlice(aptr, Cast!(main_args.len)[u32])).raw
                                         if {
                                             IsVoidLike(df.sig.return_type) => {
-                                                c_zero = mlir::ArithConstInt(@cg.*.llvm_ctx, i32_ty, 0, 0)
-                                                mlir::ReturnAny(@cg.*.llvm_ctx, c_zero)
+                                                c_zero = mlir::ConstInt(MCtx(@cg.*.llvm_ctx), MTy(i32_ty), 0, :false).raw
+                                                mlir::ReturnAnyVal(MCtx(@cg.*.llvm_ctx), MValOpt(c_zero))
                                             }
-                                            else => mlir::ReturnAny(@cg.*.llvm_ctx, res_main)
+                                            else => mlir::ReturnAnyVal(MCtx(@cg.*.llvm_ctx), MValOpt(res_main))
                                         }
                                     }
                                 }
@@ -3294,7 +3433,7 @@ fun CompileFilesToObjectUnit (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, 
                 match hash::MapGet(cg_s.fn_map, item.key) using fv_opt {
                     opaque.&mut => {
                         if {
-                            is_unit => mlir::SetFuncLinkOnce(llvm_ctx, fv_opt)
+                            is_unit => mlir::SetInternal(MCtx(llvm_ctx), MOp(fv_opt))
                         }
                         cg_s.current_fn = fv_opt
                         cg_s.current_ret_ty = item.sig.return_type
@@ -3302,8 +3441,8 @@ fun CompileFilesToObjectUnit (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, 
                         cg_s.scope_marks.len = 0
                         cg_s.defer_exprs.len = 0
                         cg_s.defer_marks.len = 0
-                        entry = mlir::FuncAddEntryAny(fv_opt)
-                        mlir::SetInsertEnd(@cg.*.llvm_ctx, entry)
+                        entry = mlir::AddAnyEntry(MOp(fv_opt)).raw
+                        mlir::InsertAtEnd(MCtx(@cg.*.llvm_ctx), MBlk(entry))
                         mut pidx = Cast!(0)[u32]
                         for heap::MutVecAsSlice(item.sig.captured) using cap {
                             pt = ToLLVMType(cap.ty).Must(@src Src!())
@@ -3312,18 +3451,18 @@ fun CompileFilesToObjectUnit (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, 
                             text::Push(cname.&mut, cap.name).Must(@src Src!())
                             cname_s = text::MutAsString(cname)
                             mut c_cname = cstr::ToCStr(cname_s).Must(@src Src!())
-                            alloca = mlir::LlvmAlloca(@cg.*.llvm_ctx, pt)
+                            alloca = mlir::Alloca(MCtx(@cg.*.llvm_ctx), MTy(pt)).raw
                             text::MutFree(c_cname.&mut)
-                            mlir::LlvmStore(@cg.*.llvm_ctx, mlir::BlockGetArg(mlir::BlockGetEntry(fv_opt), pidx), alloca)
+                            mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(mlir::BlockArg(MBlk(mlir::EntryBlock(MOp(fv_opt)).raw), pidx).raw), MVal(alloca))
                             heap::VecPush(cg_s.vars.&mut,.{ name cname_s, alloca alloca, ty cap.ty }).Must(@src Src!())
                             pidx += 1
                         }
                         for heap::MutVecAsSlice(item.sig.parameters) using par {
                             pt = ToLLVMType(par.ty).Must(@src Src!())
                             mut c_pname = cstr::ToCStr(par.name).Must(@src Src!())
-                            alloca = mlir::LlvmAlloca(@cg.*.llvm_ctx, pt)
+                            alloca = mlir::Alloca(MCtx(@cg.*.llvm_ctx), MTy(pt)).raw
                             text::MutFree(c_pname.&mut)
-                            mlir::LlvmStore(@cg.*.llvm_ctx, mlir::BlockGetArg(mlir::BlockGetEntry(fv_opt), pidx), alloca)
+                            mlir::Store(MCtx(@cg.*.llvm_ctx), MVal(mlir::BlockArg(MBlk(mlir::EntryBlock(MOp(fv_opt)).raw), pidx).raw), MVal(alloca))
                             heap::VecPush(cg_s.vars.&mut,.{ name par.name, alloca alloca, ty par.ty }).Must(@src Src!())
                             pidx += 1
                         }
@@ -3341,14 +3480,14 @@ fun CompileFilesToObjectUnit (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, 
                         if {
                             IsTerminated().Not() => {
                                 if {
-                                    IsVoidLike(item.sig.return_type) => mlir::ReturnAny(@cg.*.llvm_ctx, Cast!(0)[opaque.&mut])
+                                    IsVoidLike(item.sig.return_type) => mlir::ReturnAnyVal(MCtx(@cg.*.llvm_ctx), MValOpt(Cast!(0)[opaque.&mut]))
                                     And(has_body_eid, Cast!(body_val)[usize] != 0) => {
                                         raw_bty = heap::MutVecAsSlice(cg_s.expr_types)[body_eid].SubstCgType()
                                         bty = ResolveType(cg_s.sema, raw_bty).Must(@src Src!())
                                         casted = CastVal(body_val, bty, item.sig.return_type).Must(@src Src!())
-                                        mlir::ReturnAny(@cg.*.llvm_ctx, casted)
+                                        mlir::ReturnAnyVal(MCtx(@cg.*.llvm_ctx), MValOpt(casted))
                                     }
-                                    else => mlir::LlvmUnreachable(@cg.*.llvm_ctx)
+                                    else => mlir::Unreachable(MCtx(@cg.*.llvm_ctx))
                                 }
                             }
                         }
@@ -3362,15 +3501,5 @@ fun CompileFilesToObjectUnit (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, 
     cg_s.mono_targs = heap::EmptyMutVec()[TypeId]
 
     # 3. Lower MLIR (scf -> cf -> llvm, arith/func -> llvm) -> LLVM IR -> verify -> optimize -> emit object file
-    mut cobj = cstr::ToCStr(out_obj_path).Must(@src Src!())
-    defer text::MutFree(cobj.&mut)
-    mut err_msg = Cast!(0)[u8.&mut]
-    erc = mlir::LowerAndEmitObject(llvm_ctx, llvm_mod, opt_c, text::MutAsString(cobj).ptr, err_msg.&mut)
-    if {
-        Cast!(err_msg)[usize] != 0 => mlir::DisposeMessage(err_msg)
-    }
-    if {
-        erc != 0 => return.{ error "MLIR lowering or object emission failed" }
-    }
-    return :none
+    return mlir::EmitObject(MCtx(llvm_ctx), MMod(llvm_mod), opt_m, out_obj_path)
 }

@@ -10,14 +10,14 @@ pub {
 fun Exit (status s32) never from "exit"
 
 fun Panic (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, reason String) never {
-    Log(.{ error reason, file @src.file, line @src.line })
+    Log(.{ error reason, ...@src })
     Exit(1)
 }
 
 fun Must[T, E] (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @src SourceLocation, val Result[T, E]) T {
     return match val using v {
         Error[E] => {
-            Log(.{ error v, file @src.file, line @src.line })
+            Log(.{ error v, ...@src })
             Exit(1)
         }
         else => v
