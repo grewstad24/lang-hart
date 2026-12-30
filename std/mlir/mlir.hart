@@ -1,0 +1,117 @@
+mod mlir
+
+# Raw C ABI externs — private to `mod mlir`. Public callers use the typed
+# wrappers in `api.hart`.
+
+# Target initialization & context
+fun RawInitTargets () :none from "HartMlirInitTargets"
+fun RawContextCreate () opaque.&mut from "HartMlirContextCreate"
+fun RawContextDispose (ctx opaque.&mut) :none from "HartMlirContextDispose"
+fun RawSetTarget (ctx opaque.&mut, triple u8.&, opt_level s32, err_out u8.&mut.&mut) s32 from "HartMlirSetTarget"
+fun RawDisposeMessage (msg u8.&mut) :none from "HartMlirDisposeMessage"
+
+# Module
+fun RawModuleCreate (ctx opaque.&mut, name u8.&) opaque.&mut from "HartMlirModuleCreate"
+fun RawModuleDispose (m opaque.&mut) :none from "HartMlirModuleDispose"
+fun RawModuleGetBody (m opaque.&mut) opaque.&mut from "HartMlirModuleGetBody"
+fun RawModuleVerify (m opaque.&mut, err_out u8.&mut.&mut) s32 from "HartMlirModuleVerify"
+fun RawModuleDump (m opaque.&mut) :none from "HartMlirModuleDump"
+
+# Types
+fun RawIntType (ctx opaque.&mut, bits u32) opaque.&mut from "HartMlirIntType"
+fun RawVoidType (ctx opaque.&mut) opaque.&mut from "HartMlirVoidType"
+fun RawPtrType (ctx opaque.&mut) opaque.&mut from "HartMlirPtrType"
+fun RawArrayType (ctx opaque.&mut, elem_ty opaque.&mut, count u64) opaque.&mut from "HartMlirArrayType"
+fun RawStructType (ctx opaque.&mut, elems opaque.&mut.&mut, count u32, packed s32) opaque.&mut from "HartMlirStructType"
+fun RawFuncType (ctx opaque.&mut, params opaque.&mut.&mut, nparams u32, ret_ty opaque.&mut) opaque.&mut from "HartMlirFuncType"
+fun RawLLVMFuncType (ctx opaque.&mut, params opaque.&mut.&mut, nparams u32, ret_ty opaque.&mut, is_vararg s32) opaque.&mut from "HartMlirLLVMFuncType"
+fun RawTypeOf (val opaque.&mut) opaque.&mut from "HartMlirTypeOf"
+fun RawIsPtrType (ty opaque.&mut) s32 from "HartMlirIsPtrType"
+fun RawIsIntType (ty opaque.&mut) s32 from "HartMlirIsIntType"
+fun RawGetIntWidth (ty opaque.&mut) u32 from "HartMlirGetIntWidth"
+fun RawTypesEqual (a opaque.&mut, b opaque.&mut) s32 from "HartMlirTypesEqual"
+fun RawABISizeOfType (ctx opaque.&mut, ty opaque.&mut) u64 from "HartMlirABISizeOfType"
+fun RawABIAlignmentOfType (ctx opaque.&mut, ty opaque.&mut) u32 from "HartMlirABIAlignmentOfType"
+fun RawOffsetOfElement (ctx opaque.&mut, struct_ty opaque.&mut, idx u32) u64 from "HartMlirOffsetOfElement"
+
+# Insertion points & blocks
+fun RawBlockCreate () opaque.&mut from "HartMlirBlockCreate"
+fun RawBlockAppend (fn_op opaque.&mut) opaque.&mut from "HartMlirBlockAppend"
+fun RawBlockGetEntry (fn_op opaque.&mut) opaque.&mut from "HartMlirBlockGetEntry"
+fun RawBlockGetArg (bb opaque.&mut, idx u32) opaque.&mut from "HartMlirBlockGetArg"
+fun RawSetInsertEnd (ctx opaque.&mut, bb opaque.&mut) :none from "HartMlirSetInsertEnd"
+fun RawSetInsertStart (ctx opaque.&mut, bb opaque.&mut) :none from "HartMlirSetInsertStart"
+fun RawGetInsertBlock (ctx opaque.&mut) opaque.&mut from "HartMlirGetInsertBlock"
+fun RawBlockIsTerminated (bb opaque.&mut) s32 from "HartMlirBlockIsTerminated"
+
+# func dialect
+fun RawFuncAdd (ctx opaque.&mut, m opaque.&mut, name u8.&, fn_ty opaque.&mut) opaque.&mut from "HartMlirFuncAdd"
+fun RawFuncAddEntryBlock (fn_op opaque.&mut) opaque.&mut from "HartMlirFuncAddEntryBlock"
+fun RawFuncLookup (m opaque.&mut, name u8.&) opaque.&mut from "HartMlirFuncLookup"
+fun RawFuncCall (ctx opaque.&mut, callee u8.&, args opaque.&mut.&mut, nargs u32, ret_ty opaque.&mut) opaque.&mut from "HartMlirFuncCall"
+fun RawFuncReturn (ctx opaque.&mut, val opaque.&mut) :none from "HartMlirFuncReturn"
+
+# arith dialect
+fun RawArithConstInt (ctx opaque.&mut, ty opaque.&mut, val u64, is_signed s32) opaque.&mut from "HartMlirArithConstInt"
+fun RawArithAddI (ctx opaque.&mut, lhs opaque.&mut, rhs opaque.&mut) opaque.&mut from "HartMlirArithAddI"
+fun RawArithSubI (ctx opaque.&mut, lhs opaque.&mut, rhs opaque.&mut) opaque.&mut from "HartMlirArithSubI"
+fun RawArithMulI (ctx opaque.&mut, lhs opaque.&mut, rhs opaque.&mut) opaque.&mut from "HartMlirArithMulI"
+fun RawArithDivSI (ctx opaque.&mut, lhs opaque.&mut, rhs opaque.&mut) opaque.&mut from "HartMlirArithDivSI"
+fun RawArithDivUI (ctx opaque.&mut, lhs opaque.&mut, rhs opaque.&mut) opaque.&mut from "HartMlirArithDivUI"
+fun RawArithRemSI (ctx opaque.&mut, lhs opaque.&mut, rhs opaque.&mut) opaque.&mut from "HartMlirArithRemSI"
+fun RawArithRemUI (ctx opaque.&mut, lhs opaque.&mut, rhs opaque.&mut) opaque.&mut from "HartMlirArithRemUI"
+fun RawArithCmpI (ctx opaque.&mut, pred s32, lhs opaque.&mut, rhs opaque.&mut) opaque.&mut from "HartMlirArithCmpI"
+fun RawArithExtSI (ctx opaque.&mut, val opaque.&mut, dst_ty opaque.&mut) opaque.&mut from "HartMlirArithExtSI"
+fun RawArithExtUI (ctx opaque.&mut, val opaque.&mut, dst_ty opaque.&mut) opaque.&mut from "HartMlirArithExtUI"
+fun RawArithTruncI (ctx opaque.&mut, val opaque.&mut, dst_ty opaque.&mut) opaque.&mut from "HartMlirArithTruncI"
+
+# scf dialect
+fun RawScfIfCreate (ctx opaque.&mut, cond opaque.&mut, res_ty opaque.&mut, with_else s32, then_bb_out opaque.&mut.&mut, else_bb_out opaque.&mut.&mut) opaque.&mut from "HartMlirScfIfCreate"
+fun RawScfIfResult (if_op opaque.&mut) opaque.&mut from "HartMlirScfIfResult"
+fun RawScfYield (ctx opaque.&mut, val opaque.&mut) :none from "HartMlirScfYield"
+fun RawScfWhileCreate (ctx opaque.&mut, before_bb_out opaque.&mut.&mut, after_bb_out opaque.&mut.&mut) opaque.&mut from "HartMlirScfWhileCreate"
+fun RawScfCondition (ctx opaque.&mut, cond opaque.&mut) :none from "HartMlirScfCondition"
+
+# llvm dialect
+fun RawLlvmNull (ctx opaque.&mut, ty opaque.&mut) opaque.&mut from "HartMlirLlvmNull"
+fun RawLlvmUndef (ctx opaque.&mut, ty opaque.&mut) opaque.&mut from "HartMlirLlvmUndef"
+fun RawLlvmAllocaInEntry (ctx opaque.&mut, fn_op opaque.&mut, elem_ty opaque.&mut) opaque.&mut from "HartMlirLlvmAllocaInEntry"
+fun RawLlvmAlloca (ctx opaque.&mut, elem_ty opaque.&mut) opaque.&mut from "HartMlirLlvmAlloca"
+fun RawLlvmLoad (ctx opaque.&mut, elem_ty opaque.&mut, ptr opaque.&mut) opaque.&mut from "HartMlirLlvmLoad"
+fun RawLlvmStore (ctx opaque.&mut, val opaque.&mut, ptr opaque.&mut) :none from "HartMlirLlvmStore"
+fun RawLlvmGEP (ctx opaque.&mut, elem_ty opaque.&mut, base opaque.&mut, indices opaque.&mut.&mut, nindices u32) opaque.&mut from "HartMlirLlvmGEP"
+fun RawLlvmStructGEP (ctx opaque.&mut, struct_ty opaque.&mut, base opaque.&mut, field_idx u32) opaque.&mut from "HartMlirLlvmStructGEP"
+fun RawLlvmExtractValue (ctx opaque.&mut, agg opaque.&mut, idx u32) opaque.&mut from "HartMlirLlvmExtractValue"
+fun RawLlvmInsertValue (ctx opaque.&mut, agg opaque.&mut, val opaque.&mut, idx u32) opaque.&mut from "HartMlirLlvmInsertValue"
+fun RawLlvmIntToPtr (ctx opaque.&mut, val opaque.&mut) opaque.&mut from "HartMlirLlvmIntToPtr"
+fun RawLlvmPtrToInt (ctx opaque.&mut, val opaque.&mut, dst_ty opaque.&mut) opaque.&mut from "HartMlirLlvmPtrToInt"
+fun RawLlvmBr (ctx opaque.&mut, dest_bb opaque.&mut) :none from "HartMlirLlvmBr"
+fun RawLlvmCondBr (ctx opaque.&mut, cond opaque.&mut, then_bb opaque.&mut, else_bb opaque.&mut) :none from "HartMlirLlvmCondBr"
+fun RawLlvmUnreachable (ctx opaque.&mut) :none from "HartMlirLlvmUnreachable"
+fun RawLlvmFuncAdd (ctx opaque.&mut, m opaque.&mut, name u8.&, llvm_fn_ty opaque.&mut) opaque.&mut from "HartMlirLlvmFuncAdd"
+fun RawLlvmFuncLookup (m opaque.&mut, name u8.&) opaque.&mut from "HartMlirLlvmFuncLookup"
+fun RawLlvmCall (ctx opaque.&mut, callee u8.&, llvm_fn_ty opaque.&mut, args opaque.&mut.&mut, nargs u32) opaque.&mut from "HartMlirLlvmCall"
+fun RawLlvmCallIndirect (ctx opaque.&mut, callee_ptr opaque.&mut, llvm_fn_ty opaque.&mut, args opaque.&mut.&mut, nargs u32) opaque.&mut from "HartMlirLlvmCallIndirect"
+fun RawCallOp (ctx opaque.&mut, callee_op opaque.&mut, llvm_fn_ty opaque.&mut, args opaque.&mut.&mut, nargs u32) opaque.&mut from "HartMlirCallOp"
+fun RawFuncOrLlvmLookup (m opaque.&mut, name u8.&) opaque.&mut from "HartMlirFuncOrLlvmLookup"
+fun RawAddExternalOrFunc (ctx opaque.&mut, m opaque.&mut, name u8.&, llvm_fn_ty opaque.&mut, is_hart_func s32) opaque.&mut from "HartMlirAddExternalOrFunc"
+fun RawFuncAddEntryAny (fn_op opaque.&mut) opaque.&mut from "HartMlirFuncAddEntryAny"
+fun RawReturnAny (ctx opaque.&mut, val opaque.&mut) :none from "HartMlirReturnAny"
+fun RawLlvmReturn (ctx opaque.&mut, val opaque.&mut) :none from "HartMlirLlvmReturn"
+fun RawLlvmGlobalAdd (ctx opaque.&mut, m opaque.&mut, name u8.&, ty opaque.&mut, is_const s32, is_internal s32) opaque.&mut from "HartMlirLlvmGlobalAdd"
+fun RawLlvmGlobalAddDecl (ctx opaque.&mut, m opaque.&mut, name u8.&, ty opaque.&mut) opaque.&mut from "HartMlirLlvmGlobalAddDecl"
+fun RawLlvmGlobalAddUnique (ctx opaque.&mut, m opaque.&mut, prefix u8.&, ty opaque.&mut, is_const s32, is_internal s32) opaque.&mut from "HartMlirLlvmGlobalAddUnique"
+fun RawSetFuncPublic (op opaque.&mut) :none from "HartMlirSetFuncPublic"
+fun RawSetFuncLinkOnce (ctx opaque.&mut, op opaque.&mut) :none from "HartMlirSetFuncLinkOnce"
+fun RawLlvmGlobalLookup (m opaque.&mut, name u8.&) opaque.&mut from "HartMlirLlvmGlobalLookup"
+fun RawLlvmGlobalSetLinkage (g opaque.&mut, is_internal s32) :none from "HartMlirLlvmGlobalSetLinkage"
+fun RawLlvmGlobalSetConstant (g opaque.&mut, is_const s32) :none from "HartMlirLlvmGlobalSetConstant"
+fun RawLlvmGlobalBeginInit (ctx opaque.&mut, g opaque.&mut) opaque.&mut from "HartMlirLlvmGlobalBeginInit"
+fun RawLlvmConstStruct (ctx opaque.&mut, struct_ty opaque.&mut, vals opaque.&mut.&mut, nvals u32) opaque.&mut from "HartMlirLlvmConstStruct"
+fun RawLlvmConstArray (ctx opaque.&mut, arr_ty opaque.&mut, vals opaque.&mut.&mut, nvals u32) opaque.&mut from "HartMlirLlvmConstArray"
+fun RawLlvmAddressOf (ctx opaque.&mut, op opaque.&mut) opaque.&mut from "HartMlirLlvmAddressOf"
+fun RawLlvmGlobalStringPtr (ctx opaque.&mut, m opaque.&mut, data u8.&, len u64) opaque.&mut from "HartMlirLlvmGlobalStringPtr"
+fun RawLlvmAddBytesGlobal (ctx opaque.&mut, m opaque.&mut, name u8.&, data u8.&, len u64, align u32) opaque.&mut from "HartMlirLlvmAddBytesGlobal"
+
+# Lowering & object emission
+fun RawLowerAndEmitObject (ctx opaque.&mut, m opaque.&mut, opt_level s32, out_obj_path u8.&, err_out u8.&mut.&mut) s32 from "HartMlirLowerAndEmitObject"

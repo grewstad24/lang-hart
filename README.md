@@ -50,8 +50,9 @@ sources = ["src", "std/provisional"]
 | :--- | :--- |
 | `src/` | Self-hosted compiler (`ast`, `token`, `parser`, `sema`, `format`, `fmt`, `cache`, `codegen`, `config`, `driver`, `main`) |
 | `std/core/` | Core library embedded in the binary (`error`, `fs`, `libc-os-fs`, `heap`, `libc-os-heap`, `proc`, `libc-os-proc`, `log`, `stdout-logger`, `json-logger`, `no-logger`, `math`, `misc`, `pretty`, `text`) |
-| `std/provisional/` | Provisional libraries (`arena`, `ascii`, `cstr`, `dir`, `hash`, `json`, `llvm`, `mlir`, `path`, `toml`, `zip`) |
-| `precomp/` | C ABI shim source (`hart_mlir.cpp`); compiled LLVM/MLIR archives live in `std/provisional/{llvm,mlir}/precomp/` |
+| `std/mlir/` | Typed MLIR bindings (`api.hart`, `mlir.hart`, `hart_mlir.cpp`) and precompiled archive (`precomp/`) |
+| `std/provisional/` | Provisional libraries (`arena`, `ascii`, `cstr`, `dir`, `hash`, `json`, `llvm`, `path`, `toml`, `zip`) |
+| `vendor/` | Unmodified third-party toolchains (`musl`, `mold`, `llvm-project`) |
 | `bootstrap/` | Minimal Rust bootstrap compiler (`build` only, `-O0`, `musl` + `mold`) |
 | `tests/selfhost/` | Self-host reproducibility (`Stage 2 == Stage 3`) and regression tests |
 | `tree-sitter-hart/` | Tree-sitter grammar and corpus tests |

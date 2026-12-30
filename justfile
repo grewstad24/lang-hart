@@ -59,24 +59,6 @@ install: build
     mkdir -p "$HOME/.local/bin"
     cp -f hart "$HOME/.local/bin/hart"
 
-setup-home:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    HART_DIR="{{hart_home}}"
-    echo "Resetting $HART_DIR ... "
-    rm -rf "$HART_DIR"
-    mkdir -p "$HART_DIR"
-    echo "Installing Cosmopolitan toolchain ... "
-    if [ -d "vendor/cosmocc" ]; then
-        cp -r vendor/cosmocc "$HART_DIR/cosmocc"
-    elif [ -d "$HOME/.local/opt/cosmocc" ]; then
-        cp -r "$HOME/.local/opt/cosmocc" "$HART_DIR/cosmocc"
-    else
-        echo "error: cosmocc not found in 'vendor/cosmocc' or '$HOME/.local/opt/cosmocc'" >&2
-        exit 1
-    fi
-    echo "Hart home setup complete at $HART_DIR"
-
 zed-grammar:
     (cd tree-sitter-hart && npx tree-sitter generate)
     mkdir -p editors/zed/grammars
@@ -104,6 +86,3 @@ test-grammar:
 
 stage: install zed-grammar zed-ext
     @echo "Staging complete!"
-
-stage-all: install setup-home zed-grammar zed-ext
-    @echo "Full staging complete!"

@@ -962,12 +962,12 @@ void HartMlirSetFuncLinkOnce(void *ctx_p, void *op_p) {
     return;
   auto *ctx = static_cast<HartMlirContext *>(ctx_p);
   Operation *op = unwrapOp(op_p);
-  auto linkAttr = LLVM::LinkageAttr::get(&ctx->mlirCtx, LLVM::Linkage::LinkonceODR);
+  auto linkAttr = LLVM::LinkageAttr::get(&ctx->mlirCtx, LLVM::Linkage::Internal);
   if (auto fn = dyn_cast<func::FuncOp>(op)) {
-    fn.setPublic();
+    fn.setPrivate();
     fn->setAttr("llvm.linkage", linkAttr);
   } else if (auto lfn = dyn_cast<LLVM::LLVMFuncOp>(op)) {
-    lfn.setLinkage(LLVM::Linkage::LinkonceODR);
+    lfn.setLinkage(LLVM::Linkage::Internal);
   }
 }
 

@@ -2,5 +2,5 @@ binary = "hart"
 output_dir = "build"
 profile = "debug"
 target = "native"
-sources = ["src", "std/provisional"]
+sources = ["src", "std/mlir", "std/provisional"]
 

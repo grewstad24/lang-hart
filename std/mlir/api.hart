@@ -1,0 +1,678 @@
+mod mlir
+
+use core::*
+use cstr
+
+pub {
+    Context
+    Module
+    MlirType
+    Value
+    Block
+    Op
+    CmpPred
+    OptLevel
+    IfResult
+    WhileResult
+
+    InitTargets
+    NewContext
+    FreeContext
+    ConfigureTarget
+    CreateModule
+    FreeModule
+    VerifyModule
+    DumpModule
+    EmitObject
+
+    MakeIntType
+    MakeVoidType
+    MakePtrType
+    MakeArrayType
+    MakeStructType
+    MakeFuncType
+    MakeLLVMFuncType
+    ValueType
+    IsPtr
+    IsInt
+    IntWidth
+    SameType
+    TypeABISize
+    TypeABIAlign
+    StructElemOffset
+
+    CreateBlock
+    AppendBlock
+    EntryBlock
+    BlockArg
+    InsertAtEnd
+    InsertAtStart
+    CurrentBlock
+    IsBlockTerminated
+
+    AddFunc
+    LookupFunc
+    AddFuncEntry
+    CallFunc
+    RetFunc
+    LookupAnyFunc
+    DeclareExternalOrFunc
+    AddAnyEntry
+    CallAny
+    SetPublic
+    SetInternal
+
+    ConstInt
+    AddI
+    SubI
+    MulI
+    DivSI
+    DivUI
+    RemSI
+    RemUI
+    CmpI
+    ExtSI
+    ExtUI
+    TruncI
+
+    CreateIf
+    Yield
+    CreateWhile
+    WhileCond
+
+    NullVal
+    UndefVal
+    AllocaInEntry
+    Alloca
+    Load
+    Store
+    GEP
+    StructGEP
+    ExtractValue
+    InsertValue
+    IntToPtr
+    PtrToInt
+    Branch
+    CondBranch
+    Unreachable
+    AddGlobal
+    AddGlobalDecl
+    AddUniqueGlobal
+    LookupGlobal
+    GlobalSetInternal
+    GlobalSetConst
+    GlobalBeginInit
+    AddressOf
+    GlobalStringPtr
+    AddBytesGlobal
+    ConstStruct
+    ConstArray
+    CallIndirect
+    ReturnAnyVal
+    ReturnLlvm
+}
+
+type Context {
+    raw opaque.&mut
+}
+
+type Module {
+    raw opaque.&mut
+}
+
+type MlirType {
+    raw opaque.&mut
+}
+
+type Value {
+    raw opaque.&mut
+}
+
+type Block {
+    raw opaque.&mut
+}
+
+type Op {
+    raw opaque.&mut
+}
+
+type CmpPred
+:eq or :ne
+or :ugt or :uge or :ult or :ule
+or :sgt or :sge or :slt or :sle
+
+type OptLevel
+:o0 or :o1 or :o2 or :o3
+
+type IfResult {
+    op Op
+    then_bb Block
+    else_bb Block
+    has_result Bool
+    result Value
+}
+
+type WhileResult {
+    op Op
+    before_bb Block
+    after_bb Block
+}
+
+fun CmpPredCode (p CmpPred) s32 {
+    match p {
+        :eq => return 32
+        :ne => return 33
+        :ugt => return 34
+        :uge => return 35
+        :ult => return 36
+        :ule => return 37
+        :sgt => return 38
+        :sge => return 39
+        :slt => return 40
+        :sle => return 41
+    }
+}
+
+fun OptLevelCode (lvl OptLevel) s32 {
+    match lvl {
+        :o0 => return 0
+        :o1 => return 1
+        :o2 => return 2
+        :o3 => return 3
+    }
+}
+
+fun TakeErrMsg (@heap heap::Heap.&, err u8.&mut, fallback String) String {
+    if {
+        Cast!(err)[usize] == 0 => return fallback
+    }
+    defer RawDisposeMessage(err)
+    mut len = Cast!(0)[usize]
+    while err[len] != 0 {
+        len += 1
+    }
+    sl =.{ ptr Cast!(err)[u8.&], len len }
+    match text::FromString(sl) using r {
+        text::DynamicString => return text::AsString(r)
+        Error[heap::HeapError] => return fallback
+    }
+}
+
+fun InitTargets () :none {
+    RawInitTargets()
+    return :none
+}
+
+fun NewContext () Context {
+    return.{ raw RawContextCreate() }
+}
+
+fun FreeContext (ctx Context) :none {
+    RawContextDispose(ctx.raw)
+    return :none
+}
+
+fun ConfigureTarget (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, ctx Context, triple String, opt OptLevel) Result[:none, String] {
+    mut ctriple = cstr::ToCStr(triple).Must(@src Src!())
+    defer text::MutFree(ctriple.&mut)
+    mut err = Cast!(0)[u8.&mut]
+    rc = RawSetTarget(ctx.raw, text::MutAsString(ctriple).ptr, OptLevelCode(opt), err.&mut)
+    if {
+        rc != 0 => return.{ error TakeErrMsg(err, "failed to configure MLIR target") }
+    }
+    return :none
+}
+
+fun CreateModule (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, ctx Context, name String) Module {
+    mut cname = cstr::ToCStr(name).Must(@src Src!())
+    defer text::MutFree(cname.&mut)
+    return.{ raw RawModuleCreate(ctx.raw, text::MutAsString(cname).ptr) }
+}
+
+fun FreeModule (m Module) :none {
+    RawModuleDispose(m.raw)
+    return :none
+}
+
+fun VerifyModule (@heap heap::Heap.&, m Module) Result[:none, String] {
+    mut err = Cast!(0)[u8.&mut]
+    rc = RawModuleVerify(m.raw, err.&mut)
+    if {
+        rc != 0 => return.{ error TakeErrMsg(err, "MLIR module verification failed") }
+    }
+    return :none
+}
+
+fun DumpModule (m Module) :none {
+    RawModuleDump(m.raw)
+    return :none
+}
+
+fun EmitObject (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, ctx Context, m Module, opt OptLevel, out_path String) Result[:none, String] {
+    mut cpath = cstr::ToCStr(out_path).Must(@src Src!())
+    defer text::MutFree(cpath.&mut)
+    mut err = Cast!(0)[u8.&mut]
+    rc = RawLowerAndEmitObject(ctx.raw, m.raw, OptLevelCode(opt), text::MutAsString(cpath).ptr, err.&mut)
+    if {
+        rc != 0 => return.{ error TakeErrMsg(err, "MLIR lowering or object emission failed") }
+    }
+    return :none
+}
+
+fun MakeIntType (ctx Context, bits u32) MlirType {
+    return.{ raw RawIntType(ctx.raw, bits) }
+}
+
+fun MakeVoidType (ctx Context) MlirType {
+    return.{ raw RawVoidType(ctx.raw) }
+}
+
+fun MakePtrType (ctx Context) MlirType {
+    return.{ raw RawPtrType(ctx.raw) }
+}
+
+fun MakeArrayType (ctx Context, elem MlirType, count u64) MlirType {
+    return.{ raw RawArrayType(ctx.raw, elem.raw, count) }
+}
+
+fun MakeStructType (ctx Context, elems Slice[MlirType], packed Bool) MlirType {
+    pk = if { packed => 1 else => 0 }
+    return.{ raw RawStructType(ctx.raw, Cast!(elems.ptr)[opaque.&mut.&mut], Cast!(elems.len)[u32], pk) }
+}
+
+fun MakeFuncType (ctx Context, params Slice[MlirType], ret MlirType) MlirType {
+    return.{ raw RawFuncType(ctx.raw, Cast!(params.ptr)[opaque.&mut.&mut], Cast!(params.len)[u32], ret.raw) }
+}
+
+fun MakeLLVMFuncType (ctx Context, params Slice[MlirType], ret MlirType, is_vararg Bool) MlirType {
+    va = if { is_vararg => 1 else => 0 }
+    return.{ raw RawLLVMFuncType(ctx.raw, Cast!(params.ptr)[opaque.&mut.&mut], Cast!(params.len)[u32], ret.raw, va) }
+}
+
+fun ValueType (v Value) MlirType {
+    return.{ raw RawTypeOf(v.raw) }
+}
+
+fun IsPtr (ty MlirType) Bool {
+    return RawIsPtrType(ty.raw) != 0
+}
+
+fun IsInt (ty MlirType) Bool {
+    return RawIsIntType(ty.raw) != 0
+}
+
+fun IntWidth (ty MlirType) u32 {
+    return RawGetIntWidth(ty.raw)
+}
+
+fun SameType (a MlirType, b MlirType) Bool {
+    return RawTypesEqual(a.raw, b.raw) != 0
+}
+
+fun TypeABISize (ctx Context, ty MlirType) u64 {
+    return RawABISizeOfType(ctx.raw, ty.raw)
+}
+
+fun TypeABIAlign (ctx Context, ty MlirType) u32 {
+    return RawABIAlignmentOfType(ctx.raw, ty.raw)
+}
+
+fun StructElemOffset (ctx Context, struct_ty MlirType, idx u32) u64 {
+    return RawOffsetOfElement(ctx.raw, struct_ty.raw, idx)
+}
+
+fun CreateBlock () Block {
+    return.{ raw RawBlockCreate() }
+}
+
+fun AppendBlock (fn_op Op) Block {
+    return.{ raw RawBlockAppend(fn_op.raw) }
+}
+
+fun EntryBlock (fn_op Op) Block {
+    return.{ raw RawBlockGetEntry(fn_op.raw) }
+}
+
+fun BlockArg (bb Block, idx u32) Value {
+    return.{ raw RawBlockGetArg(bb.raw, idx) }
+}
+
+fun InsertAtEnd (ctx Context, bb Block) :none {
+    RawSetInsertEnd(ctx.raw, bb.raw)
+    return :none
+}
+
+fun InsertAtStart (ctx Context, bb Block) :none {
+    RawSetInsertStart(ctx.raw, bb.raw)
+    return :none
+}
+
+fun CurrentBlock (ctx Context) Block {
+    return.{ raw RawGetInsertBlock(ctx.raw) }
+}
+
+fun IsBlockTerminated (bb Block) Bool {
+    return RawBlockIsTerminated(bb.raw) != 0
+}
+
+fun AddFunc (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, ctx Context, m Module, name String, fn_ty MlirType) Op {
+    mut cname = cstr::ToCStr(name).Must(@src Src!())
+    defer text::MutFree(cname.&mut)
+    return.{ raw RawFuncAdd(ctx.raw, m.raw, text::MutAsString(cname).ptr, fn_ty.raw) }
+}
+
+fun LookupFunc (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, m Module, name String) Option[Op] {
+    mut cname = cstr::ToCStr(name).Must(@src Src!())
+    defer text::MutFree(cname.&mut)
+    raw = RawFuncLookup(m.raw, text::MutAsString(cname).ptr)
+    if {
+        Cast!(raw)[usize] == 0 => return :none
+    }
+    return.{ raw raw }
+}
+
+fun AddFuncEntry (fn_op Op) Block {
+    return.{ raw RawFuncAddEntryBlock(fn_op.raw) }
+}
+
+fun CallFunc (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, ctx Context, callee String, args Slice[Value], ret_ty MlirType) Value {
+    mut ccallee = cstr::ToCStr(callee).Must(@src Src!())
+    defer text::MutFree(ccallee.&mut)
+    return.{ raw RawFuncCall(ctx.raw, text::MutAsString(ccallee).ptr, Cast!(args.ptr)[opaque.&mut.&mut], Cast!(args.len)[u32], ret_ty.raw) }
+}
+
+fun RetFunc (ctx Context, val Option[Value]) :none {
+    match val using v {
+        Value => RawFuncReturn(ctx.raw, v.raw)
+        :none => RawFuncReturn(ctx.raw, Cast!(0)[opaque.&mut])
+    }
+    return :none
+}
+
+fun LookupAnyFunc (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, m Module, name String) Option[Op] {
+    mut cname = cstr::ToCStr(name).Must(@src Src!())
+    defer text::MutFree(cname.&mut)
+    raw = RawFuncOrLlvmLookup(m.raw, text::MutAsString(cname).ptr)
+    if {
+        Cast!(raw)[usize] == 0 => return :none
+    }
+    return.{ raw raw }
+}
+
+fun DeclareExternalOrFunc (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, ctx Context, m Module, name String, fn_ty MlirType, is_hart_func Bool) Op {
+    mut cname = cstr::ToCStr(name).Must(@src Src!())
+    defer text::MutFree(cname.&mut)
+    hf = if { is_hart_func => 1 else => 0 }
+    return.{ raw RawAddExternalOrFunc(ctx.raw, m.raw, text::MutAsString(cname).ptr, fn_ty.raw, hf) }
+}
+
+fun AddAnyEntry (fn_op Op) Block {
+    return.{ raw RawFuncAddEntryAny(fn_op.raw) }
+}
+
+fun CallAny (ctx Context, callee_op Op, fn_ty MlirType, args Slice[Value]) Value {
+    return.{ raw RawCallOp(ctx.raw, callee_op.raw, fn_ty.raw, Cast!(args.ptr)[opaque.&mut.&mut], Cast!(args.len)[u32]) }
+}
+
+fun SetPublic (op Op) :none {
+    RawSetFuncPublic(op.raw)
+    return :none
+}
+
+fun SetInternal (ctx Context, op Op) :none {
+    RawSetFuncLinkOnce(ctx.raw, op.raw)
+    return :none
+}
+
+fun ConstInt (ctx Context, ty MlirType, val u64, is_signed Bool) Value {
+    sg = if { is_signed => 1 else => 0 }
+    return.{ raw RawArithConstInt(ctx.raw, ty.raw, val, sg) }
+}
+
+fun AddI (ctx Context, lhs Value, rhs Value) Value {
+    return.{ raw RawArithAddI(ctx.raw, lhs.raw, rhs.raw) }
+}
+
+fun SubI (ctx Context, lhs Value, rhs Value) Value {
+    return.{ raw RawArithSubI(ctx.raw, lhs.raw, rhs.raw) }
+}
+
+fun MulI (ctx Context, lhs Value, rhs Value) Value {
+    return.{ raw RawArithMulI(ctx.raw, lhs.raw, rhs.raw) }
+}
+
+fun DivSI (ctx Context, lhs Value, rhs Value) Value {
+    return.{ raw RawArithDivSI(ctx.raw, lhs.raw, rhs.raw) }
+}
+
+fun DivUI (ctx Context, lhs Value, rhs Value) Value {
+    return.{ raw RawArithDivUI(ctx.raw, lhs.raw, rhs.raw) }
+}
+
+fun RemSI (ctx Context, lhs Value, rhs Value) Value {
+    return.{ raw RawArithRemSI(ctx.raw, lhs.raw, rhs.raw) }
+}
+
+fun RemUI (ctx Context, lhs Value, rhs Value) Value {
+    return.{ raw RawArithRemUI(ctx.raw, lhs.raw, rhs.raw) }
+}
+
+fun CmpI (ctx Context, pred CmpPred, lhs Value, rhs Value) Value {
+    return.{ raw RawArithCmpI(ctx.raw, CmpPredCode(pred), lhs.raw, rhs.raw) }
+}
+
+fun ExtSI (ctx Context, val Value, dst_ty MlirType) Value {
+    return.{ raw RawArithExtSI(ctx.raw, val.raw, dst_ty.raw) }
+}
+
+fun ExtUI (ctx Context, val Value, dst_ty MlirType) Value {
+    return.{ raw RawArithExtUI(ctx.raw, val.raw, dst_ty.raw) }
+}
+
+fun TruncI (ctx Context, val Value, dst_ty MlirType) Value {
+    return.{ raw RawArithTruncI(ctx.raw, val.raw, dst_ty.raw) }
+}
+
+fun CreateIf (ctx Context, cond Value, res_ty Option[MlirType], with_else Bool) IfResult {
+    mut then_raw = Cast!(0)[opaque.&mut]
+    mut else_raw = Cast!(0)[opaque.&mut]
+    rt_raw = match res_ty using rt {
+        MlirType => rt.raw
+        :none => Cast!(0)[opaque.&mut]
+    }
+    we = if { with_else => 1 else => 0 }
+    if_raw = RawScfIfCreate(ctx.raw, cond.raw, rt_raw, we, then_raw.&mut, else_raw.&mut)
+    has_res = match res_ty {
+        MlirType => Cast!(:true)[Bool]
+        :none => Cast!(:false)[Bool]
+    }
+    res_val = if {
+        has_res => RawScfIfResult(if_raw)
+        else => Cast!(0)[opaque.&mut]
+    }
+    return.{
+        op .{ raw if_raw },
+        then_bb .{ raw then_raw },
+        else_bb .{ raw else_raw },
+        has_result has_res,
+        result .{ raw res_val },
+    }
+}
+
+fun Yield (ctx Context, val Option[Value]) :none {
+    match val using v {
+        Value => RawScfYield(ctx.raw, v.raw)
+        :none => RawScfYield(ctx.raw, Cast!(0)[opaque.&mut])
+    }
+    return :none
+}
+
+fun CreateWhile (ctx Context) WhileResult {
+    mut before_raw = Cast!(0)[opaque.&mut]
+    mut after_raw = Cast!(0)[opaque.&mut]
+    w_raw = RawScfWhileCreate(ctx.raw, before_raw.&mut, after_raw.&mut)
+    return.{
+        op .{ raw w_raw },
+        before_bb .{ raw before_raw },
+        after_bb .{ raw after_raw },
+    }
+}
+
+fun WhileCond (ctx Context, cond Value) :none {
+    RawScfCondition(ctx.raw, cond.raw)
+    return :none
+}
+
+fun NullVal (ctx Context, ty MlirType) Value {
+    return.{ raw RawLlvmNull(ctx.raw, ty.raw) }
+}
+
+fun UndefVal (ctx Context, ty MlirType) Value {
+    return.{ raw RawLlvmUndef(ctx.raw, ty.raw) }
+}
+
+fun AllocaInEntry (ctx Context, fn_op Op, elem_ty MlirType) Value {
+    return.{ raw RawLlvmAllocaInEntry(ctx.raw, fn_op.raw, elem_ty.raw) }
+}
+
+fun Alloca (ctx Context, elem_ty MlirType) Value {
+    return.{ raw RawLlvmAlloca(ctx.raw, elem_ty.raw) }
+}
+
+fun Load (ctx Context, elem_ty MlirType, ptr Value) Value {
+    return.{ raw RawLlvmLoad(ctx.raw, elem_ty.raw, ptr.raw) }
+}
+
+fun Store (ctx Context, val Value, ptr Value) :none {
+    RawLlvmStore(ctx.raw, val.raw, ptr.raw)
+    return :none
+}
+
+fun GEP (ctx Context, elem_ty MlirType, base Value, indices Slice[Value]) Value {
+    return.{ raw RawLlvmGEP(ctx.raw, elem_ty.raw, base.raw, Cast!(indices.ptr)[opaque.&mut.&mut], Cast!(indices.len)[u32]) }
+}
+
+fun StructGEP (ctx Context, struct_ty MlirType, base Value, field_idx u32) Value {
+    return.{ raw RawLlvmStructGEP(ctx.raw, struct_ty.raw, base.raw, field_idx) }
+}
+
+fun ExtractValue (ctx Context, agg Value, idx u32) Value {
+    return.{ raw RawLlvmExtractValue(ctx.raw, agg.raw, idx) }
+}
+
+fun InsertValue (ctx Context, agg Value, val Value, idx u32) Value {
+    return.{ raw RawLlvmInsertValue(ctx.raw, agg.raw, val.raw, idx) }
+}
+
+fun IntToPtr (ctx Context, val Value) Value {
+    return.{ raw RawLlvmIntToPtr(ctx.raw, val.raw) }
+}
+
+fun PtrToInt (ctx Context, val Value, dst_ty MlirType) Value {
+    return.{ raw RawLlvmPtrToInt(ctx.raw, val.raw, dst_ty.raw) }
+}
+
+fun Branch (ctx Context, dest Block) :none {
+    RawLlvmBr(ctx.raw, dest.raw)
+    return :none
+}
+
+fun CondBranch (ctx Context, cond Value, then_bb Block, else_bb Block) :none {
+    RawLlvmCondBr(ctx.raw, cond.raw, then_bb.raw, else_bb.raw)
+    return :none
+}
+
+fun Unreachable (ctx Context) :none {
+    RawLlvmUnreachable(ctx.raw)
+    return :none
+}
+
+fun AddGlobal (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, ctx Context, m Module, name String, ty MlirType, is_const Bool, is_internal Bool) Op {
+    mut cname = cstr::ToCStr(name).Must(@src Src!())
+    defer text::MutFree(cname.&mut)
+    c = if { is_const => 1 else => 0 }
+    l = if { is_internal => 1 else => 0 }
+    return.{ raw RawLlvmGlobalAdd(ctx.raw, m.raw, text::MutAsString(cname).ptr, ty.raw, c, l) }
+}
+
+fun AddGlobalDecl (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, ctx Context, m Module, name String, ty MlirType) Op {
+    mut cname = cstr::ToCStr(name).Must(@src Src!())
+    defer text::MutFree(cname.&mut)
+    return.{ raw RawLlvmGlobalAddDecl(ctx.raw, m.raw, text::MutAsString(cname).ptr, ty.raw) }
+}
+
+fun AddUniqueGlobal (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, ctx Context, m Module, prefix String, ty MlirType, is_const Bool, is_internal Bool) Op {
+    mut cprefix = cstr::ToCStr(prefix).Must(@src Src!())
+    defer text::MutFree(cprefix.&mut)
+    c = if { is_const => 1 else => 0 }
+    l = if { is_internal => 1 else => 0 }
+    return.{ raw RawLlvmGlobalAddUnique(ctx.raw, m.raw, text::MutAsString(cprefix).ptr, ty.raw, c, l) }
+}
+
+fun LookupGlobal (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, m Module, name String) Option[Op] {
+    mut cname = cstr::ToCStr(name).Must(@src Src!())
+    defer text::MutFree(cname.&mut)
+    raw = RawLlvmGlobalLookup(m.raw, text::MutAsString(cname).ptr)
+    if {
+        Cast!(raw)[usize] == 0 => return :none
+    }
+    return.{ raw raw }
+}
+
+fun GlobalSetInternal (g Op, is_internal Bool) :none {
+    l = if { is_internal => 1 else => 0 }
+    RawLlvmGlobalSetLinkage(g.raw, l)
+    return :none
+}
+
+fun GlobalSetConst (g Op, is_const Bool) :none {
+    c = if { is_const => 1 else => 0 }
+    RawLlvmGlobalSetConstant(g.raw, c)
+    return :none
+}
+
+fun GlobalBeginInit (ctx Context, g Op) Block {
+    return.{ raw RawLlvmGlobalBeginInit(ctx.raw, g.raw) }
+}
+
+fun AddressOf (ctx Context, op Op) Value {
+    return.{ raw RawLlvmAddressOf(ctx.raw, op.raw) }
+}
+
+fun GlobalStringPtr (ctx Context, m Module, data String) Value {
+    return.{ raw RawLlvmGlobalStringPtr(ctx.raw, m.raw, data.ptr, Cast!(data.len)[u64]) }
+}
+
+fun AddBytesGlobal (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, ctx Context, m Module, name String, data String, align u32) Op {
+    mut cname = cstr::ToCStr(name).Must(@src Src!())
+    defer text::MutFree(cname.&mut)
+    return.{ raw RawLlvmAddBytesGlobal(ctx.raw, m.raw, text::MutAsString(cname).ptr, data.ptr, Cast!(data.len)[u64], align) }
+}
+
+fun ConstStruct (ctx Context, struct_ty MlirType, vals Slice[Value]) Value {
+    return.{ raw RawLlvmConstStruct(ctx.raw, struct_ty.raw, Cast!(vals.ptr)[opaque.&mut.&mut], Cast!(vals.len)[u32]) }
+}
+
+fun ConstArray (ctx Context, arr_ty MlirType, vals Slice[Value]) Value {
+    return.{ raw RawLlvmConstArray(ctx.raw, arr_ty.raw, Cast!(vals.ptr)[opaque.&mut.&mut], Cast!(vals.len)[u32]) }
+}
+
+fun CallIndirect (ctx Context, callee_ptr Value, llvm_fn_ty MlirType, args Slice[Value]) Value {
+    return.{ raw RawLlvmCallIndirect(ctx.raw, callee_ptr.raw, llvm_fn_ty.raw, Cast!(args.ptr)[opaque.&mut.&mut], Cast!(args.len)[u32]) }
+}
+
+fun ReturnAnyVal (ctx Context, val Option[Value]) :none {
+    match val using v {
+        Value => RawReturnAny(ctx.raw, v.raw)
+        :none => RawReturnAny(ctx.raw, Cast!(0)[opaque.&mut])
+    }
+    return :none
+}
+
+fun ReturnLlvm (ctx Context, val Option[Value]) :none {
+    match val using v {
+        Value => RawLlvmReturn(ctx.raw, v.raw)
+        :none => RawLlvmReturn(ctx.raw, Cast!(0)[opaque.&mut])
+    }
+    return :none
+}
