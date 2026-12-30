@@ -15,7 +15,7 @@ fun CollectHartFiles (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, dir_path
     mut entries = match entries_res using m_val {
         heap::Vec[dir::DirEntry] => m_val
         Error[dir::DirError] => {
-            Log(.{ error m_val, dir dir_path, ...Src!() })
+            Log(.{ error m_val, dir dir_path, ... Src!() })
             return.{ error "failed to list directory" }
         }
     }
@@ -277,13 +277,13 @@ fun LinkObjectsForArch (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @proc 
     st = match st_res using m_val {
         proc::ExitStatus => m_val
         Error[proc::ProcError] => {
-            Log(.{ error m_val, cmd mold_bin, ...Src!() })
+            Log(.{ error m_val, cmd mold_bin, ... Src!() })
             return.{ error "failed to invoke mold linker" }
         }
     }
     if {
         st.code != 0 => {
-            Log(.{ error "linker failed", cmd mold_bin, exit_code st.code, ...Src!() })
+            Log(.{ error "linker failed", cmd mold_bin, exit_code st.code, ... Src!() })
             return.{ error "linker failed" }
         }
     }
@@ -600,7 +600,7 @@ fun CompileProject (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @proc proc
                 src = match src_res using m_val {
                     text::DynamicString => m_val
                     Error[fs::FsError] => {
-                        Log(.{ error m_val, path fpath, ...Src!() })
+                        Log(.{ error m_val, path fpath, ... Src!() })
                         return.{ error "failed to read source file" }
                     }
                 }
@@ -629,7 +629,7 @@ fun CompileProject (@logger Logger, @fs fs::Fs.&, @heap heap::Heap.&, @proc proc
         src = match src_res using m_val {
             text::DynamicString => m_val
             Error[fs::FsError] => {
-                Log(.{ error m_val, path fpath, ...Src!() })
+                Log(.{ error m_val, path fpath, ... Src!() })
                 return.{ error "failed to read source file" }
             }
         }

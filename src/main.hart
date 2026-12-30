@@ -43,7 +43,7 @@ fun Main (args Slice[String]) s32 {
                             }
                             Error[String] => {
                                 match m_val using ew {
-                                    ErrorWithReason[String] => Log(.{ ...ew })
+                                    ErrorWithReason[String] => Log(.{ ... ew })
                                     :error => Log(.{ error "fmt failed" })
                                 }
                                 return 1
@@ -64,7 +64,7 @@ fun Main (args Slice[String]) s32 {
                         }
                         Error[String] => {
                             match m_val using ew {
-                                ErrorWithReason[String] => Log(.{ ...ew })
+                                ErrorWithReason[String] => Log(.{ ... ew })
                                 :error => Log(.{ error "fmt failed" })
                             }
                             return 1
@@ -97,7 +97,7 @@ fun Main (args Slice[String]) s32 {
                 }
                 Error[String] => {
                     match m_val using ew {
-                        ErrorWithReason[String] => Log(.{ ...ew })
+                        ErrorWithReason[String] => Log(.{ ... ew })
                         :error => Log(.{ error "check failed" })
                     }
                     return 1
@@ -113,7 +113,7 @@ fun Main (args Slice[String]) s32 {
                 }
                 Error[String] => {
                     match m_val using ew {
-                        ErrorWithReason[String] => Log(.{ ...ew })
+                        ErrorWithReason[String] => Log(.{ ... ew })
                         :error => Log(.{ error "build failed" })
                     }
                     return 1
@@ -133,7 +133,7 @@ fun Main (args Slice[String]) s32 {
                 }
                 Error[String] => {
                     match m_val using ew {
-                        ErrorWithReason[String] => Log(.{ ...ew })
+                        ErrorWithReason[String] => Log(.{ ... ew })
                         :error => Log(.{ error "build failed" })
                     }
                     return 1
